@@ -35,15 +35,58 @@ function getPointerWorld(event) {
   mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
   mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
   raycaster.setFromCamera(mouse, camera);
+  // Water plane (y=0): the visible surface over the sea, and the
+  // fallback for any ray that hits no terrain. Its distance along the
+  // ray is needed for the nearest-surface comparison below.
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const planePoint = new THREE.Vector3();
+  const hasPlane = raycaster.ray.intersectPlane(plane, planePoint) !== null;
+  const planeDist = hasPlane ? raycaster.ray.origin.distanceTo(planePoint) : Infinity;
+  // Terrain hit across the WHOLE region, nearest first. ROUND 6: the old
+  // code raycast ONLY the fine local patch (+-20 units, map.js
+  // createMap), so every click beyond it fell through to the y=0 plane:
+  // the ghost and the placed structure landed h/tan(depression) away
+  // from the cursor — mean 9.8 u (max 63 u) from the default camera,
+  // 3.7 u from Region — and 12% of far-land clicks from the default
+  // camera landed off-map and were rejected, so far-inland clicks
+  // "did not build". The coarse regional strips in map.js cover the
+  // whole 432 x 270 region (four strips around the patch, same height
+  // function), so they are raycast second when the patch misses. The
+  // strips are one merged ~138k-triangle mesh: ~6 ms per raycast when
+  // the patch misses (measured, /tmp/r6-airport/bench.mjs), so it only
+  // runs on that path — the common near-HK case still costs ~0.02 ms.
+  let terrainHit = null;
   const terrain = getTerrainMesh();
   if (terrain) {
     const hits = raycaster.intersectObject(terrain, false);
-    if (hits.length > 0) return hits[0].point;
+    if (hits.length > 0) terrainHit = hits[0];
   }
-  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const point = new THREE.Vector3();
-  raycaster.ray.intersectPlane(plane, point);
-  return point;
+  if (!terrainHit) {
+    const distant = getDistantTerrainMesh();
+    if (distant) {
+      const hits = raycaster.intersectObject(distant, false);
+      if (hits.length > 0) terrainHit = hits[0];
+    }
+  }
+  // Nearest visible surface wins. Land (terrain above y=0) is nearer
+  // than the water plane, so it wins; the seabed (terrain below y=0) is
+  // always farther than the plane, so sea clicks keep the exact plane
+  // point instead of a seabed point displaced ~0.6-1.4 u along the ray.
+  // (The old code returned the seabed hit for near-HK sea clicks too —
+  // a ~0.4 u error that this comparison also fixes.)
+  if (terrainHit && terrainHit.distance < planeDist) return terrainHit.point;
+  if (hasPlane) return planePoint;
+  return null; // ray points at the sky: no ground point at all
+}
+
+/** The coarse regional terrain strips (map.js createMap, name
+ *  'terrain-distant'): the whole region outside the +-20 local patch.
+ *  Cached after the first lookup; re-looked-up while null so a call
+ *  before createMap() has run does not pin a null forever. */
+let distantTerrainMesh = null;
+function getDistantTerrainMesh() {
+  if (!distantTerrainMesh) distantTerrainMesh = scene.getObjectByName('terrain-distant');
+  return distantTerrainMesh;
 }
 
 // ==================== COLLISION / OVERLAP CHECK ====================
@@ -260,6 +303,7 @@ function updatePreview(event) {
   }
   if (!previewGhost) return;
   const world = getPointerWorld(event);
+  if (!world) { previewGhost.visible = false; return; }
   const cfg = getStructConfig(state.selectedType);
   if (!cfg) { previewGhost.visible = false; return; }
   // Ghost sits ON the surface: land at terrain height, sea at the waterline (0)
@@ -316,6 +360,7 @@ export function updatePlacement(dt) {
 function handleMapClick(event) {
   if (state.phase !== 'playing') return;
   const world = getPointerWorld(event);
+  if (!world) return; // clicked the sky: no ground point
   if (state.selectedType) {
     const placedType = state.selectedType;
     if (placeStructure(world.x, world.z, placedType)) {

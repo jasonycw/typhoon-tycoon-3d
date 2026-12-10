@@ -42,27 +42,26 @@ import { groundHeight } from '../world/map.js';
 //   Port          quay at (-2, -5), cranes along x ~-3.4, containers on
 //                 the land east of the quay.
 //   Airport       reclaimed platform centred (-9.6, -2.5) in the sea north
-//                 of Lantau, TWO parallel runways 3.2 u (~3,800 m) on
-//                 071/251 deg true (ENE-WSW, rotation 0.332 rad), 1.5 u
-//                 apart (real ~1.15 u; 1.5 keeps the terminal + parked
-//                 plane clear of the strips — readability exaggeration,
-//                 like the 0.45 u strip width vs the real 0.05 u),
+//                 of Lantau, TWO parallel runways 3.6 u (~4,300 m) on
+//                 071/251 deg true (ENE-WSW, rotation 0.332 rad), 2.0 u
+//                 apart (real ~1.15 u; 2.0 keeps the terminal + parked
+//                 plane clear of the strips and reads as TWO strips at the
+//                 121-unit default camera — readability exaggeration,
+//                 like the 0.95 u strip width vs the real 0.05 u),
 //                 terminal between them + control tower + apron.
 //                 (Real HKIA has had a third runway since Nov 2024; the
 //                 game keeps the classic two-runway layout.)
-//                 ROUND 5: live, only a grey strip showed — no runways.
-//                 Position was NOT the cause (node check vs the real
-//                 terrainHeight(): all 8 strip corners sea, -0.245..-0.302;
-//                 whole platform footprint sea, 375/375 samples, min
-//                 -0.322 max -0.186). The causes were vertical: white
-//                 markings coplanar with the strip top (z-fight), strip
-//                 only 0.05 proud and 0.45 wide in mid-grey asphalt,
-//                 threshold bars overhanging the strip, edge lights off
-//                 the strip, and storm waves (crest ~0.52) washing over
-//                 the old strip top (0.35). Fixed: platform top 0.55,
-//                 strip top 0.645 (0.55 wide, near-black asphalt, white
-//                 edge lines), all markings 0.01 clear of the strip top,
-//                 bars/lights on the strip. See buildRunway/buildAirport.
+//                 ROUND 6: round 5 raised the platform/strip and fixed
+//                 the coplanar markings, but live the runways still did
+//                 not read: at the default camera the strips were only
+//                 33 x 3.7 px with sub-pixel (0.3-0.5 px) markings, and
+//                 from ?shot=hk the east tunnel portal frame projects
+//                 over 58-74% of the strips (it sits 0.11 u from the
+//                 harbour-camera sightline). Fixed by widening the
+//                 strips to 0.95, the markings past 1 px, the separation
+//                 to 2.0 and the platform to 3.4 wide; the bridge and its
+//                 portals are NOT moved (verified good). See
+//                 buildRunway/buildAirport.
 //   Bridge        kept as is (round-4 live verification: three grey
 //                 towers, fan cables read well). Tunnel portals +
 //                 artificial islands already exist (HKBCF, west island,
@@ -387,11 +386,12 @@ function buildPort() {
 // ==================== AIRPORT (Chek Lap Kok) ====================
 // Real HKIA: reclaimed island north of Lantau, two parallel runways
 // 07L/25R + 07R/25L, each 3,800 m, on 071/251 deg true (ENE-WSW).
-// At 1.2 km/unit: runway 3.2 units, heading 19 deg north of east ->
-// rotation.y = 0.332 rad. Runway separation 1.5 units (real ~1.15 u;
-// 1.5 keeps the terminal + parked plane clear of the strips —
-// readability exaggeration, like the 0.45 u strip width vs the real
-// 0.05 u). Platform centre (-9.6, -2.5): re-derived round 4 from the
+// At 1.2 km/unit: runway 3.6 units (3,800 m + round-6 readability
+// length), heading 19 deg north of east -> rotation.y = 0.332 rad.
+// Runway separation 2.0 units (real ~1.15 u; 2.0 keeps the terminal +
+// parked plane clear of the strips and reads as TWO strips at the
+// 121-unit default camera — readability exaggeration, like the 0.95 u
+// strip width vs the real 0.05 u). Platform centre (-9.6, -2.5): re-derived round 4 from the
 // satellite texture (warp-forward + local Jacobian, bias-corrected;
 // the round-3 centre (-8.5,-1.8) sat ~1.3 u SE of the texture island
 // and its south runway ran 0.5 u off the Lantau shore). The whole
@@ -403,8 +403,8 @@ function buildPort() {
 // one thing round-3 live verification called credible, kept here.
 const AIRPORT_CENTRE = { x: -9.6, z: -2.5 };
 const RUNWAY_ANGLE = 0.332; // 071 deg true: 19 deg north of east
-const RUNWAY_LEN = 3.2; // 3,800 m at 1.2 km/unit
-const RUNWAY_SEP = 1.5;
+const RUNWAY_LEN = 3.6; // 3,800 m at 1.2 km/unit, +0.4 so the strips read past the tunnel portals (round 6)
+const RUNWAY_SEP = 2.0; // was 1.5: the two strips read as TWO at the 121-unit default camera (sep 10 px -> ~14 px)
 
 /** One runway: asphalt strip + threshold bars + centreline dashes,
  *  in a group rotated to the real runway heading.
@@ -428,47 +428,77 @@ const RUNWAY_SEP = 1.5;
  *  0.5 / far 2200 gives ~0.002 depth resolution at 121 units, so 0.01 is
  *  ~5x the z-fight threshold); no two visible horizontal faces share a
  *  height. (Undersides that coincide — e.g. the hall base inside the
- *  apron slab — face down and are never seen from above the horizon.) */
+ *  apron slab — face down and are never seen from above the horizon.)
+ *  ROUND 6 — why round 5 STILL showed no runways live (verified with
+ *  real three.js projection, /tmp/r6-airport/check.mjs): the position is
+ *  still right (terrainHeight at all 8 strip corners sea; the satellite
+ *  texture's pale streak ~2-4 u north is a diagonal shoal/warp smear with
+ *  no runway pattern, and it is submerged under the opaque ocean anyway
+ *  — terrainHeight -0.25 there — so it cannot be the cause, and there is
+ *  no better texture reference to move to). The causes are size and
+ *  clutter: (1) at the default camera each strip is only 33 x 3.7 px and
+ *  the white markings are 0.3-0.5 px — sub-pixel, so the strips read as
+ *  two thin dark scratches, not runways; (2) from ?shot=hk the runways
+ *  are seen nearly end-on (axis 19 deg off the view direction, length
+ *  foreshortened x0.33) AND the east tunnel portal frame (1.65 wide x
+ *  2.25 tall, at (-7.1,-2.0), 0.11 u from the harbour-camera sightline)
+ *  projects to 118 x 149 px overlapping 58% of the north strip's bbox
+ *  and 74% of the south strip's, with the west portal (on the platform)
+ *  and the terminal hall covering more — the strips are shredded into
+ *  fragments between vertical elements (the bridge itself is NOT moved:
+ *  verified good, and the portals are part of it). Fix: strips 3.6 x
+ *  0.95 (default camera ~38 x 6 px), separation 2.0 (~14 px), markings
+ *  widened past 1 px at the default camera (centreline 0.20, edge lines
+ *  0.16), platform widened to 3.4 so the strips fit with margin. Heights
+ *  unchanged (strip top 0.645, platform top 0.55, still above the 0.52
+ *  storm crest); the terminal, tower and parked plane still fit between
+ *  the widened strips (inner edges now +-0.525; hall half-depth 0.35,
+ *  parked wingspan half 0.45). */
 function buildRunway(cx, cz) {
   const g = new THREE.Group();
   g.position.set(cx, 0, cz);
   g.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(g);
   const strip = new THREE.Mesh(G.box, M.asphalt);
-  strip.scale.set(RUNWAY_LEN, 0.10, 0.55);
+  strip.scale.set(RUNWAY_LEN, 0.10, 0.95);
   strip.position.y = 0.595; // spans 0.545..0.645: bottom embedded 0.005
   // into the platform (no coplanar face), top 0.095 proud of it
   g.add(strip);
-  // Threshold bars at both ends (4 bars each, inside the strip width)
+  // Threshold bars at both ends (4 bars each, inside the strip width:
+  // span +-0.45 vs strip half-width 0.475)
   for (const end of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
       const bar = new THREE.Mesh(G.box, M.runwayMark);
-      bar.scale.set(0.08, 0.03, 0.12);
-      bar.position.set(end * (RUNWAY_LEN / 2 - 0.25), 0.67, -0.18 + i * 0.12);
+      bar.scale.set(0.16, 0.03, 0.24);
+      bar.position.set(end * (RUNWAY_LEN / 2 - 0.3), 0.67, -0.33 + i * 0.22);
       g.add(bar);
     }
   }
-  // Centreline dashes (0.01 clear of the strip top 0.645)
-  for (let i = 0; i < 7; i++) {
+  // Centreline dashes (0.01 clear of the strip top 0.645; 0.20 wide so
+  // they are ~1.3 px, not sub-pixel, at the 121-unit default camera)
+  for (let i = 0; i < 5; i++) {
     const dash = new THREE.Mesh(G.box, M.runwayMark);
-    dash.scale.set(0.4, 0.03, 0.07);
-    dash.position.set(-1.2 + i * 0.4, 0.67, 0);
+    dash.scale.set(0.5, 0.03, 0.20);
+    dash.position.set(-1.2 + i * 0.6, 0.67, 0);
     g.add(dash);
   }
   // Edge lines: long white strips along both runway edges — the outline
-  // that makes the strip read as a runway at 100+ units.
+  // that makes the strip read as a runway at 100+ units. 0.16 wide
+  // (~1 px at the default camera); spans z 0.28..0.44, inside the 0.475
+  // half-width.
   for (const side of [-1, 1]) {
     const edge = new THREE.Mesh(G.box, M.runwayMark);
-    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.05);
-    edge.position.set(0, 0.67, side * 0.245);
+    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.16);
+    edge.position.set(0, 0.67, side * 0.36);
     g.add(edge);
   }
-  // Edge lights (on the strip now, z +-0.26 inside the 0.275 half-width)
+  // Edge lights (on the strip now, z +-0.42 inside the 0.475 half-width,
+  // sitting on the edge lines as real runway edge lights do)
   for (let i = 0; i < 8; i++) {
     for (const side of [-1, 1]) {
       const lamp = new THREE.Mesh(G.sphere, M.lamp);
       lamp.scale.setScalar(0.06);
-      lamp.position.set(-1.4 + i * 0.4, 0.67, side * 0.26);
+      lamp.position.set(-1.4 + i * 0.4, 0.67, side * 0.42);
       g.add(lamp);
     }
   }
@@ -478,32 +508,39 @@ function buildRunway(cx, cz) {
 function buildAirport() {
   const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
   // Reclaimed-land platform in the sea north of Lantau, rotated to the
-  // runway heading: dark base rim (4.8 x 2.8, top 0.35) wider than the
-  // pale concrete platform (4.4 x 2.4, top 0.55), so the island reads as
+  // runway heading: dark base rim (4.8 x 3.6, top 0.35) wider than the
+  // pale concrete platform (4.4 x 3.4, top 0.55), so the island reads as
   // a dark reclaimed platform against the sea. Both sit clear of the
   // seabed at -0.19..-0.30 underneath; the rim's bottom (-0.05) is below
-  // the waterline, so no floating gap.
+  // the waterline, so no floating gap. ROUND 6: widened from 2.8/2.4 to
+  // 3.6/3.4 so the 0.95-wide strips at 2.0 separation fit with margin
+  // (strip outer edges +-1.475 vs platform half-width 1.7); length kept
+  // at 4.8/4.4 so the platform's NE corner stays clear of the HKBCF
+  // island (west edge x -6.7) and the stub deck still lands just off the
+  // platform's east edge, as in round 5. Whole enlarged footprint is
+  // still sea in the height field — re-verified by node scan, see
+  // /tmp/r6-airport/check.mjs.
   // ROUND 5 — raised 0.25 (rim top 0.20 -> 0.35, platform top 0.30 ->
   // 0.55): storm waves crest ~0.52 over the airport (see buildRunway),
   // so the old platform was awash whenever a storm was near, and the old
   // apron bottom (0.30) was exactly coplanar with the platform top.
   // Platform top 0.55 stays above the worst storm crest; every surface
   // above it is >= 0.01 clear (see buildRunway for the depth math).
-  const rim = box(4.8, 0.40, 2.8, M.steelDark, cx, 0.15, cz);
+  const rim = box(4.8, 0.40, 3.6, M.steelDark, cx, 0.15, cz);
   rim.rotation.y = RUNWAY_ANGLE;
-  const plat = box(4.4, 0.3, 2.4, M.concrete, cx, 0.40, cz);
+  const plat = box(4.4, 0.3, 3.4, M.concrete, cx, 0.40, cz);
   plat.rotation.y = RUNWAY_ANGLE;
   // Apron slab under the terminal, between the runways (0.56..0.62, 0.01
   // clear of the platform top 0.55; narrowed to 0.9 so it does not
-  // overlap the widened 0.55 runway strips).
+  // overlap the widened 0.95 runway strips — inner strip edges +-0.525).
   const apron = box(2.2, 0.06, 0.9, M.asphalt, cx, 0.59, cz);
   apron.rotation.y = RUNWAY_ANGLE;
   // Two parallel runways, offset perpendicular to the runway axis.
   // Axis u = (cos19, -sin19) = (0.946, -0.326); south perpendicular
-  // (0.326, 0.946), so the north runway is centre - 0.75 * perp.
+  // (0.326, 0.946), so the north runway is centre - (SEP/2) * perp.
   const px = 0.326, pz = 0.946;
-  buildRunway(cx - 0.75 * px, cz - 0.75 * pz); // north runway 07L/25R
-  buildRunway(cx + 0.75 * px, cz + 0.75 * pz); // south runway 07R/25L
+  buildRunway(cx - (RUNWAY_SEP / 2) * px, cz - (RUNWAY_SEP / 2) * pz); // north runway 07L/25R
+  buildRunway(cx + (RUNWAY_SEP / 2) * px, cz + (RUNWAY_SEP / 2) * pz); // south runway 07R/25L
   // Terminal building between the runways, aligned to the runway heading,
   // with a glass front + control tower at its east end.
   const term = new THREE.Group();
