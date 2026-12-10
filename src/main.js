@@ -68,16 +68,17 @@ refreshTexStatus();
 setTimeout(refreshTexStatus, 2000);
 setTimeout(refreshTexStatus, 5000);
 
-// ---------- ?shot= debug hook (round 5) ----------
-// ?shot=region|top|hk|default autostarts the game (skips the intro and
+// ---------- ?shot= debug hook (round 5; airport added round 6) ----------
+// ?shot=region|top|hk|default|airport autostarts the game (skips the intro and
 // the start panel) and places the camera at the named preset, so live
 // checks can capture an exact view deterministically instead of
 // screenshotting mid-flight. 'hk' is the low cinematic harbour pose
-// (12, 4.5, 1) looking down the channel. Anything else is ignored and
+// (12, 4.5, 1) looking down the channel; 'airport' looks due north at
+// Chek Lap Kok (-9.6, 18, 8) -> (-9.6, 0.6, -2.5). Anything else is ignored and
 // the game boots normally. No gameplay change: startGame() is the same
 // entry the Start button calls, and snapToPreset() only moves the camera.
 const shot = new URLSearchParams(location.search).get('shot');
-if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default') {
+if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' || shot === 'airport') {
   startGame();
   snapToPreset(shot);
 } else {

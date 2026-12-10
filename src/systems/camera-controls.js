@@ -31,6 +31,14 @@ export const HARBOUR_TGT = new THREE.Vector3(-5, 1.6, 1);
 // distance 39.6 (target y 0.4). See goPreset('top').
 export const TOP_POS = new THREE.Vector3(0, 40, 0);
 export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
+// Airport close-up pose (round 6, ?shot=airport): above Chek Lap Kok
+// (-9.6, -2.5), looking due north at the island — the runway axis
+// (ENE-WSW) is side-on, no foreshortening. Distance 20.3 (limits
+// 10-600), polar 31.1 deg (limit 83 deg), min terrain clearance 0.89,
+// nothing occludes (verified in /tmp/r6-airport/check.mjs). Strips
+// read ~225x55 px with ~112 px separation at 1920x1080.
+export const AIRPORT_POS = new THREE.Vector3(-9.6, 18, 8);
+export const AIRPORT_TGT = new THREE.Vector3(-9.6, 0.6, -2.5);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the
@@ -44,7 +52,9 @@ export const REGION_TARGET = new THREE.Vector3(MAP_OFFSET_X, 0, MAP_OFFSET_Z);
 export const REGION_CAM_POS = new THREE.Vector3(MAP_OFFSET_X, 448, MAP_OFFSET_Z + 319.3);
 
 let tween = null; // { fromPos, toPos, fromTarget, toTarget, splinePos, splineTgt,
-  //   easing, startMs, durMs, holdMs, onDone } — see flyTo / flySpline
+  //   easing, startMs, durMs, holdMs, leadMs, onDone } — see flyTo / flySpline.
+  //   leadMs is an initial hold at the tween's start pose (intro only):
+  //   progress stays 0 until startMs + leadMs, then the flight runs.
 let introDone = false;
 
 function easeInOutCubic(t) {
@@ -114,13 +124,14 @@ function flyTo(pos, target, dur = 1.6, onDone = null) {
  *  in-out curve spends the first ~40% of the flight on the first 25% of
  *  the spline (the short harbour drift), so the region reveal did not
  *  arrive until 5.1 s in — and in slow motion, effectively never. */
-function flySpline(posCurve, tgtCurve, dur = 6.5, onDone = null) {
+function flySpline(posCurve, tgtCurve, dur = 6.5, onDone = null, leadMs = 0) {
   tween = startTween({
     splinePos: posCurve,
     splineTgt: tgtCurve,
     easing: easeOutCubic,
     durMs: dur * 1000,
     holdMs: 0,
+    leadMs,
     onDone
   });
 }
@@ -186,6 +197,9 @@ export function snapToPreset(name) {
   } else if (name === 'hk') {
     pos = HARBOUR_POS;
     tgt = HARBOUR_TGT;
+  } else if (name === 'airport') {
+    pos = AIRPORT_POS;
+    tgt = AIRPORT_TGT;
   }
   camera.position.copy(pos);
   controls.target.copy(tgt);
@@ -220,9 +234,10 @@ export function cancelTween() {
  *      view (0, 75, 95).
  *
  * One Catmull-Rom spline for the camera and one for the target, one
- * easeOutCubic over the whole 6.5 s — velocity is continuous (no
- * stop-start legs, no mid-flight holds), fast on the climb, gentle on
- * the settle. Verified numerically against terrainHeight()
+ * easeOutCubic over the flight, after a 1.5 s hold on the opening
+ * harbour shot (round 6) — velocity is continuous through the flight
+ * (no stop-start legs, no mid-flight holds), fast on the climb, gentle
+ * on the settle. Verified numerically against terrainHeight()
  * (/tmp/introcheck/check.mjs; path re-verified in /tmp/camcheck5):
  * min clearance 4.78 over 2001 samples, polar angle max 1.402 rad
  * (OrbitControls clamps at 1.45), distance to target 11.9-550.1
@@ -254,6 +269,23 @@ export function cancelTween() {
  *      whole 432 x 270 map in frame around the card, and by ~5 s it has
  *      settled on the default view behind the menu.
  *
+ * Round 6 — the harbour shot was still never seen live: easeOutCubic
+ * front-loads the flight (k = 0.21 at 0.5 s, 0.39 at 1 s), so the
+ * close-up lasted well under a second, and the region was reached at
+ * 2.4 s — before the live check's first screenshot a few seconds after
+ * load. The intro is now a HOLD + FLIGHT (same spline path, only the
+ * time parameterisation changed, so the clearance / polar / distance
+ * verification above still holds):
+ *   0.0–1.5 s  HOLD on the harbour close-up (12, 4.5, 1) -> (-5, 1.6, 1)
+ *   1.5–3.2 s  pull-back climbs out of the harbour; region at ~3.2 s
+ *   3.2–6.0 s  slow swoop from the region reveal to the default view
+ *   6.0 s      settled exactly on DEFAULT_CAM_POS / DEFAULT_TARGET
+ * Measured in /tmp/r6-workerd/intro.mjs (real CatmullRomCurve3):
+ * region control point at curve param 0.750, reached at 3.17 s; the
+ * camera is exactly on the harbour pose through 1.5 s and at
+ * height 448 / 550 out only at the region point. Total 6.0 s wall time
+ * at any frame rate (wall-clock driver, round 5).
+ *
  * Any click or keypress skips straight to the default view (skipIntro);
  * any pointer drag or preset click also ends the intro cleanly
  * (endIntro), so the user is always in control and no skip listener is
@@ -273,7 +305,21 @@ const INTRO_TGT_POINTS = [
   REGION_TARGET.clone(),
   DEFAULT_TARGET.clone()
 ];
-const INTRO_DURATION = 6.5;
+// ROUND 6 — the intro is a HOLD + FLIGHT, not one continuous flight.
+// Round 5 reached the region at 2.4 s with easeOutCubic front-loading
+// the motion, so the harbour close-up lasted well under a second and
+// the live check's first screenshot (taken seconds after load) was
+// already a wide region view. The sequence is now unmissable:
+//   0.0–1.5 s  HOLD on the harbour close-up (12, 4.5, 1) -> (-5, 1.6, 1)
+//   1.5–3.2 s  pull-back climbs out of the harbour (region at ~3.2 s)
+//   3.2–6.0 s  slow swoop from the region reveal down to the default view
+//   6.0 s      settled exactly on DEFAULT_CAM_POS / DEFAULT_TARGET
+// Total 6.0 s wall time at any frame rate (wall-clock driver, round 5).
+// The spline PATH is unchanged, so the round-4/5 clearance, polar and
+// distance verification still holds; only the time parameterisation
+// changed (measured timeline: /tmp/r6-workerd/intro.mjs).
+const INTRO_HOLD_MS = 1500; // harbour establishing shot before any motion
+const INTRO_DURATION = 4.5; // pull-back flight after the hold (total 6.0 s)
 
 let introSkipHandlers = null;
 
@@ -313,6 +359,9 @@ export function playIntro() {
   if (introDone) return;
   introDone = true;
   // Establishing shot: CLOSE over the harbour, low above the water.
+  // Held for INTRO_HOLD_MS (1.5 s) before the spline flight starts —
+  // the hold is part of the tween (leadMs), so the shot is static and
+  // readable, not a blur past the harbour.
   camera.position.copy(HARBOUR_POS);
   controls.target.copy(HARBOUR_TGT);
   camera.lookAt(controls.target);
@@ -325,7 +374,7 @@ export function playIntro() {
   document.addEventListener('keydown', introSkipHandlers.onKey);
   const posCurve = new THREE.CatmullRomCurve3(INTRO_POS_POINTS, false, 'centripetal');
   const tgtCurve = new THREE.CatmullRomCurve3(INTRO_TGT_POINTS, false, 'centripetal');
-  flySpline(posCurve, tgtCurve, INTRO_DURATION, removeIntroSkipListeners);
+  flySpline(posCurve, tgtCurve, INTRO_DURATION, removeIntroSkipListeners, INTRO_HOLD_MS);
 }
 
 /** Advance the camera tween; call every frame AFTER controls.update() (the
@@ -348,7 +397,9 @@ export function playIntro() {
 export function updateCameraTween(_dt) {
   if (!tween) return;
   const now = performance.now();
-  const t = Math.min(1, Math.max(0, (now - tween.startMs) / tween.durMs));
+  // Initial hold (intro only): progress stays 0 for leadMs after the
+  // start, so the camera sits on the opening pose before any motion.
+  const t = Math.min(1, Math.max(0, (now - tween.startMs - (tween.leadMs || 0)) / tween.durMs));
   const k = tween.easing(t);
   if (tween.splinePos) {
     camera.position.copy(tween.splinePos.getPoint(k));
@@ -368,7 +419,7 @@ export function updateCameraTween(_dt) {
     controls.target.copy(tween.toTarget);
   }
   camera.lookAt(controls.target);
-  if (now < tween.startMs + tween.durMs + tween.holdMs) return;
+  if (now < tween.startMs + (tween.leadMs || 0) + tween.durMs + tween.holdMs) return;
   const done = tween.onDone;
   tween = null;
   restoreDamping();

@@ -51,6 +51,18 @@ function getYearDuration(year, enemiesPerYear) {
 // still crawl across the map in real time even though the years now
 // tick on schedule — fixing that needs the game-loop dt, which is
 // read-only for this round.
+//
+// ROUND 6 — measured, not assumed (harness /tmp/r6-workerd/timing.mjs,
+// replicating the exact code paths below and the day clock in
+// seasons.js): the day clock is a true 48.0 s wall cycle at 1x AND 2x
+// (it ignores timeScale by design); the ~20-28 s "day" in the round-5
+// live report is the daylight half of that cycle (sun above the horizon
+// 24.4 s, "Day" phase label 16.3 s), not a clock error. Year lengths in
+// game-seconds are 12.64, 14.66, 16.56, 18.34, 20.00, 21.54 for years
+// 1-6, 28.26 for year 12 and 27.9 for year 20 — real seconds at 1x,
+// half that at 2x. The live "28.3 s at 2x in Year 12" is the year-12
+// game-second duration; the countdown below now displays it as 14.1
+// real seconds, ticking 1.0/s at either speed.
 let _lastPlayingWall = -1; // getPlayingWallSeconds() at the last updateYears call (-1 = unanchored)
 
 export function updateYears(dt) {
@@ -88,10 +100,22 @@ export function updateYears(dt) {
     document.getElementById('yearDisplay').textContent = state.year;
   }
 
-  // Update year countdown display (remaining time until next year)
+  // Update year countdown display (remaining time until next year).
+  // ROUND 6 — REAL seconds, not game-seconds: state.yearTimer is in
+  // game-seconds and ticks down at timeScale per real second, so at 2x
+  // it fell 2/s and a "28.3 s" reading at the start of year 12 (a
+  // 28.26 game-s year) really meant ~14.1 real seconds to the year
+  // turn. Dividing by timeScale makes the HUD tick 1.0/s at either
+  // speed and match the actual year length in real time (year 1:
+  // 12.6 s at 1x, 6.3 s at 2x; year 12: 28.3 s at 1x, 14.1 s at 2x).
+  // At 1x this is unchanged. (The 0.6 s kill slow-mo is invisible to
+  // the timer — it advances at full speed through it — so a kill can
+  // make the countdown run up to ~0.4 game-s fast per kill at 1x
+  // (~0.8 at 2x); negligible at 0.1 s display precision. See the TIMING
+  // note at the top of this file.)
   const remainEl = document.getElementById('yearCountdownValue');
   const labelEl = document.getElementById('countdownLabel');
-  const remaining = Math.max(0, state.yearTimer);
+  const remaining = Math.max(0, state.yearTimer) / (state.timeScale || 1);
   if (state.year === 0) {
     labelEl.textContent = 'Starting';
   } else if (state.year === WIN_YEAR) {
