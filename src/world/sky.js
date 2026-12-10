@@ -639,7 +639,48 @@ export function createSky(sceneRef) {
         // a smaller tilt aligns MORE often, so the spots get wider and
         // more numerous — measured 0.35 u / 7.4% at Region amplitude
         // vs 0.26 u / 5.3% at full amplitude.)
-        vec3 R0 = reflect(-normalize(uSunDir), nVert);
+        // Round 12 — the broad sheen must not read the swell TILT at
+        // Region distance. Round 9's fade leaves nVert as the swell-only
+        // normal, and "swell-only" is not flat: the 55 u train tilts it
+        // up to +-0.0197 rad along (0.83, 0.55), and the pow-120 lobe is
+        // only ~0.11 rad wide, so where the lobe is already misaligned
+        // (the patch flanks) the tilt modulates the sheen to FIRST order
+        // — the round-11 diagonal bands. Measured on the real Region
+        // camera (ray-cast, /tmp/moon12.mjs): d(s) = spec(tilted) minus
+        // spec(flat) along the swell direction oscillates +-0.23
+        // (p2p 0.40-0.46, rms 0.12, peaks every ~48 u = the 55 u swell),
+        // while every other term is dead at the patch — caps p2p <=0.004
+        // along-swell (aaCap >= 0.98), fresnel <= 0.003, glitter exactly
+        // 0, streakSpec = 1 (aaSpec = 1). Across the swell direction
+        // d(s) is only 0.02-0.04, which is why the bands read as
+        // diagonal stripes, not a grid. At the patch CENTRE the tilt is
+        // second-order only (<= 9% dip, locally flat near a tilt
+        // extremum) — that is why round 10's magnified centre check read
+        // smooth while the whole-band view still striped. The prime
+        // suspect (patch on near water, fw < 0.40) is REFUTED by the
+        // same numbers: at full night anchorF = 1, so the patch is
+        // pinned at the (46.4, 120) anchor at EVERY night hour and
+        // season — Spring 22:00 and Summer 23:00 give byte-identical
+        // patch geometry (fw 0.382..0.571, all aa = 1.00 at the centre)
+        // and identical d(s) profiles at the same uTime; only the swell
+        // phase moves. So the sheen's normal blends to flat-up over fw
+        // 0.28..0.38: the window completes just above the patch core's
+        // lowest footprint (0.373 on a 0.5 u transect, 0.382 on the 2 u
+        // grid), starts above the default camera's mid-high water
+        // (0.279) and far above ?shot=hk (0.01-0.03), so the close-up
+        // keeps its full swell-tilted glitter and the default centre
+        // and mid-high water are untouched; only the default far water
+        // (0.380, already 0.98 faded for caps/detail/swell) goes fully
+        // smooth, the same anti-aliasing trade rounds 7/9 accepted.
+        // The fresnel / base-colour path still reads N (with the swell
+        // tilt), so the sea keeps its broad swell shading — only the
+        // narrow spec lobe is de-tilted, and the patch stays present
+        // (spec still 1.0 at the anchor) and smooth at every sampled
+        // time/season. ?ocean= modes are unaffected: flat returns
+        // before this, nospec skips the add, noswell already makes
+        // nVert flat, and nocaps/nodetail/nofoam never touch R0.
+        vec3 nSpec = normalize(mix(nVert, vec3(0.0, 1.0, 0.0), smoothstep(0.28, 0.38, fw)));
+        vec3 R0 = reflect(-normalize(uSunDir), nSpec);
         float specBroad = pow(max(dot(R0, V), 0.0), 120.0);
         float spec = mix(pow(rv, 120.0), specBroad, aaSpec);
         // Glitter is the sharpest term in the shader (pow 600 of a normal
