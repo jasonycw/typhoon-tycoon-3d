@@ -678,15 +678,43 @@ export function createSky(sceneRef) {
         // the wind streaks would chop it into ~3 diagonal bands
         // (0.55..1.3x across a ~44 u patch), so the streak's grip on the
         // spec fades out with aaSpec — the close-up keeps its streaky
-        // glitter, Region keeps a smooth patch. (The +-5% streak
-        // modulation of the base colour below is untouched: it is the
-        // wind-streak texture of the water itself.)
+        // glitter, Region keeps a smooth patch.
+        // Round 10 — the +-5% streak modulation of the base colour MUST
+        // run BEFORE the spec/glitter add, not after it (it used to be
+        // the line below the if-block). The streak pattern itself is
+        // not the problem: it is a well-resolved 14 u texture (~33 px
+        // per band at Region, far from Nyquist) and aaFar rightly
+        // leaves it alone. The problem is what it multiplies. After
+        // the add, col holds the bright moon patch (spec peak ~1.0
+        // on a ~0.1 night sea), so the modulation prints its diagonal
+        // bands — bent into chevrons by the two drift sines in
+        // streakCoord — straight across the patch at +-5% of ~1.0,
+        // i.e. a 0.10 peak-to-peak swing against a 0.1 background:
+        // plainly visible stripes, strongest at the patch centre.
+        // Every other suspect was already ruled out by the measured
+        // footprint AT the patch (ray-cast, Region camera, 45 deg
+        // FOV, 1920x1080): the patch (specBroad > 0.1) spans fw
+        // 0.381..0.555, anchor fw 0.424, so at the patch aaSpec = 1
+        // (detail spec fully replaced by specBroad), aaSpark = 1
+        // (glitter exactly 0), aaDetail >= 0.97 and aaSwell >= 0.98
+        // (detail tilt and vertex zigzag both faded out), and R0
+        // already uses the smooth nVert. That is why the bisection
+        // reads the way it does: nospec removes the bright patch the
+        // streak multiplies (the +-5% on the bare dark sea is
+        // ~0.005, invisible), while noswell / nocaps / nodetail
+        // never touch the streak x spec product, so the stripes
+        // survive all three. Moving this one line before the add
+        // keeps the streak as the water's own texture (base sea only,
+        // unchanged at close range where fw is 0.01-0.15 and the
+        // close-up keeps its streaky glitter via streakSpec) while
+        // the patch is added after it, unmodulated — so default at
+        // Region is as smooth as nospec, with the patch kept.
+        col *= 1.0 + (streak - 0.5) * 0.10;
         if (uOceanDebug != 2.0) {
           float streakSpec = mix(0.55 + 0.75 * streak, 1.0, aaSpec);
           col += vec3(1.0, 0.95, 0.8) * spec * streakSpec;
           col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
         }
-        col *= 1.0 + (streak - 0.5) * 0.10;
         // Whitecaps on crests — the threshold drops near typhoons and as the
         // storm mood rises, so rough seas spread with the storm. capNoise
         // was another perpendicular-sine product (~2.1 u lattice, 5.3
