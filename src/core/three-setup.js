@@ -28,7 +28,11 @@ scene.fog = new THREE.Fog(0x9db8cc, 80, 2000);
 // viewpoint (maxDistance 600 -> dome surface at most ~1600 away); near 0.5
 // keeps depth precision sane over that range (closest orbit is 10 units).
 export const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.5, 2200);
-camera.position.set(20, 16, 20);
+// Default play view (round 3): pulled back to ~121 units out, due south of
+// Hong Kong — the game is the whole region now, not a close-up of the
+// island. Must match DEFAULT_CAM_POS in systems/camera-controls.js;
+// FOV stays 45 deg (see that file for the framing numbers).
+camera.position.set(0, 75, 95);
 
 // Orbit camera — drag to orbit, wheel / pinch to zoom, right-drag also works.
 export const controls = new OrbitControls(camera, renderer.domElement);
