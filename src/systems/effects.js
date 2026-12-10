@@ -19,6 +19,24 @@ import { state } from '../core/state.js';
 //   kill fireball: peaks at ~3.4 world units radius, life 0.7s
 //   kill shockwave ring: expands to ~3.6 world units radius, life 0.8s
 //
+// ROUND 4 ROOT CAUSE (beam seen once in ~20 min, verified live; the
+// spawn/lifetime path was already correct — node harness: 6 shots in 3 s,
+// 89% duty cycle, core radius 0.66 at 30 units, life 0.45 s): the beam was
+// ADDITIVE white (#fffde7 core, #ffeb3b glow) over a near-white storm
+// (deck colours 0xf2f4f6-0xffffff, satellite face 0.95 opacity) and a
+// pale sky-reflecting sea (shader sky colour 0x9dc8e0) — additive light on
+// an already-bright background adds almost nothing, so the core was
+// invisible wherever it crossed the storm or the bright sea. It was also
+// renderOrder 0 with fog on, so the storm's own semi-opaque decks (drawn
+// later in transparent back-to-front order) could paint straight over it.
+// The fix: the beam is now NORMAL-blended saturated amber (0xffb300) with
+// a white-hot inner core — amber reads against white cloud AND blue sea
+// alike — fog off, depthTest off, renderOrder 20/21 so it draws after the
+// storm decks; the additive glow stays as a halo over dark water only.
+// Same treatment (fog off, renderOrder up) for the impact flash/ring and
+// the muzzle flash, which share the fault: they are inside the cloud mass
+// and were being overpainted by the decks.
+//
 // ROUND 3 ROOT CAUSE (invisible beam, verified live 18:45-19:02): the beam
 // was NOT missing — fireLaser calls spawnLaserBeam on every shot BEFORE
 // damageEnemy, and the floating damage numbers prove fireLaser ran, so the
@@ -172,11 +190,14 @@ export function laserAimY(target) {
   return 2.3 + 1.2 * (target.mesh?.scale.x || 1);
 }
 
-/** Thick glowing beam between two points (LaserTower): white-yellow core
- *  tube + larger additive outer glow tube. Sized in WORLD units for a
- *  ~120-unit camera (see the header): core radius 0.45 + len*0.007, glow
- *  2.8x wider, life 0.45 s. The old 1-px line is gone — the tubes carry
- *  the beam at every distance. */
+/** Thick glowing beam between two points (LaserTower): saturated amber
+ *  core tube (NORMAL blending — reads against white cloud and blue sea
+ *  alike, where the old additive white core vanished) + white-hot inner
+ *  core + larger additive outer glow tube. Sized in WORLD units for a
+ *  ~120-unit camera (see the header): core radius 0.55 + len*0.008, glow
+ *  3x wider, life 0.45 s. fog off, depthTest off, renderOrder 20/21: the
+ *  beam draws after the storm's own semi-opaque decks instead of being
+ *  overpainted by them. */
 export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   const start = new THREE.Vector3(x1, y1, z1);
   const end = new THREE.Vector3(x2, y2, z2);
@@ -184,37 +205,55 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   const len = _dir.length();
   if (len < 0.1) return;
   const cols = color || 0xffeb3b;
-  // World-unit radii: core 0.66 at a 30-unit shot, 0.92 at max range
-  // (diameter 1.3-1.8 units -> 15-21 px at 120 units, 4-6 px at 480);
-  // glow 2.8x wider for the halo. Life 0.45 s: a tower firing every 0.5 s
+  // World-unit radii: core 0.79 at a 30-unit shot, 1.09 at max range
+  // (diameter 1.6-2.2 units -> 17-23 px at 120 units, 4-6 px at 480);
+  // glow 3x wider for the halo. Life 0.45 s: a tower firing every 0.5 s
   // shows a beam ~90% of the time instead of a 0.2 s flicker.
-  const coreR = 0.45 + len * 0.007;
-  const glowR = coreR * 2.8;
+  const coreR = 0.55 + len * 0.008;
+  const glowR = coreR * 3.0;
   const life = 0.45;
 
-  // Bright white-yellow core tube
+  // Saturated amber core tube — normal blending so it cannot wash out
+  // against the white storm or the bright sea (the round-3 additive
+  // white core was invisible exactly there).
   const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xfffde7, transparent: true, opacity: 0.95,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
+    color: 0xffb300, transparent: true, opacity: 0.95,
+    fog: false, depthWrite: false, depthTest: false
   });
   const core = new THREE.Mesh(laserCoreGeom, coreMat);
   core.scale.set(coreR, len, coreR);
   core.position.copy(start).add(_dir.clone().multiplyScalar(0.5));
   core.quaternion.setFromUnitVectors(_up, _dir.clone().normalize());
+  core.renderOrder = 20;
   scene.add(core);
   effects.push({ mesh: core, mat: coreMat, life, maxLife: life, geom: laserCoreGeom, _laserBeam: true, _baseOpacity: 0.95 });
 
-  // Larger outer glow tube
+  // White-hot inner core — the hottest part of the beam, same geometry.
+  const hotMat = new THREE.MeshBasicMaterial({
+    color: 0xfffde7, transparent: true, opacity: 0.98,
+    fog: false, depthWrite: false, depthTest: false
+  });
+  const hot = new THREE.Mesh(laserCoreGeom, hotMat);
+  hot.scale.set(coreR * 0.45, len, coreR * 0.45);
+  hot.position.copy(core.position);
+  hot.quaternion.copy(core.quaternion);
+  hot.renderOrder = 21;
+  scene.add(hot);
+  effects.push({ mesh: hot, mat: hotMat, life, maxLife: life, geom: laserCoreGeom, _laserBeam: true, _baseOpacity: 0.98 });
+
+  // Larger outer glow tube (additive halo — only reads over dark water,
+  // the normal-blended core above carries the beam everywhere else).
   const glowMat = new THREE.MeshBasicMaterial({
-    color: cols, transparent: true, opacity: 0.4,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
+    color: cols, transparent: true, opacity: 0.45,
+    blending: THREE.AdditiveBlending, fog: false, depthWrite: false, depthTest: false
   });
   const glow = new THREE.Mesh(laserGlowGeom, glowMat);
   glow.scale.set(glowR, len, glowR);
   glow.position.copy(start).add(_dir.clone().multiplyScalar(0.5));
   glow.quaternion.setFromUnitVectors(_up, _dir.clone().normalize());
+  glow.renderOrder = 19;
   scene.add(glow);
-  effects.push({ mesh: glow, mat: glowMat, life, maxLife: life, geom: laserGlowGeom, _laserBeam: true, _baseOpacity: 0.4 });
+  effects.push({ mesh: glow, mat: glowMat, life, maxLife: life, geom: laserGlowGeom, _laserBeam: true, _baseOpacity: 0.45 });
 }
 
 /** Big laser impact at the target point, sized to read at a 120-unit
@@ -223,25 +262,30 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
  *  false so it reads inside the cloud, not behind the decks), and sparks.
  *  Amber/white, not pure white, so it contrasts against the white cloud. */
 export function spawnLaserImpact(x, y, z, fromX, fromZ, color = 0xffeb3b) {
-  const flashMat = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false });
+  // fog off + renderOrder 20/21: the flash sits inside the cloud mass and
+  // must draw after the storm decks, not be overpainted by them (round 4).
+  const flashMat = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.95, fog: false, depthTest: false, depthWrite: false });
   const flash = new THREE.Mesh(effectGeom, flashMat);
   flash.scale.setScalar(0.9);
   flash.position.set(x, y, z);
+  flash.renderOrder = 20;
   scene.add(flash);
   effects.push({ mesh: flash, mat: flashMat, life: 0.35, maxLife: 0.35, geom: effectGeom, _explosionFlash: true, _baseScale: 0.9 });
-  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false });
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, fog: false, depthTest: false, depthWrite: false });
   const core = new THREE.Mesh(effectGeom, coreMat);
   core.scale.setScalar(0.55);
   core.position.set(x, y, z);
+  core.renderOrder = 21;
   scene.add(core);
   effects.push({ mesh: core, mat: coreMat, life: 0.25, maxLife: 0.25, geom: effectGeom, _explosionFlash: true, _baseScale: 0.55 });
   const ringMat = new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: 0.9,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, side: THREE.DoubleSide
+    blending: THREE.AdditiveBlending, fog: false, depthWrite: false, depthTest: false, side: THREE.DoubleSide
   });
   const ring = new THREE.Mesh(impactRingGeom, ringMat);
   ring.position.set(x, y, z);
   ring.lookAt(fromX, y, fromZ);
+  ring.renderOrder = 20;
   scene.add(ring);
   effects.push({ mesh: ring, mat: ringMat, life: 0.4, maxLife: 0.4, geom: impactRingGeom, _impactRing: true, _baseOpacity: 0.9, _impactScale: 3 });
   spawnBurst(x, y, z, 0xffeb3b, 12, 3);
@@ -253,11 +297,12 @@ export function spawnLaserImpact(x, y, z, fromX, fromZ, color = 0xffeb3b) {
 export function spawnImpactRing(x, y, z, fromX, fromZ, color = 0xffeb3b, scale = 1) {
   const mat = new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: 0.9,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+    blending: THREE.AdditiveBlending, fog: false, depthWrite: false, side: THREE.DoubleSide
   });
   const ring = new THREE.Mesh(impactRingGeom, mat);
   ring.position.set(x, y, z);
   ring.lookAt(fromX, y, fromZ);
+  ring.renderOrder = 20; // draw after the storm decks (round 4, same fault as the beam)
   scene.add(ring);
   effects.push({ mesh: ring, mat, life: 0.35, maxLife: 0.35, geom: impactRingGeom, _impactRing: true, _baseOpacity: 0.9, _impactScale: scale });
 }
@@ -276,17 +321,21 @@ export function spawnLaserMuzzle(tower, target) {
     const by = 2.0 + 1.1 * dy / aimDist;
     const bz = tower.wz + 1.1 * dz / aimDist;
     // Big expanding white flash (same growth pattern as the explosion flash)
-    const flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 });
+    // fog off + renderOrder 20: the muzzle flash must not be fogged or
+    // overpainted by the storm decks (round 4, same fault as the beam).
+    const flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, fog: false });
     const flash = new THREE.Mesh(effectGeom, flashMat);
     flash.scale.setScalar(1.6);
     flash.position.set(bx, by, bz);
+    flash.renderOrder = 20;
     scene.add(flash);
     effects.push({ mesh: flash, mat: flashMat, life: 0.35, maxLife: 0.35, geom: effectGeom, _muzzleFlash: true, _baseScale: 1.6 });
     // Yellow halo flash around the white core
-    const haloMat = new THREE.MeshBasicMaterial({ color: 0xffeb3b, transparent: true, opacity: 0.9 });
+    const haloMat = new THREE.MeshBasicMaterial({ color: 0xffeb3b, transparent: true, opacity: 0.9, fog: false });
     const halo = new THREE.Mesh(effectGeom, haloMat);
     halo.scale.setScalar(1.15);
     halo.position.set(bx, by, bz);
+    halo.renderOrder = 20;
     scene.add(halo);
     effects.push({ mesh: halo, mat: haloMat, life: 0.3, maxLife: 0.3, geom: effectGeom, _muzzleFlash: true, _baseScale: 1.15 });
     spawnEffect(bx, by, bz, 0xffeb3b, 0.15);

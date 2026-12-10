@@ -330,8 +330,9 @@ export function spawnEnemy() {
   // ROUND 3 SCALE (see the deckGeoms comment): group scale 1.5..8.7
   // (was 0.4..1.5). hp/(base) is the 0.4..1.6 spawn variety factor, so a
   // 1.6x-HP storm spawns at 8.7 (visual radius 13.9) and a 0.4x one at 3.3
-  // (radius 5.3). Scale shrinks toward 1.5 (radius 2.4) as the storm loses
-  // HP — a dying storm visibly collapses. Stored as spawnScale so the
+  // (radius 5.3). Scale shrinks toward 60% of spawn (never to 1.5) as the
+  // storm loses HP — a dying storm visibly collapses but stays in its
+  // intended size class (see updateEnemies). Stored as spawnScale so the
   // per-frame rescale in updateEnemies never pops back to a default.
   const initScale = 1.5 + (hp / (CONFIG.enemyBaseHP + state.gameTime * 4)) * 4.5;
   typhoonGroup.scale.setScalar(initScale);
@@ -634,7 +635,7 @@ export function spawnEnemy() {
     armMats,
     allTyphoonMats,
     decks,
-    spawnScale: initScale, // full-HP group scale; updateEnemies shrinks from here
+    spawnScale: initScale, // full-HP group scale; updateEnemies shrinks toward 60% of this as HP falls
     hpBar: { group: hpBarGroup, bg: hpBg, fill: hpFill },
     x, z,
     hp,
@@ -650,14 +651,20 @@ export function spawnEnemy() {
     clearedHK: false,
     sirenPlayed: false,
     lightningTimer: 4 + Math.random() * 8,
-    turnRate: 0.05 + Math.random() * 0.12,
     wobbleSpeed: 0.4 + Math.random() * 1.2,
     wobblePhase: Math.random() * Math.PI * 2,
-    // ROUND 3: wobble amp halved (was 0.5..1.5). The old wobble swung the
-    // heading by up to ~7 rad integrated, so storms wandered off over land
-    // and decayed before ever reaching HK; the track is still curved, but
-    // the storm now heads for HK instead of meandering away from it.
-    wobbleAmp: 0.2 + Math.random() * 0.4
+    // ROUND 4: wobble amp 0.2..0.6 is now a bounded heading OFFSET (see
+    // updateEnemies), not a rate: the track still curves, but the offset is
+    // zero-mean around the homing heading, so the storm weaves around the
+    // direct line to HK instead of wandering off it.
+    wobbleAmp: 0.2 + Math.random() * 0.4,
+    age: 0, // seconds since spawn; drives the wobble phase (not gameTime,
+    // so the offset is zero-mean from the storm's own spawn, not biased
+    // by the global clock phase at spawn)
+    throughHK: false // set once the storm closes to <12 units: from there
+    // the heading is frozen so it flies straight through HK and out the
+    // far side (a homing heading flips 180 deg at the origin and the
+    // storm would U-turn and oscillate on the centre, draining forever)
   };
 
   enemies.push(enemy);
@@ -682,18 +689,38 @@ export function updateEnemies(dt) {
       if (Math.abs(e.repelZ) < 0.001) e.repelZ = 0;
     }
 
-    e.moveAngle += (Math.random() - 0.5) * e.turnRate * dt;
-
-    if (e.clearedHK) {
-      const exitAngle = Math.atan2(e.z, e.x);
-      const angleDiff = e.moveAngle - exitAngle;
-      const normDiff = Math.atan2(Math.sin(angleDiff), Math.cos(angleDiff));
-      e.moveAngle -= normDiff * 0.3 * dt;
+    // --- Heading: home on HK every frame (ROUND 4 ROOT CAUSE) ---
+    // The old code integrated the wobble as a heading RATE:
+    //   moveAngle += sin(gameTime * wobbleSpeed + phase) * wobbleAmp * dt
+    // Integrating a sinusoid of the GLOBAL clock gives each storm a random
+    // CONSTANT heading bias (amp/w) * cos(phase at spawn) — median 0.29 rad,
+    // p90 0.73 rad, max 1.5 rad — on top of the HK heading. At a 200-260
+    // unit spawn range that is a 40-150 unit miss: lifecycle sim (real
+    // spawn/update code, years 1-5) showed median closest approach 41-58
+    // units, only 11% of storms ever reaching the centre, ~97% exiting the
+    // far map edge after grazing the drain zone. The drain they did cause
+    // was outpaced by the +150/s passive HSI income, so HSI rose
+    // monotonically and no storm was ever seen to hit HK.
+    // The fix: the heading is RECOMPUTED from the current position every
+    // frame (atan2 toward the origin), and the wobble is a zero-mean
+    // heading OFFSET on top of it — sin(age * wobbleSpeed + phase) * amp,
+    // driven by the storm's own age, so the track still curves but its mean
+    // path goes through HK. The weave fades inside 50 units so the final
+    // run is straight at the centre. Once the storm closes to <12 units the
+    // heading freezes (throughHK): a homing heading flips 180 deg at the
+    // origin, and without the freeze the storm would U-turn and oscillate
+    // on the centre, draining HSI forever, instead of flying through and
+    // out the far side. A storm that only grazes the drain zone and leaves
+    // it (clearedHK) steers straight outward instead of homing back in.
+    e.age += dt;
+    const distNow = Math.hypot(e.x, e.z);
+    if (!e.throughHK && distNow < 12) e.throughHK = true;
+    if (!e.throughHK) {
+      const desired = e.clearedHK ? Math.atan2(e.z, e.x) : Math.atan2(-e.z, -e.x);
+      const weave = e.clearedHK ? 0
+        : Math.sin(e.age * e.wobbleSpeed + e.wobblePhase) * e.wobbleAmp * Math.min(1, distNow / 50);
+      e.moveAngle = desired + weave;
     }
-
-    // Sinusoidal wobble — natural curved storm track
-    const wobble = Math.sin(state.gameTime * e.wobbleSpeed + e.wobblePhase) * e.wobbleAmp;
-    e.moveAngle += wobble * dt;
 
     let spd = e.speed * dt;
     const slowed = e.isSlowed > 0;
@@ -744,11 +771,21 @@ export function updateEnemies(dt) {
       }
     }
 
-    // Size follows HP: shrinks from the spawn scale toward 1.5 (visual
-    // radius 2.4) as the storm is beaten down. spawnScale anchors the top
-    // so a storm never pops back up to a default size on the first frame.
+    // Size follows HP — but only down to 60% of the spawn scale (ROUND 4).
+    // The old formula, 1.5 + (spawnScale - 1.5) * hpRatio, collapsed a storm
+    // toward scale 1.5 (visual radius 2.4) as it took damage: measured in
+    // the node harness, a spawn-7.9 storm fell to scale 3.1 (radius 5.0)
+    // at 25% HP and 2.1 (radius 3.4) at 10% HP, and a single laser shrank
+    // a spawn-4.2 storm from radius 10.6 to 5.5 in 3 s. The storm a player
+    // is actually looking at — the one under fire, closing on HK — rendered
+    // at a fraction of its intended size, which is why live verification
+    // kept seeing ~30-40 px discs "no bigger than Hong Kong Island" even
+    // though the spawn scale (3.3..8.7, radius 5.3..13.9) was applied
+    // correctly. The storm still visibly shrinks as it is beaten down
+    // (40% smaller at 0 HP), but it stays in its intended size class
+    // while alive: spawn-8.7 is 6.1 at 25% HP (radius 9.7), not 3.1.
     const hpRatio = Math.max(0, e.hp / e.maxHp);
-    const newScale = 1.5 + (e.spawnScale - 1.5) * hpRatio;
+    const newScale = e.spawnScale * (0.6 + 0.4 * hpRatio);
     if (e.mesh.scale.x !== newScale) {
       e.mesh.scale.setScalar(newScale);
       e.mesh.userData.hitRadius = newScale * 1.8;
