@@ -177,6 +177,7 @@ let previewValid = false;
 let previewLastType = null;
 let rangeRing = null;
 let rangeRingTimer = 0;
+let rangeRingBaseOpacity = 0.55;
 
 function buildPreviewGhost(type) {
   const cfg = getStructConfig(type);
@@ -191,25 +192,26 @@ function buildPreviewGhost(type) {
       : new THREE.BoxGeometry(r * 1.2, 0.06, r * 1.2),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false })
   );
-  footprint.position.y = 0.03;
+  footprint.position.y = 0.04;
   group.add(footprint);
 
+  // Thick footprint ring (band ~0.2 wide) sitting on the surface
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 0.04, r + 0.04, 32),
+    new THREE.RingGeometry(r - 0.1, r + 0.1, 32),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.15, side: THREE.DoubleSide, depthWrite: false })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.05;
+  ring.position.y = 0.08;
   group.add(ring);
 
-  // Range ring for towers — shows exactly what the tower will cover
+  // Range ring for towers — thick band (~0.24 wide) showing exactly what the tower will cover
   if (isTower && cfg.range) {
     const rr = new THREE.Mesh(
-      new THREE.RingGeometry(cfg.range - 0.06, cfg.range + 0.06, 64),
-      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.RingGeometry(cfg.range - 0.12, cfg.range + 0.12, 64),
+      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false })
     );
     rr.rotation.x = -Math.PI / 2;
-    rr.position.y = 0.06;
+    rr.position.y = 0.08;
     group.add(rr);
   }
 
@@ -251,8 +253,9 @@ function updatePreview(event) {
   const world = getPointerWorld(event);
   const cfg = getStructConfig(state.selectedType);
   if (!cfg) { previewGhost.visible = false; return; }
-  const yPos = cfg.builtOn === 'land' ? Math.max(groundHeight(world.x, world.z), 0.05) : 0.05;
-  previewGhost.position.set(world.x, yPos + 0.05, world.z);
+  // Ghost sits ON the surface: land at terrain height, sea at the waterline (0)
+  const yPos = cfg.builtOn === 'land' ? Math.max(groundHeight(world.x, world.z), 0.05) : 0;
+  previewGhost.position.set(world.x, yPos, world.z);
   previewGhost.visible = true;
   const valid = isPlacementValid(world.x, world.z, state.selectedType);
   const tintColor = valid ? 0x69f0ae : 0xff1744;
@@ -268,12 +271,15 @@ function updatePreview(event) {
 /** Show a tower's range ring for a few seconds (when inspecting a tower). */
 export function showRangeRing(wx, wz, range) {
   hideRangeRing();
+  rangeRingBaseOpacity = 0.55;
   rangeRing = new THREE.Mesh(
-    new THREE.RingGeometry(range - 0.07, range + 0.07, 64),
-    new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
+    new THREE.RingGeometry(range - 0.12, range + 0.12, 64),
+    new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: rangeRingBaseOpacity, side: THREE.DoubleSide, depthWrite: false })
   );
   rangeRing.rotation.x = -Math.PI / 2;
-  rangeRing.position.set(wx, 0.12, wz);
+  // Grounded: terrain height + 0.08 on land, 0.08 on the sea (towers sit on water)
+  const gy = groundHeight(wx, wz);
+  rangeRing.position.set(wx, gy > 0 ? gy + 0.08 : 0.08, wz);
   scene.add(rangeRing);
   rangeRingTimer = 3;
 }
@@ -290,6 +296,10 @@ function hideRangeRing() {
 export function updatePlacement(dt) {
   if (rangeRingTimer > 0) {
     rangeRingTimer -= dt;
+    // Pulse the ring opacity (no per-frame allocations)
+    if (rangeRing) {
+      rangeRing.material.opacity = rangeRingBaseOpacity * (0.7 + 0.3 * Math.sin(state.gameTime * 4));
+    }
     if (rangeRingTimer <= 0) hideRangeRing();
   }
 }

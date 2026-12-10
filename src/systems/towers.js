@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { scene } from '../core/three-setup.js';
 import { state, getStructConfig } from '../core/state.js';
 import { enemies, damageEnemy } from './enemies.js';
-import { effects, spawnBurst, spawnLaserBeam, spawnSmoke } from './effects.js';
+import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnImpactRing, spawnSmoke } from './effects.js';
 import { playLaserSound, startFreezeSound, stopFreezeSound, playRepelSound, playPowerDownSound, playPowerUpSound } from './audio.js';
 import { setStatus } from './ui.js';
 import { groundHeight } from '../world/map.js';
@@ -16,24 +16,33 @@ const _up = new THREE.Vector3(0, 1, 0);
 const _dir = new THREE.Vector3();
 const _v1 = new THREE.Vector3();
 
-// Shared geometries — created once, reused by every structure of that type
+// Shared geometries — created once, reused by every structure of that type.
+// Dimensions are VISUAL ONLY (gameplay radii/range in config.js are untouched).
+// NOTE: game.js animates construction via mesh.scale 0.01 -> 1, so structures
+// are enlarged here by bigger geometry, never by group.scale.
 const G = {
-  pontoon: new THREE.CylinderGeometry(0.95, 1.05, 0.28, 8),
-  pontoonRim: new THREE.TorusGeometry(0.95, 0.05, 8, 24),
-  laserBase: new THREE.CylinderGeometry(0.42, 0.55, 0.35, 8),
-  laserHead: new THREE.BoxGeometry(0.42, 0.3, 0.5),
-  laserBarrel: new THREE.CylinderGeometry(0.055, 0.075, 0.62, 8),
-  laserCore: new THREE.SphereGeometry(0.11, 10, 10),
-  freezeBase: new THREE.CylinderGeometry(0.45, 0.55, 0.3, 8),
-  freezeCrystal: new THREE.OctahedronGeometry(0.42),
-  freezeRing: new THREE.TorusGeometry(0.42, 0.045, 8, 24),
-  repelBase: new THREE.CylinderGeometry(0.55, 0.62, 0.32, 8),
-  repelPole: new THREE.CylinderGeometry(0.06, 0.09, 0.5, 6),
-  repelDish: new THREE.CylinderGeometry(0.08, 0.55, 0.3, 16, 1, true),
-  repelOrb: new THREE.SphereGeometry(0.16, 12, 12)
+  pontoon: new THREE.CylinderGeometry(1.3, 1.45, 0.34, 8),
+  pontoonRim: new THREE.TorusGeometry(1.3, 0.07, 8, 24),
+  hull: new THREE.CylinderGeometry(1.15, 0.8, 0.5, 8),
+  hullStripe: new THREE.TorusGeometry(1.02, 0.045, 8, 24),
+  deck: new THREE.CylinderGeometry(1.2, 1.2, 0.08, 8),
+  mastPole: new THREE.CylinderGeometry(0.035, 0.05, 0.9, 6),
+  mastLight: new THREE.SphereGeometry(0.07, 8, 8),
+  laserBase: new THREE.CylinderGeometry(0.75, 0.95, 0.85, 8),
+  laserHead: new THREE.BoxGeometry(0.75, 0.5, 0.9),
+  laserSight: new THREE.BoxGeometry(0.2, 0.3, 0.3),
+  laserBarrel: new THREE.CylinderGeometry(0.09, 0.12, 1.1, 8),
+  laserCore: new THREE.SphereGeometry(0.19, 10, 10),
+  freezeBase: new THREE.CylinderGeometry(0.8, 0.95, 0.5, 8),
+  freezeCrystal: new THREE.OctahedronGeometry(0.75),
+  freezeRing: new THREE.TorusGeometry(0.75, 0.07, 8, 24),
+  repelBase: new THREE.CylinderGeometry(0.95, 1.05, 0.5, 8),
+  repelPole: new THREE.CylinderGeometry(0.1, 0.15, 0.85, 6),
+  repelDish: new THREE.CylinderGeometry(0.14, 0.95, 0.5, 16, 1, true),
+  repelOrb: new THREE.SphereGeometry(0.28, 12, 12)
 };
 const unitCylinderGeom = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
-const repelPulseGeom = new THREE.TorusGeometry(0.16, 0.018, 8, 32);
+const repelPulseGeom = new THREE.TorusGeometry(0.3, 0.035, 8, 32);
 export const sharedTowerGeoms = new Set([...Object.values(G), unitCylinderGeom, repelPulseGeom]);
 
 function std(color, opts = {}) {
@@ -43,12 +52,37 @@ function std(color, opts = {}) {
 function makePontoon(accentColor) {
   const group = new THREE.Group();
   const base = new THREE.Mesh(G.pontoon, std(0x37474f, { roughness: 0.7, metalness: 0.3 }));
-  base.position.y = 0.02;
+  base.position.y = 0.17; // spans 0.0–0.34: sits on the waterline
   group.add(base);
   const rim = new THREE.Mesh(G.pontoonRim, new THREE.MeshStandardMaterial({ color: accentColor, emissive: accentColor, emissiveIntensity: 0.7 }));
-  rim.position.y = 0.16;
+  rim.position.y = 0.34;
   rim.rotation.x = Math.PI / 2;
   group.add(rim);
+  return group;
+}
+
+// Boat hull below the pontoon so the Laser Tower reads as a vessel, not a
+// hovering disc. Hull bottom sits slightly below the waterline (y < 0).
+function makeLaserHull(accentColor) {
+  const group = new THREE.Group();
+  const hull = new THREE.Mesh(G.hull, std(0x263238, { roughness: 0.6, metalness: 0.4 }));
+  hull.position.y = -0.12; // spans -0.37–0.13
+  group.add(hull);
+  const stripe = new THREE.Mesh(G.hullStripe, new THREE.MeshStandardMaterial({ color: accentColor, emissive: accentColor, emissiveIntensity: 0.7 }));
+  stripe.position.y = -0.12;
+  stripe.rotation.x = Math.PI / 2;
+  group.add(stripe);
+  const deck = new THREE.Mesh(G.deck, std(0x455a64, { roughness: 0.6, metalness: 0.4 }));
+  deck.position.y = 0.38; // spans 0.34–0.42, caps the pontoon
+  group.add(deck);
+  // Small mast with a blinking light at the stern
+  const mast = new THREE.Mesh(G.mastPole, std(0x78909c, { metalness: 0.8 }));
+  mast.position.set(-0.95, 0.85, -0.5); // spans 0.4–1.3
+  group.add(mast);
+  const light = new THREE.Mesh(G.mastLight, new THREE.MeshStandardMaterial({ color: 0xff1744, emissive: 0xff1744, emissiveIntensity: 2 }));
+  light.position.set(-0.95, 1.35, -0.5);
+  group.add(light);
+  group.userData.mastLight = light;
   return group;
 }
 
@@ -58,23 +92,30 @@ export function createTowerMesh(type) {
   const cfg = getStructConfig(type);
 
   if (type === 'LaserTower') {
+    // Total height ~2.07 (hull -0.37 … sight 2.07); pontoon radius 1.3
+    const hullGroup = makeLaserHull(0x4fc3f7);
+    group.add(hullGroup);
+    group.userData.mastLight = hullGroup.userData.mastLight;
     group.add(makePontoon(0x4fc3f7));
     const base = new THREE.Mesh(G.laserBase, std(0x455a64));
-    base.position.y = 0.3;
+    base.position.y = 0.85; // spans 0.42–1.27
     group.add(base);
     // Rotating turret head with twin barrels that aim + recoil
     const head = new THREE.Group();
-    head.position.y = 0.62;
+    head.position.y = 1.52; // head box spans 1.27–1.77
     const headBox = new THREE.Mesh(G.laserHead, std(0x607d8b, { metalness: 0.7, roughness: 0.3 }));
     head.add(headBox);
+    const sight = new THREE.Mesh(G.laserSight, std(0x37474f, { metalness: 0.7, roughness: 0.3 }));
+    sight.position.set(0, 0.4, -0.15); // top of tower ~2.07
+    head.add(sight);
     const core = new THREE.Mesh(G.laserCore, new THREE.MeshStandardMaterial({ color: 0xffeb3b, emissive: 0xffeb3b, emissiveIntensity: 1.2 }));
-    core.position.set(0, 0.05, 0.1);
+    core.position.set(0, 0.08, 0.18);
     head.add(core);
     const barrels = [];
-    for (const sx of [-0.11, 0.11]) {
+    for (const sx of [-0.19, 0.19]) {
       const barrel = new THREE.Mesh(G.laserBarrel, std(0x4fc3f7, { emissive: 0x4fc3f7, emissiveIntensity: 0.5, metalness: 0.8, roughness: 0.2 }));
       barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(sx, 0.02, 0.42);
+      barrel.position.set(sx, 0.03, 0.72); // tip ~1.27 ahead of head centre
       head.add(barrel);
       barrels.push(barrel);
     }
@@ -82,60 +123,60 @@ export function createTowerMesh(type) {
     group.userData.turret = head;
     group.userData.barrels = barrels;
     group.userData.recoil = 0;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.5, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 1.0, 0);
   } else if (type === 'FreezeTower') {
     group.add(makePontoon(0x81d4fa));
     const base = new THREE.Mesh(G.freezeBase, std(0x37474f));
-    base.position.y = 0.28;
+    base.position.y = 0.6; // spans 0.35–0.85
     group.add(base);
     const crystal = new THREE.Mesh(
       G.freezeCrystal,
       new THREE.MeshStandardMaterial({ color: 0x81d4fa, emissive: 0x4fc3f7, emissiveIntensity: 0.6, roughness: 0.15, metalness: 0.4 })
     );
-    crystal.position.y = 0.78;
+    crystal.position.y = 1.45; // radius 0.75: spans 0.7–2.2
     group.add(crystal);
     const iceRing = new THREE.Mesh(
       G.freezeRing,
       new THREE.MeshBasicMaterial({ color: 0xb3e5fc, transparent: true, opacity: 0.75 })
     );
-    iceRing.position.y = 0.78;
+    iceRing.position.y = 1.45;
     iceRing.rotation.x = Math.PI / 2;
     group.add(iceRing);
     group.userData.body = crystal;
     group.userData.iceRing = iceRing;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.6, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 1.2, 0);
   } else if (type === 'RepelTower') {
     group.add(makePontoon(0xff8a65));
     const base = new THREE.Mesh(G.repelBase, std(0x37474f));
-    base.position.y = 0.3;
+    base.position.y = 0.6; // spans 0.35–0.85
     group.add(base);
     const pole = new THREE.Mesh(G.repelPole, std(0x78909c, { metalness: 0.8 }));
-    pole.position.y = 0.68;
+    pole.position.y = 1.25; // spans 0.825–1.675
     group.add(pole);
     // Rotating dish head that faces its target
     const head = new THREE.Group();
-    head.position.y = 1.02;
+    head.position.y = 1.85;
     const dish = new THREE.Mesh(G.repelDish, new THREE.MeshStandardMaterial({ color: 0xffd54f, emissive: 0xff8a00, emissiveIntensity: 0.35, metalness: 0.7, roughness: 0.3, side: THREE.DoubleSide }));
     dish.rotation.x = Math.PI / 3.2;
     head.add(dish);
     const orb = new THREE.Mesh(G.repelOrb, new THREE.MeshStandardMaterial({ color: 0xff6d00, emissive: 0xff6d00, emissiveIntensity: 1.4 }));
-    orb.position.y = 0.12;
+    orb.position.y = 0.2;
     head.add(orb);
     group.add(head);
     group.userData.atField = head;
     const rings = [];
     for (let i = 0; i < 2; i++) {
       const r = new THREE.Mesh(
-        new THREE.TorusGeometry(0.32 + i * 0.16, 0.03, 8, 24),
+        new THREE.TorusGeometry(0.55 + i * 0.28, 0.05, 8, 24),
         new THREE.MeshBasicMaterial({ color: 0xffab40, transparent: true, opacity: 0.6 - i * 0.15 })
       );
-      r.position.y = 0.42 + i * 0.12;
+      r.position.y = 0.7 + i * 0.2;
       r.rotation.x = Math.PI / 2 + i * 0.3;
       group.add(r);
       rings.push(r);
     }
     group.userData.rings = rings;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.6, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 1.2, 0);
   }
 
   group.traverse((c) => { if (c.isMesh) c.castShadow = true; });
@@ -147,37 +188,38 @@ export function createBuildingMesh(type) {
   const group = new THREE.Group();
 
   if (type === 'PowerPlant') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.9), std(0x4fc3f7, { roughness: 0.6, metalness: 0.1 }));
-    body.position.y = 0.275;
+    // Body 2.0 wide x 1.1 tall; chimneys reach ~1.9
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.1, 1.6), std(0x4fc3f7, { roughness: 0.6, metalness: 0.1 }));
+    body.position.y = 0.55;
     group.add(body);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.06, 0.94), std(0x37474f, { roughness: 0.8 }));
-    roof.position.y = 0.58;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.1, 1.66), std(0x37474f, { roughness: 0.8 }));
+    roof.position.y = 1.15;
     group.add(roof);
     const pipeMat = std(0x78909c, { roughness: 0.9 });
-    const pipeGeom = new THREE.CylinderGeometry(0.07, 0.11, 0.42, 8);
-    const pipePositions = [[-0.3, 0.6, 0.2], [0.28, 0.6, 0.2], [0, 0.6, -0.28]];
+    const pipeGeom = new THREE.CylinderGeometry(0.13, 0.2, 0.8, 8);
+    const pipePositions = [[-0.55, 1.1, 0.35], [0.5, 1.1, 0.35], [0, 1.1, -0.5]];
     for (const pos of pipePositions) {
       const pipe = new THREE.Mesh(pipeGeom, pipeMat);
-      pipe.position.set(pos[0], pos[1] + 0.2, pos[2]);
+      pipe.position.set(pos[0], pos[1] + 0.4, pos[2]); // spans 1.1–1.9
       group.add(pipe);
     }
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff5252 }));
-    beacon.position.set(0.45, 0.66, -0.3);
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff5252 }));
+    beacon.position.set(0.85, 1.28, -0.55);
     group.add(beacon);
-    group.userData.smokePositions = pipePositions.map(p => new THREE.Vector3(p[0], p[1] + 0.42, p[2]));
+    group.userData.smokePositions = pipePositions.map(p => new THREE.Vector3(p[0], p[1] + 0.8, p[2]));
     group.userData.hasSmoke = true;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.4, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.8, 0);
   } else if (type === 'NuclearPlant') {
-    const tubeHeight = 1.05;
-    const outerBottomRadius = 0.72;
-    const outerTopRadius = 0.55;
-    const wallThickness = 0.06;
+    const tubeHeight = 2.0;
+    const outerBottomRadius = 1.3;
+    const outerTopRadius = 1.0;
+    const wallThickness = 0.1;
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x607d8b, roughness: 0.7, metalness: 0.3, side: THREE.DoubleSide });
     const innerWallMat = new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.85, metalness: 0.15, side: THREE.DoubleSide });
     const coolingCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(outerBottomRadius, 0, 0),
-      new THREE.Vector3(0.62, tubeHeight * 0.35, 0),
-      new THREE.Vector3(0.57, tubeHeight * 0.7, 0),
+      new THREE.Vector3(1.12, tubeHeight * 0.35, 0),
+      new THREE.Vector3(1.03, tubeHeight * 0.7, 0),
       new THREE.Vector3(outerTopRadius, tubeHeight, 0)
     ]);
     const outerPoints = coolingCurve.getPoints(12).map(p => new THREE.Vector2(p.x, p.y));
@@ -191,115 +233,117 @@ export function createBuildingMesh(type) {
     topRing.rotation.x = -Math.PI / 2;
     topRing.position.y = tubeHeight + 0.002;
     group.add(topRing);
-    const baseRing = new THREE.Mesh(new THREE.TorusGeometry(outerBottomRadius + 0.02, 0.045, 8, 28), std(0x546e7a, { roughness: 0.8 }));
-    baseRing.position.y = 0.05;
+    const baseRing = new THREE.Mesh(new THREE.TorusGeometry(outerBottomRadius + 0.02, 0.08, 8, 28), std(0x546e7a, { roughness: 0.8 }));
+    baseRing.position.y = 0.08;
     baseRing.rotation.x = Math.PI / 2;
     group.add(baseRing);
     const glowRing = new THREE.Mesh(
-      new THREE.TorusGeometry(outerBottomRadius - 0.1, 0.025, 8, 28),
+      new THREE.TorusGeometry(outerBottomRadius - 0.18, 0.045, 8, 28),
       new THREE.MeshBasicMaterial({ color: 0x00e676, transparent: true, opacity: 0.55 })
     );
-    glowRing.position.y = 0.04;
+    glowRing.position.y = 0.07;
     glowRing.rotation.x = Math.PI / 2;
     group.add(glowRing);
     group.userData.smokePositions = [
       new THREE.Vector3(0, tubeHeight + 0.05, 0),
-      new THREE.Vector3(0.16, tubeHeight + 0.05, 0.09),
-      new THREE.Vector3(-0.14, tubeHeight + 0.05, 0.14)
+      new THREE.Vector3(0.3, tubeHeight + 0.05, 0.16),
+      new THREE.Vector3(-0.26, tubeHeight + 0.05, 0.26)
     ];
     group.userData.hasSmoke = true;
     group.userData.smokeChance = 0.8;
     group.userData.centerOffset = new THREE.Vector3(0, tubeHeight / 2, 0);
   } else if (type === 'University') {
+    // Body 2.1 x 1.1; clock tower + spire reach ~2.0
     const bodyMat = std(0x8d6e63, { roughness: 0.8, metalness: 0.05 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.55, 0.85), bodyMat);
-    body.position.y = 0.275;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.1, 1.55), bodyMat);
+    body.position.y = 0.55;
     group.add(body);
     const windowMat = new THREE.MeshStandardMaterial({ color: 0xffe0b2, emissive: 0xffe0b2, emissiveIntensity: 0.35 });
-    const windowGeom = new THREE.BoxGeometry(0.07, 0.09, 0.01);
+    const windowGeom = new THREE.BoxGeometry(0.13, 0.17, 0.02);
     for (let side = -1; side <= 1; side += 2) {
       for (let row = 0; row < 2; row++) {
         for (let col = 0; col < 4; col++) {
           const w = new THREE.Mesh(windowGeom, windowMat);
-          w.position.set(-0.38 + col * 0.25, 0.16 + row * 0.18, side * 0.43);
+          w.position.set(-0.7 + col * 0.46, 0.32 + row * 0.34, side * 0.78);
           group.add(w);
         }
       }
     }
     const roofShape = new THREE.Shape();
-    roofShape.moveTo(-0.62, 0);
-    roofShape.lineTo(0, 0.26);
-    roofShape.lineTo(0.62, 0);
-    roofShape.lineTo(-0.62, 0);
+    roofShape.moveTo(-1.15, 0);
+    roofShape.lineTo(0, 0.5);
+    roofShape.lineTo(1.15, 0);
+    roofShape.lineTo(-1.15, 0);
     const roofMesh = new THREE.Mesh(
-      new THREE.ExtrudeGeometry(roofShape, { depth: 0.88, bevelEnabled: false }),
+      new THREE.ExtrudeGeometry(roofShape, { depth: 1.6, bevelEnabled: false }),
       std(0x6d4c41, { roughness: 0.9, metalness: 0.05 })
     );
-    roofMesh.position.set(0, 0.55, -0.44);
+    roofMesh.position.set(0, 1.1, -0.8);
     group.add(roofMesh);
-    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.38, 0.22), bodyMat);
-    towerBase.position.set(0.38, 0.74, 0);
+    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.6, 0.4), bodyMat);
+    towerBase.position.set(0.7, 1.4, 0); // spans 1.1–1.7
     group.add(towerBase);
     const clockFace = new THREE.Mesh(
-      new THREE.CircleGeometry(0.06, 12),
+      new THREE.CircleGeometry(0.11, 12),
       new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.4 })
     );
-    clockFace.position.set(0.495, 0.88, 0);
+    clockFace.position.set(0.91, 1.58, 0);
     clockFace.rotation.y = Math.PI / 2;
     group.add(clockFace);
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.2, 6), std(0x5d4037, { roughness: 0.9 }));
-    spire.position.set(0.38, 1.12, 0);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.3, 6), std(0x5d4037, { roughness: 0.9 }));
+    spire.position.set(0.7, 1.85, 0); // top ~2.0
     group.add(spire);
-    group.userData.centerOffset = new THREE.Vector3(0, 0.45, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.9, 0);
   } else if (type === 'ResearchCenter') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.55, 1.0), std(0x90a4ae, { roughness: 0.6, metalness: 0.3 }));
-    body.position.y = 0.275;
+    // Body 1.9 x 1.05; dish reaches ~1.75
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.05, 1.9), std(0x90a4ae, { roughness: 0.6, metalness: 0.3 }));
+    body.position.y = 0.525;
     group.add(body);
     const windowMat = new THREE.MeshStandardMaterial({ color: 0xb0bec5, emissive: 0x4fc3f7, emissiveIntensity: 0.25 });
-    const windowGeom = new THREE.BoxGeometry(0.09, 0.07, 0.01);
+    const windowGeom = new THREE.BoxGeometry(0.17, 0.13, 0.02);
     for (let side = -1; side <= 1; side += 2) {
       for (let row = 0; row < 2; row++) {
         for (let col = 0; col < 3; col++) {
           const w = new THREE.Mesh(windowGeom, windowMat);
-          w.position.set(-0.24 + col * 0.24, 0.16 + row * 0.2, side * 0.505);
+          w.position.set(-0.46 + col * 0.46, 0.32 + row * 0.38, side * 0.96);
           group.add(w);
         }
       }
     }
-    const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.05, 1.04), std(0x546e7a, { roughness: 0.7 }));
-    roofSlab.position.y = 0.575;
+    const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.09, 1.98), std(0x546e7a, { roughness: 0.7 }));
+    roofSlab.position.y = 1.09;
     group.add(roofSlab);
-    const dishPole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.24, 6), std(0x78909c, { metalness: 0.7 }));
-    dishPole.position.y = 0.72;
+    const dishPole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.45, 6), std(0x78909c, { metalness: 0.7 }));
+    dishPole.position.y = 1.36;
     group.add(dishPole);
     const dishGroup = new THREE.Group();
-    dishGroup.position.y = 0.86;
+    dishGroup.position.y = 1.62;
     const tiltGroup = new THREE.Group();
     tiltGroup.rotation.x = 0.6;
     dishGroup.add(tiltGroup);
     const dishProfile = [
-      new THREE.Vector2(0.04, -0.05),
-      new THREE.Vector2(0.12, -0.035),
-      new THREE.Vector2(0.22, 0.015),
-      new THREE.Vector2(0.32, 0.085)
+      new THREE.Vector2(0.07, -0.09),
+      new THREE.Vector2(0.22, -0.06),
+      new THREE.Vector2(0.4, 0.03),
+      new THREE.Vector2(0.58, 0.15)
     ];
     tiltGroup.add(new THREE.Mesh(
       new THREE.LatheGeometry(dishProfile, 24),
       new THREE.MeshStandardMaterial({ color: 0xb0bec5, roughness: 0.4, metalness: 0.8, side: THREE.DoubleSide })
     ));
-    const dishAntenna = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 4), std(0xcfd8dc, { metalness: 0.9, roughness: 0.3 }));
-    dishAntenna.position.y = 0.08;
+    const dishAntenna = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.22, 4), std(0xcfd8dc, { metalness: 0.9, roughness: 0.3 }));
+    dishAntenna.position.y = 0.14;
     tiltGroup.add(dishAntenna);
     group.add(dishGroup);
     group.userData.dish = dishGroup;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.4, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.8, 0);
   } else if (type === 'CheungKong') {
-    // Tall stepped skyscraper with lit windows and a roof beacon
+    // Tall stepped skyscraper, body ~3.68 tall, beacon ~3.98
     const sections = [
-      { h: 0.6, w: 0.62, y: 0.3, color: 0xb0bec5 },
-      { h: 0.5, w: 0.55, y: 0.85, color: 0x90a4ae },
-      { h: 0.5, w: 0.48, y: 1.35, color: 0x78909c },
-      { h: 0.44, w: 0.4, y: 1.82, color: 0x607d8b }
+      { h: 1.08, w: 1.12, y: 0.54, color: 0xb0bec5 },
+      { h: 0.9, w: 1.0, y: 1.53, color: 0x90a4ae },
+      { h: 0.9, w: 0.87, y: 2.43, color: 0x78909c },
+      { h: 0.8, w: 0.72, y: 3.28, color: 0x607d8b }
     ];
     const windowMat = new THREE.MeshStandardMaterial({ color: 0xe0e0e0, emissive: 0xbbdefb, emissiveIntensity: 0.35 });
     for (const sec of sections) {
@@ -307,32 +351,32 @@ export function createBuildingMesh(type) {
       box.position.y = sec.y;
       group.add(box);
       const cols = 3;
-      const rows = Math.max(2, Math.floor(sec.h / 0.14));
+      const rows = Math.max(2, Math.floor(sec.h / 0.25));
       const spacingX = sec.w * 0.6 / cols;
       const spacingY = sec.h * 0.32;
       const startX = -spacingX * (cols - 1) / 2;
-      const yBase = sec.y - sec.h / 2 + 0.07;
+      const yBase = sec.y - sec.h / 2 + 0.13;
       for (let side = -1; side <= 1; side += 2) {
         for (let row = 0; row < rows; row++) {
           for (let col = 0; col < cols; col++) {
-            const w = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 0.01), windowMat);
-            w.position.set(startX + col * spacingX, yBase + row * spacingY, side * (sec.w / 2 + 0.004));
+            const w = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.02), windowMat);
+            w.position.set(startX + col * spacingX, yBase + row * spacingY, side * (sec.w / 2 + 0.007));
             group.add(w);
           }
         }
       }
     }
-    const totalHeight = 0.6 + 0.5 + 0.5 + 0.44;
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.42), std(0xcfd8dc, { roughness: 0.3, metalness: 0.8 }));
-    roof.position.y = totalHeight + 0.025;
+    const totalHeight = 1.08 + 0.9 + 0.9 + 0.8;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.09, 0.76), std(0xcfd8dc, { roughness: 0.3, metalness: 0.8 }));
+    roof.position.y = totalHeight + 0.045;
     group.add(roof);
-    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.018, 0.14, 6), std(0xcfd8dc, { metalness: 0.9 }));
-    antenna.position.y = totalHeight + 0.11;
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, 0.25, 6), std(0xcfd8dc, { metalness: 0.9 }));
+    antenna.position.y = totalHeight + 0.2;
     group.add(antenna);
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff1744 }));
-    beacon.position.y = totalHeight + 0.19;
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff1744 }));
+    beacon.position.y = totalHeight + 0.34;
     group.add(beacon);
-    group.userData.centerOffset = new THREE.Vector3(0, 1.0, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 1.8, 0);
   }
 
   group.traverse((c) => { if (c.isMesh) c.castShadow = true; });
@@ -343,13 +387,15 @@ export function createBuildingMesh(type) {
 function fireLaser(tower) {
   const target = tower.target;
   if (!target || !target.alive) return;
-  _dir.set(target.x - tower.wx, 1.0 - 0.75, target.z - tower.wz);
+  // Muzzle at the new head height (1.52); barrel tip ~1.1 ahead of centre
+  _dir.set(target.x - tower.wx, 2.3 - 1.52, target.z - tower.wz);
   const aimDist = _dir.length();
-  const muzzle = _v1.copy(_dir).normalize().multiplyScalar(0.55);
+  const muzzle = _v1.copy(_dir).normalize().multiplyScalar(1.1);
   const mx = tower.wx + muzzle.x;
-  const my = 0.75 + muzzle.y;
+  const my = 1.52 + muzzle.y;
   const mz = tower.wz + muzzle.z;
   spawnLaserBeam(mx, my, mz, target.x, 2.3, target.z, 0xffeb3b);
+  spawnLaserMuzzle(tower, target);
   playLaserSound();
   if (tower.mesh.userData.barrels) {
     tower.mesh.userData.recoil = 1;
@@ -359,7 +405,11 @@ function fireLaser(tower) {
   if (state.universityCount > 0) dmg += state.universityCount * 5;
   if (state.researchCenterCount > 0) dmg += state.researchCenterCount * 3;
   damageEnemy(target, dmg);
-  spawnBurst(target.x, 2.3, target.z, 0xffeb3b, 6);
+  // Bright impact: mixed yellow/white burst, expanding ring, smoke puffs
+  spawnBurst(target.x, 2.3, target.z, 0xffeb3b, 10);
+  spawnBurst(target.x, 2.3, target.z, 0xffffff, 6);
+  spawnImpactRing(target.x, 2.3, target.z, tower.wx, tower.wz, 0xffeb3b);
+  spawnSmoke(target.x, 2.3, target.z, 3);
 }
 
 export function updateTowers(dt) {
@@ -367,6 +417,10 @@ export function updateTowers(dt) {
     // Floating bob on the harbour swell
     if (!t.constructing) {
       t.mesh.position.y = 0.05 + Math.sin(state.gameTime * 1.2 + t.wx * 2.1 + t.wz * 1.7) * 0.045;
+    }
+    // Mast light blink (Laser Tower hull)
+    if (t.mesh.userData.mastLight) {
+      t.mesh.userData.mastLight.material.emissiveIntensity = 1.4 + Math.sin(state.gameTime * 6 + t.wx * 3.1) * 1.3;
     }
     if (!t.online) continue;
     t.cooldown -= dt;
@@ -394,7 +448,7 @@ export function updateTowers(dt) {
     if (t.mesh.userData.recoil > 0) {
       t.mesh.userData.recoil = Math.max(0, t.mesh.userData.recoil - dt * 6);
       for (const b of t.mesh.userData.barrels || []) {
-        b.position.z = 0.42 - t.mesh.userData.recoil * 0.14;
+        b.position.z = 0.72 - t.mesh.userData.recoil * 0.25;
       }
     }
 
@@ -450,7 +504,7 @@ export function updateTowers(dt) {
 // ==================== TOWER ATTACK VISUALS ====================
 function updateFreezeBeam(tower, target, dt) {
   const wx = tower.wx, wz = tower.wz;
-  const start = new THREE.Vector3(wx, 0.7, wz);
+  const start = new THREE.Vector3(wx, 1.45, wz); // crystal centre height
   const end = new THREE.Vector3(target.x, 2.3, target.z);
   if (end.distanceTo(start) < 0.1) return;
 
@@ -471,6 +525,12 @@ function updateFreezeBeam(tower, target, dt) {
       spawnFreezeAfterimage(changed ? (tower._freezeLastStart || start) : start, changed ? (tower._freezeLastEnd || end) : end);
       tower._freezeTrailTimer = 0.08;
     }
+    // Frost particles at the target, throttled like the trail timer
+    tower._frostTimer = (tower._frostTimer || 0) - dt;
+    if (tower._frostTimer <= 0) {
+      spawnBurst(target.x, 2.3, target.z, 0xb3e5fc, 6);
+      tower._frostTimer = 0.15;
+    }
     tower._freezeLastStart = start.clone();
     tower._freezeLastEnd = end.clone();
     return;
@@ -480,10 +540,12 @@ function updateFreezeBeam(tower, target, dt) {
   scene.add(group);
   group.add(makeBeamLine(start, end, 0xc8ffff, 1.0, 3));
   group.add(makeBeamLine(start, end, 0x00e5ff, 0.62, 7));
-  group.add(makeBeamTube(start, end, 0.055, 0x00e5ff, 0.32));
+  group.add(makeBeamTube(start, end, 0.12, 0x00e5ff, 0.5)); // thick cyan core
+  group.add(makeBeamTube(start, end, 0.22, 0x7dd3fc, 0.18)); // outer glow
   tower._freezeLastStart = start.clone();
   tower._freezeLastEnd = end.clone();
   tower._freezeTrailTimer = 0.08;
+  tower._frostTimer = 0.15;
   tower._beamGroup = group;
 }
 
@@ -522,7 +584,7 @@ function spawnFreezeAfterimage(start, end) {
   const line = makeBeamLine(start, end, 0x8ff8ff, 0.42, 6);
   scene.add(line);
   effects.push({ mesh: line, mat: line.material, life: 0.75, maxLife: 0.75, geom: line.geometry, _laserBeam: true, _baseOpacity: 0.42 });
-  const tube = makeBeamTube(start, end, 0.04, 0x00e5ff, 0.24);
+  const tube = makeBeamTube(start, end, 0.09, 0x00e5ff, 0.24);
   scene.add(tube);
   effects.push({ mesh: tube, mat: tube.material, life: 0.75, maxLife: 0.75, geom: null, _laserBeam: true, _baseOpacity: 0.24 });
 }
@@ -532,7 +594,7 @@ function updateRepelPulse(tower, target, dt) {
   if (tower._repelPulseTimer > 0) return;
   tower._repelPulseTimer = 0.13;
 
-  const start = new THREE.Vector3(tower.wx, 0.7, tower.wz);
+  const start = new THREE.Vector3(tower.wx, 1.85, tower.wz); // dish head height
   const end = new THREE.Vector3(target.x, 2.3, target.z);
   _dir.copy(end).sub(start);
   const len = _dir.length();
@@ -552,6 +614,22 @@ function updateRepelPulse(tower, target, dt) {
     mesh: ring, mat, geom: null, life, maxLife: life,
     _repelRing: true, _baseOpacity: 0.82,
     _vx: dirNorm.x * speed, _vy: dirNorm.y * speed, _vz: dirNorm.z * speed
+  });
+  // Second, slower, larger ring trailing the first pulse
+  const slowLife = 0.7;
+  const slowMat = new THREE.MeshBasicMaterial({
+    color: 0xffb74d, transparent: true, opacity: 0.5,
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
+  });
+  const slowRing = new THREE.Mesh(repelPulseGeom, slowMat);
+  slowRing.position.copy(start).add(dirNorm.clone().multiplyScalar(0.35));
+  slowRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dirNorm);
+  scene.add(slowRing);
+  const slowSpeed = len / slowLife;
+  effects.push({
+    mesh: slowRing, mat: slowMat, geom: null, life: slowLife, maxLife: slowLife,
+    _repelRing: true, _repelSlow: true, _baseOpacity: 0.5,
+    _vx: dirNorm.x * slowSpeed, _vy: dirNorm.y * slowSpeed, _vz: dirNorm.z * slowSpeed
   });
 }
 
