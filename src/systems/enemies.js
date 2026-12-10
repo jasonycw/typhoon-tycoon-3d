@@ -128,7 +128,12 @@ function createSpiralCloudTexture() {
       const a0 = Math.atan2(p0.y - cy, p0.x - cx) + gapOffset;
       const a1 = Math.atan2(p1.y - cy, p1.x - cx) + gapOffset;
       const w = (120 - 80 * p0.t); // 120px -> 40px
-      ctx.strokeStyle = 'rgba(28,44,62,0.5)';
+      // ROUND 4: fade the gaps out over the last 20% of the arm (t > 0.8):
+      // out there the cloudy body has faded to ~transparent, so a
+      // full-strength dark stroke showed as a detached navy bar floating
+      // outside the cloud disc instead of a gap between arms.
+      const gapAlpha = p0.t < 0.8 ? 0.5 : 0.5 * (1 - (p0.t - 0.8) / 0.2);
+      ctx.strokeStyle = `rgba(28,44,62,${gapAlpha})`;
       ctx.lineWidth = w;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(a0) * r0, cy + Math.sin(a0) * r0);
@@ -208,31 +213,18 @@ function createSpiralCloudTexture() {
 }
 const spiralCloudTexture = createSpiralCloudTexture();
 
-// Soft round cloud-puff sprite texture (radial gradient blob), shared by the
-// billboarded puffs that give the storm volume from low angles.
-function createPuffTexture() {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const cx = size / 2;
-  const cy = size / 2;
-  const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, size / 2);
-  g.addColorStop(0, 'rgba(255,255,255,0.9)');
-  g.addColorStop(0.45, 'rgba(245,248,251,0.55)');
-  g.addColorStop(0.75, 'rgba(240,244,248,0.22)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-const puffTexture = createPuffTexture();
-const puffMats = [0.5, 0.65, 0.8].map(op => new THREE.SpriteMaterial({
-  map: puffTexture, color: 0xffffff, transparent: true, opacity: op, depthWrite: false
-}));
+// ROUND 4 — VOLUMETRIC CLOUD PUFFS: real 3D geometry, not billboards.
+// The round-3 sprite puffs always faced the camera, so from the default
+// ~38°-down view they read as flat discs pasted on the deck — a major
+// reason the storm looked flat. These are low-poly icosahedra with
+// flat-shaded Lambert material, so the existing sun (warm, 2.4, from the
+// west-southwest) lights their tops and shades their undersides: genuine
+// solid cloud lumps with light and shadow. OPAQUE, so they occlude each
+// other and the decks correctly — a solid core, not a stack of
+// transparencies. Three shades so neighbouring puffs don't merge into
+// one white mass.
+const puffMats = [0xffffff, 0xe9eff5, 0xd3dde9].map(color =>
+  new THREE.MeshLambertMaterial({ color, flatShading: true }));
 
 // Dark storm shadow: a radial-gradient disc that sits on the sea under the
 // storm (world y ~0.55, above the +0.32 wave crests) and grounds the huge
@@ -266,10 +258,13 @@ const stormShadowMat = new THREE.MeshBasicMaterial({
 });
 // Tall cloud wall: a translucent open cylinder hugging the deck cone, so
 // the storm has a real vertical face from low angles instead of a stack
-// of flat discs. Shared material (static opacity; the funnel pulses).
+// of flat discs. ROUND 4: MeshBasic -> MeshLambert, opacity 0.38 -> 0.55:
+// a Basic wall is uniformly pale from every angle (flat); a Lambert wall
+// is sunlit on one side and shaded on the other, which is the vertical
+// volume cue. Shared material (static opacity; the funnel pulses).
 const wallGeom = new THREE.CylinderGeometry(1.45, 1.6, 2.0, 48, 1, true);
-const wallMatShared = new THREE.MeshBasicMaterial({
-  color: 0xe9eff5, transparent: true, opacity: 0.38,
+const wallMatShared = new THREE.MeshLambertMaterial({
+  color: 0xe9eff5, transparent: true, opacity: 0.55,
   side: THREE.DoubleSide, depthWrite: false
 });
 const hpBarBgMat = new THREE.MeshBasicMaterial({ color: 0x222222, depthTest: false, depthWrite: false });
@@ -291,28 +286,27 @@ const deckGeoms = [
   new THREE.RingGeometry(0.18, 0.56, 32)
 ];
 const funnelGeom = new THREE.CylinderGeometry(1.2, 0.32, 3.4, 48, 1, true);
+const innerFunnelGeom = new THREE.CylinderGeometry(0.7, 0.18, 3.4, 32, 1, true);
 const funnelBandGeom = new THREE.TorusGeometry(0.62, 0.07, 6, 24);
 const eyeGeom = new THREE.CircleGeometry(0.20, 24);
 const eyewallGeom = new THREE.TorusGeometry(0.32, 0.20, 12, 40);
-const eyewallWallGeom = new THREE.CylinderGeometry(0.40, 0.48, 0.55, 32, 1, true);
-const eyeWellGeom = new THREE.CylinderGeometry(0.20, 0.20, 0.55, 20, 1, true);
+// ROUND 4: the eyewall is now a TALL wall (was a 0.55-high stub): 1.5 local
+// high -> up to ~13 world units at full scale, a towering ring around a
+// 1.4-deep eye well (was 0.55). The eye reads as a hole from above AND as
+// a wall from the side.
+const eyewallWallGeom = new THREE.CylinderGeometry(0.34, 0.46, 1.5, 32, 1, true);
+const eyeWellGeom = new THREE.CylinderGeometry(0.20, 0.20, 1.4, 20, 1, true);
 const texPlaneGeom = new THREE.PlaneGeometry(3.4, 3.4);
+const puffGeom = new THREE.IcosahedronGeometry(1, 1);
 const rainGeom = new THREE.SphereGeometry(0.02, 4, 4);
 
 const deckMatShared = new THREE.MeshBasicMaterial({
   color: 0xf2f4f6, transparent: true, opacity: 0.5,
   side: THREE.DoubleSide, depthWrite: false
 });
-const planeMatShared = new THREE.MeshBasicMaterial({
-  map: typhoonSpriteTexture, transparent: true, opacity: 0.5,
-  side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
-});
 
-export const sharedEnemyGeoms = new Set([...deckGeoms, funnelGeom, funnelBandGeom, eyeGeom, eyewallGeom, eyewallWallGeom, eyeWellGeom, texPlaneGeom, rainGeom, hpBarBgGeom, hpBarFillGeom, wallGeom, stormShadowGeom]);
-export const sharedEnemyMats = new Set([deckMatShared, planeMatShared, hpBarBgMat, wallMatShared, stormShadowMat, ...puffMats]);
-// THREE.Sprite shares one module-level geometry; keep removeEnemy() from
-// disposing it out from under every other storm's puffs.
-sharedEnemyGeoms.add(new THREE.Sprite(puffMats[0]).geometry);
+export const sharedEnemyGeoms = new Set([...deckGeoms, funnelGeom, innerFunnelGeom, funnelBandGeom, eyeGeom, eyewallGeom, eyewallWallGeom, eyeWellGeom, texPlaneGeom, puffGeom, rainGeom, hpBarBgGeom, hpBarFillGeom, wallGeom, stormShadowGeom]);
+export const sharedEnemyMats = new Set([deckMatShared, hpBarBgMat, wallMatShared, stormShadowMat, ...puffMats]);
 
 // Keep the storm shadow disc at fixed world height while its parent group
 // scales with HP: the disc's world radius already tracks the visual radius
@@ -367,9 +361,34 @@ export function spawnEnemy() {
     decks.push(deck);
   }
 
-  // --- Procedural spiral texture deck: the main satellite face of the storm.
-  //     Canvas texture at opacity 0.9, NORMAL blending, on the top deck.
-  //     Added to `decks` so it spins with the storm (differential rotation). ---
+  // --- Satellite faces: the REAL typhoon.png is the storm's main face now.
+  //     ROUND 4 ROOT CAUSE: the PNG was used at opacity 0.5 with ADDITIVE
+  //     blending — additive white over a bright golden-hour sea adds almost
+  //     nothing, so the only genuine satellite image in the game was
+  //     invisible. It is now NORMAL blending at 0.95 opacity: dense, and
+  //     its own transparent eye hole (measured: alpha ~0 at the centre,
+  //     ~170-187 in the cloud annulus) lets the dark eye below show
+  //     through. Two more faces stack under it at different heights and
+  //     spin at different rates, so the storm is a layered 3D tower, not
+  //     one flat disc: the procedural spiral (arms + dark gaps + bright
+  //     eyewall) at 2.14, and a second, dimmer satellite face at 1.05.
+  //     The PNG's white mass softens the arms in the core while the rim
+  //     arms stick out beyond its edge (the PNG blob ends at ~87% of the
+  //     plane) — the same dense-core / banded-rim structure a real
+  //     satellite image has. All three are in `decks` so they spin with
+  //     differential rotation. ---
+  const faceMat = new THREE.MeshBasicMaterial({
+    map: typhoonSpriteTexture, transparent: true, opacity: 0.95,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+  allTyphoonMats.push(faceMat);
+  const facePlane = new THREE.Mesh(texPlaneGeom, faceMat);
+  facePlane.rotation.x = -Math.PI / 2;
+  facePlane.position.y = 2.30;
+  facePlane.userData.spin = 1.5;
+  typhoonGroup.add(facePlane);
+  decks.push(facePlane);
+
   const spiralMat = new THREE.MeshBasicMaterial({
     map: spiralCloudTexture, transparent: true, opacity: 0.9,
     side: THREE.DoubleSide, depthWrite: false
@@ -378,53 +397,54 @@ export function spawnEnemy() {
   const spiralPlane = new THREE.Mesh(texPlaneGeom, spiralMat);
   spiralPlane.rotation.x = -Math.PI / 2;
   spiralPlane.position.y = 2.14;
-  spiralPlane.userData.spin = 1.5;
+  spiralPlane.userData.spin = 1.35;
   typhoonGroup.add(spiralPlane);
   decks.push(spiralPlane);
 
-  // Second spiral face halfway up the stack: the storm reads as layered
-  // cloud from low angles, not one flat disc.
-  const midSpiralMat = new THREE.MeshBasicMaterial({
-    map: spiralCloudTexture, transparent: true, opacity: 0.45,
+  // Second satellite face halfway up the stack: the storm reads as layered
+  // cloud from low angles, not one flat disc. Spins the other way.
+  const midFaceMat = new THREE.MeshBasicMaterial({
+    map: typhoonSpriteTexture, transparent: true, opacity: 0.5,
     side: THREE.DoubleSide, depthWrite: false
   });
-  allTyphoonMats.push(midSpiralMat);
-  const midSpiral = new THREE.Mesh(texPlaneGeom, midSpiralMat);
-  midSpiral.rotation.x = -Math.PI / 2;
-  midSpiral.position.y = 1.05;
-  midSpiral.userData.spin = 1.1;
-  typhoonGroup.add(midSpiral);
-  decks.push(midSpiral);
+  allTyphoonMats.push(midFaceMat);
+  const midFace = new THREE.Mesh(texPlaneGeom, midFaceMat);
+  midFace.rotation.x = -Math.PI / 2;
+  midFace.position.y = 1.05;
+  midFace.userData.spin = -0.9;
+  typhoonGroup.add(midFace);
+  decks.push(midFace);
 
-  // --- Billboarded cloud puffs: soft sprites at several heights/radii,
-  //     parented to the spinning decks so they orbit with the storm and give
-  //     it true volume from low angles. Local radii <=1.2 stay inside the
-  //     deck (1.6) at any group scale; at full size the puffs are 6-9 units
-  //     across. ---
-  //     Deck-local coords: local XY is the ring plane, local Z is up after
-  //     the deck's -90° X rotation, so (r·cos a, r·sin a, h) orbits at height h.
-  const puffSlots = [
-    { deck: 1, count: 3, rMin: 0.5, rMax: 1.1, h: 0.35, sMin: 0.7, sMax: 1.0 },
-    { deck: 2, count: 4, rMin: 0.5, rMax: 1.2, h: 0.45, sMin: 0.8, sMax: 1.1 },
-    { deck: 3, count: 4, rMin: 0.45, rMax: 1.15, h: 0.5, sMin: 0.8, sMax: 1.1 },
-    { deck: 4, count: 3, rMin: 0.4, rMax: 1.0, h: 0.4, sMin: 0.7, sMax: 1.0 }
-  ];
-  for (const slot of puffSlots) {
-    const parent = decks[slot.deck];
-    for (let i = 0; i < slot.count; i++) {
-      const a = (i / slot.count) * Math.PI * 2 + Math.random() * 0.8;
-      const r = slot.rMin + Math.random() * (slot.rMax - slot.rMin);
-      const puff = new THREE.Sprite(puffMats[Math.floor(Math.random() * puffMats.length)]);
-      const s = slot.sMin + Math.random() * (slot.sMax - slot.sMin);
-      puff.scale.set(s, s * 0.7, 1);
-      puff.position.set(Math.cos(a) * r, Math.sin(a) * r, slot.h);
-      parent.add(puff);
-    }
+  // --- Volumetric cloud puffs (ROUND 4): solid Lambert icosahedra placed
+  //     ALONG the 6 spiral arms (angle winds with radius, like the canvas
+  //     spiral), at heights 0.25..2.1, so the arms rise out of the deck as
+  //     3D ridges of cloud. Flattened (sy x 0.55) like real stratiform
+  //     cloud lumps; sizes 0.28..0.55 local -> 2.4..4.8 world units at
+  //     full scale. Direct children of the group and orbited by the
+  //     particle loop in updateEnemies — the group itself also rotates,
+  //     so inner puffs lap the outer ones (differential rotation).
+  //     Radii + sizes cap at ~1.8 local, inside the storm shadow disc. ---
+  const particleData = [];
+  const puffCount = state.quality === 'low' ? 16 : 26;
+  for (let i = 0; i < puffCount; i++) {
+    const r = 0.35 + Math.random() * 0.9;
+    const arm = Math.floor(Math.random() * 6);
+    const theta = (arm / 6) * Math.PI * 2 + Math.log(r / 0.32) / 0.55 + (Math.random() - 0.5) * 0.5;
+    const s = 0.28 + Math.random() * 0.27;
+    const puff = new THREE.Mesh(puffGeom, puffMats[Math.floor(Math.random() * puffMats.length)]);
+    puff.scale.set(s, s * 0.55, s);
+    puff.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    puff.position.set(Math.cos(theta) * r, 0.25 + Math.random() * 1.85, Math.sin(theta) * r);
+    typhoonGroup.add(puff);
+    particleData.push({ mesh: puff, angle: theta, radius: r, speed: 0.8 + Math.random() * 1.4 });
   }
 
   // --- Vortex funnel: the visible column from cloud deck down to the sea ---
+  //     ROUND 4: opacity 0.22 -> 0.38 (the old column was a ghost), plus a
+  //     darker, narrower inner core so the column reads as a twisting
+  //     vortex with depth, not a single translucent tube.
   const funnelMat = new THREE.MeshBasicMaterial({
-    color: 0xdfe8f0, transparent: true, opacity: 0.22,
+    color: 0xdfe8f0, transparent: true, opacity: 0.38,
     side: THREE.DoubleSide, depthWrite: false
   });
   allTyphoonMats.push(funnelMat);
@@ -432,6 +452,15 @@ export function spawnEnemy() {
   funnel.position.y = -0.7; // funnel spans -2.4..1.0 local; at full scale the
   // visible part runs from the sea surface up into the cloud base (~11 world)
   typhoonGroup.add(funnel);
+
+  const innerFunnelMat = new THREE.MeshBasicMaterial({
+    color: 0xb9c8d8, transparent: true, opacity: 0.30,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+  allTyphoonMats.push(innerFunnelMat);
+  const innerFunnel = new THREE.Mesh(innerFunnelGeom, innerFunnelMat);
+  innerFunnel.position.y = -0.7;
+  typhoonGroup.add(innerFunnel);
 
   // Spiral band rings hugging the funnel give the column visible twist.
   const bandMat = new THREE.MeshBasicMaterial({ color: 0xe8eef4, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
@@ -444,18 +473,23 @@ export function spawnEnemy() {
     funnel.add(band);
   }
 
-  // --- Dark calm eye + bright eyewall, lying FLUSH on the top deck ---
-  //     (top deck y = 2.1; eye disc and eyewall sit at 2.12, nothing sticks
-  //     up more than ~0.25 above the top deck at the centre). The eye disc
-  //     is only radius 0.20 — the thick bright eyewall dominates, not the
-  //     black hole.
+  // --- Dark eye well + TALL bright eyewall (ROUND 4) ---
+  //     Round 3 laid the eye flat on the top deck (a 0.2-radius disc at
+  //     2.12) — from any angle but straight above it was invisible. The
+  //     eye is now a real WELL: a dark disc at the bottom (y 0.92) inside
+  //     a 1.4-deep dark cylinder, ringed by a TALL eyewall — an opaque
+  //     white Lambert cylinder 1.5 local high (up to ~13 world units at
+  //     full scale) that catches the sun on one side and shades on the
+  //     other, so the eye reads as a hole from above AND as a towering
+  //     wall from the side. The bright torus caps the wall at the cloud
+  //     top and still pulses with storm intensity (updateEnemies).
   const eyeMat = new THREE.MeshBasicMaterial({
     color: 0x0d1b2e, transparent: true, opacity: 0.95, side: THREE.DoubleSide
   });
   allTyphoonMats.push(eyeMat);
   const eye = new THREE.Mesh(eyeGeom, eyeMat);
   eye.rotation.x = -Math.PI / 2;
-  eye.position.y = 2.12;
+  eye.position.y = 0.92;
   typhoonGroup.add(eye);
 
   const eyewallMat = new THREE.MeshBasicMaterial({
@@ -464,20 +498,19 @@ export function spawnEnemy() {
   allTyphoonMats.push(eyewallMat);
   const eyewall = new THREE.Mesh(eyewallGeom, eyewallMat);
   eyewall.rotation.x = Math.PI / 2;
-  eyewall.position.y = 2.12;
+  eyewall.position.y = 2.32;
   typhoonGroup.add(eyewall);
 
-  // Bright eyewall cylinder around the eye + a short dark well below the eye
-  // disc, so the eye reads as a hole from above and from the side.
-  const eyewallWallMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false });
+  // Opaque Lambert eyewall: solid, sunlit on one side, shaded on the other.
+  const eyewallWallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
   allTyphoonMats.push(eyewallWallMat);
   const eyewallWall = new THREE.Mesh(eyewallWallGeom, eyewallWallMat);
-  eyewallWall.position.y = 1.95; // spans 1.67–2.22
+  eyewallWall.position.y = 1.55; // spans 0.80–2.30
   typhoonGroup.add(eyewallWall);
-  const eyeWellMat = new THREE.MeshBasicMaterial({ color: 0x0a1626, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
+  const eyeWellMat = new THREE.MeshBasicMaterial({ color: 0x0a1626, side: THREE.DoubleSide });
   allTyphoonMats.push(eyeWellMat);
   const eyeWell = new THREE.Mesh(eyeWellGeom, eyeWellMat);
-  eyeWell.position.y = 1.85; // spans 1.57–2.12, hidden inside the cloud stack
+  eyeWell.position.y = 1.60; // spans 0.90–2.30, hidden inside the cloud stack
   typhoonGroup.add(eyeWell);
 
   // --- Tall cloud wall + dark storm base ---
@@ -500,44 +533,44 @@ export function spawnEnemy() {
   typhoonGroup.userData.shadowDisc = shadowDisc;
   updateShadowDisc(typhoonGroup);
 
-  // --- Spiral rainbands: 4 asymmetric logarithmic-spiral arms on the top deck ---
-  //     Wide (0.09-0.14), bright (0.6-0.8), sitting on the top deck (y 2.13).
+  // --- Spiral rainbands (ROUND 4): 4 asymmetric logarithmic-spiral TUBES
+  //     that CLIMB from the deck edge into the core (y 0.3 at r 1.5, up to
+  //     y 2.0 near the eye), not flat arcs pasted on the top deck. A tube
+  //     is a real 3D ridge with a lit top and shaded side (Lambert), so
+  //     the bands read as raised cloud ridges from the default camera.
+  //     4 meshes replace the old 52 torus segments. Children of the group,
+  //     so the group's rotation carries them around the storm.
+  //     (Tube centreline r = a·exp(b·θ), θ 0..2.3π: r 0.3 -> ~1.5.)
   const armMats = [];
   const armConfigs = [
-    { startAngle: 0.0, segments: 12, a: 0.26, b: 0.085, opacity: 0.75 },
-    { startAngle: Math.PI * 0.72, segments: 16, a: 0.27, b: 0.065, opacity: 0.6 },
-    { startAngle: Math.PI * 1.35, segments: 10, a: 0.24, b: 0.100, opacity: 0.8 },
-    { startAngle: Math.PI * 1.88, segments: 14, a: 0.25, b: 0.075, opacity: 0.65 }
+    { startAngle: 0.0, a: 0.30, b: 0.22, opacity: 0.75, tube: 0.075 },
+    { startAngle: Math.PI * 0.72, a: 0.31, b: 0.19, opacity: 0.6, tube: 0.06 },
+    { startAngle: Math.PI * 1.35, a: 0.28, b: 0.24, opacity: 0.8, tube: 0.085 },
+    { startAngle: Math.PI * 1.88, a: 0.30, b: 0.21, opacity: 0.65, tube: 0.07 }
   ];
   for (const cfg of armConfigs) {
-    for (let seg = 0; seg < cfg.segments; seg++) {
-      const t = seg / cfg.segments;
+    const pts = [];
+    const steps = 24;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
       const theta = t * Math.PI * 2.3;
       const radius = cfg.a * Math.exp(cfg.b * theta);
       const angle = cfg.startAngle + theta;
-      const segWidth = 0.09 + (1 - t) * 0.05;
-      const arcLen = Math.PI * 0.38 + t * 0.22;
-      const aMat = new THREE.MeshBasicMaterial({
-        color: 0xfafafa, transparent: true,
-        opacity: cfg.opacity * (0.55 + t * 0.45),
-        side: THREE.DoubleSide, depthWrite: false
-      });
-      armMats.push(aMat);
-      allTyphoonMats.push(aMat);
-      aMat._bop = cfg.opacity * (0.55 + t * 0.45);
-      const arc = new THREE.Mesh(new THREE.TorusGeometry(radius, segWidth, 4, 12, arcLen), aMat);
-      arc.rotation.x = Math.PI / 2;
-      arc.rotation.z = angle;
-      arc.position.set(Math.cos(angle) * radius, 2.13 + seg * 0.01, Math.sin(angle) * radius);
-      typhoonGroup.add(arc);
+      // Climb: outer tip near the deck base, inner end up at the cloud top.
+      const y = 0.3 + ((1.5 - radius) / 1.2) * 1.7;
+      pts.push(new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius));
     }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const aMat = new THREE.MeshLambertMaterial({
+      color: 0xfafafa, transparent: true, opacity: cfg.opacity,
+      side: THREE.DoubleSide, depthWrite: false
+    });
+    armMats.push(aMat);
+    allTyphoonMats.push(aMat);
+    aMat._bop = cfg.opacity;
+    const band = new THREE.Mesh(new THREE.TubeGeometry(curve, 48, cfg.tube, 6, false), aMat);
+    typhoonGroup.add(band);
   }
-
-  // --- Satellite texture overlay (original typhoon.png) ---
-  const texPlane = new THREE.Mesh(texPlaneGeom, planeMatShared);
-  texPlane.rotation.x = -Math.PI / 2;
-  texPlane.position.y = 2.16;
-  typhoonGroup.add(texPlane);
 
   // --- Rain curtain: instanced points falling + swirling under the deck ---
   // 1.5x the configured count: denser rain curtain for the taller storm.
@@ -566,21 +599,8 @@ export function spawnEnemy() {
   const rain = new THREE.Points(rainBufferGeom, rainMat);
   typhoonGroup.add(rain);
 
-  // --- Wind streak particles orbiting the core (differential rotation) ---
-  const particleData = [];
-  for (let i = 0; i < 28; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const r = 0.3 + Math.random() * 1.7;
-    const pMat = new THREE.MeshBasicMaterial({
-      color: 0xf2f2f2, transparent: true, opacity: 0.14 + Math.random() * 0.22, depthWrite: false
-    });
-    allTyphoonMats.push(pMat);
-    const pMesh = new THREE.Mesh(rainGeom, pMat);
-    pMesh.scale.setScalar(1 + Math.random() * 1.5);
-    pMesh.position.set(Math.cos(a) * r, 0.3 + Math.random() * 1.8, Math.sin(a) * r);
-    typhoonGroup.add(pMesh);
-    particleData.push({ mesh: pMesh, angle: a, radius: r, speed: 0.8 + Math.random() * 1.4 });
-  }
+  // Puffs orbit via the particle loop in updateEnemies (particleData was
+  // built with the volumetric puffs above).
   typhoonGroup.userData.particles = particleData;
   typhoonGroup.userData.decks = decks;
   typhoonGroup.userData.funnel = funnel;
@@ -782,7 +802,7 @@ export function updateEnemies(dt) {
     }
     // Eyewall pulses with storm intensity
     e.eyewallMat.opacity = 0.9 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1);
-    e.funnelMat.opacity = 0.22 * (0.3 + hpRatio * 0.7);
+    e.funnelMat.opacity = 0.38 * (0.3 + hpRatio * 0.7);
     for (const am of e.armMats) {
       am.opacity = (am._bop || 0.2) * (0.3 + hpRatio * 0.7);
     }
