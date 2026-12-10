@@ -73,11 +73,26 @@ canvas { display: block; }
 #helpCloseBtn { display: block; margin: 6px auto 0; }
 
 /* ---------- danger / flash / shockwave / power overlays ---------- */
-#dangerOverlay { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
+/* DANGER VIGNETTE (round-5 caps): the trigger lives in enemies.js — it
+ * shows while a live typhoon's edge covers HK and clears the frame the
+ * last one leaves or is killed, and game.js hides it on restart. Two
+ * things made it sit at full strength for minutes in the round-4 live
+ * playthrough: (1) under a throttled tab game time runs at ~0.05x real
+ * time, so one HK overpass that should last ~10 game-seconds stretches
+ * to minutes of real time, and late-game years have near-continuous
+ * typhoon traffic over HK; (2) the styling itself was uncapped (0.8
+ * alpha, 0.45 s pulse). The caps below keep the flash on a fresh
+ * arrival but never let it sit at full strength: weaker shadows, a
+ * lower pulse peak, and a 20 s settle envelope on the overlay itself —
+ * each fresh showing starts at full strength and eases to ~38% opacity,
+ * so a storm parked over HK reads as a subdued warning, not a red
+ * haze. The pulse keeps running underneath the settled level. */
+#dangerOverlay { position: fixed; inset: 0; z-index: 20; pointer-events: none; animation: dangerSettle 20s ease-out forwards; }
 #dangerOverlay.hidden { display: none; }
-#dangerTint { position: absolute; inset: 0; box-shadow: inset 0 0 90px 22px rgba(255, 23, 68, 0.55); animation: dangerPulse 1.1s ease-in-out infinite; }
-#dangerOverlay.critical #dangerTint { box-shadow: inset 0 0 110px 34px rgba(255, 0, 40, 0.8); animation-duration: 0.45s; }
-@keyframes dangerPulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes dangerSettle { 0% { opacity: 1; } 100% { opacity: 0.38; } }
+#dangerTint { position: absolute; inset: 0; box-shadow: inset 0 0 70px 16px rgba(255, 23, 68, 0.38); animation: dangerPulse 1.1s ease-in-out infinite; }
+#dangerOverlay.critical #dangerTint { box-shadow: inset 0 0 90px 26px rgba(255, 0, 40, 0.55); animation-duration: 0.8s; }
+@keyframes dangerPulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 0.85; } }
 #flashOverlay { position: fixed; inset: 0; z-index: 21; pointer-events: none; background: #dfeaff; opacity: 0; }
 #flashOverlay.active { animation: flashFade 0.35s ease-out; }
 @keyframes flashFade { 0% { opacity: 0.55; } 100% { opacity: 0; } }

@@ -16,19 +16,32 @@ import { setEnvironment } from '../world/sky.js';
 // across the 20-year game, and the player sees the sky change within
 // seconds of starting.
 //
-// WALL CLOCK, NOT FRAME DELTA (round-4 fix): the cycle used to advance by
-// the frame delta passed in from game.js — rawDt = min(0.05,
-// clock.getDelta()). That silently discards time whenever a frame takes
-// longer than 50 ms, so under a throttled / occluded tab the clock ran far
-// slower than real time: at ~0.67 fps each 1.5 s frame contributed 0.05 s,
-// i.e. 1/30 real time — exactly the round-3 live finding (60 s real = 1
-// game-hour, a full day = 24 min). updateSeasons() now advances dayTime
-// from performance.now() instead, so the cycle is a true 48 s of wall time
-// however slow the frames are (one step is capped at 5 s so a backgrounded
-// tab returns without teleporting the sun), and it is unaffected by the 1x
-// / 2x speed toggle and the kill slow-mo, which only scale the gameplay dt.
-// It still freezes while paused (by design — the pause flag resets the
-// wall-clock anchor on resume, so no time is banked while paused).
+// WALL CLOCK, ABSOLUTE ANCHOR (round-5 fix): the round-4 fix advanced
+// dayTime from performance.now() but capped each step at 5 s, so under a
+// heavily occluded tab it still lost time — the round-4 live playthrough
+// measured 80-90 s days at 1x, i.e. ~0.56x real time, which is exactly
+// what a 5 s cap does at ~9 s/frame (~0.11 fps). dayTime is now an
+// absolute function of wall time — dayTime = _dayBase + (now -
+// _dayAnchor) / 1000 — so the cycle is a true 48 s at ANY frame rate,
+// however long the gaps between frames are. Pause still freezes it: the
+// pause branch banks the current dayTime into _dayBase and drops the
+// anchor, so no time is banked while paused and the cycle resumes exactly
+// where it stopped. It is unaffected by the 1x / 2x speed toggle and the
+// kill slow-mo, which only scale the gameplay dt. (A tab left
+// backgrounded for minutes returns with the sun advanced by the real time
+// that passed — correct for a wall clock, and the same trade-off the year
+// timer makes; an auto-pause on visibilitychange would be the guard for
+// that, in game.js.)
+//
+// SHARED PLAYING-WALL HEARTBEAT: updateSeasons() runs every frame in
+// every phase (game.js calls it outside the playing branch), so it is the
+// one place that can tell playing time from paused time: _playingWall
+// accumulates uncapped wall seconds, but only while phase === 'playing'.
+// waves.js drives the year timer from getPlayingWallSeconds(), which is
+// how years advance in wall time even when frames are seconds apart (the
+// year timer used to advance by the clamped game dt — 0.05 s/frame — so
+// at ~0.56 fps years ran at ~0.056x real time: 56.9 s of game years at 2x
+// took ~17 min of real time in the round-4 playthrough).
 //
 // SEASON MAPPING (year -> season, (year - 1) % 4; year 0 / menu = Spring):
 //   years 1, 5, 9, 13, 17  -> Spring   (fresh green)
@@ -93,7 +106,10 @@ export function seasonForYear(year) {
 
 // ---------- runtime state (module temps: zero per-frame allocation) ----------
 let dayTime = 0; // seconds into the day/night cycle (0 = 06:00 sunrise)
-let _lastWall = -1; // performance.now() of the last updateSeasons call (-1 = unknown; reset on pause / restart so no time is banked)
+let _dayBase = 0; // dayTime value at the anchor wall time below
+let _dayAnchor = -1; // performance.now() at which dayTime was _dayBase (-1 = unanchored; reset on pause / restart so no time is banked)
+let _playingWall = 0; // total real seconds spent in phase 'playing' (shared heartbeat for waves.js)
+let _lastLoopWall = -1; // performance.now() of the last updateSeasons call, any phase
 let _seasonIdx = 0;
 // Smoothed season palette: lerps toward the target season so a year
 // change blends over ~3 s instead of snapping.
@@ -122,6 +138,12 @@ const _hud = {
   phaseName: 'Day', phaseIcon: '☀️', clockLabel: '06:00', nightF: 0
 };
 export function getSeasonHudState() { return _hud; }
+
+/** Total real seconds the game has spent in phase 'playing' since the
+ * last resetSeasons(). Monotonic while playing, frozen while paused or
+ * on the menu / end screens, reset to 0 on restart. waves.js diffs this
+ * once per frame to advance the year timer in wall time. */
+export function getPlayingWallSeconds() { return _playingWall; }
 
 function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
@@ -177,18 +199,44 @@ function sampleCityLights() {
   return { positions: pos, count: i };
 }
 
+// Round soft sprite for the lights (round-5 fix): a PointsMaterial with
+// no map renders every point as a hard SQUARE, which is why the night
+// city lights read as glowing yellow squares. A radial-gradient canvas
+// texture fades to transparent at the corners, so each point renders as
+// a small round glow instead. Shared by both layers (the warm material
+// colour multiplies the white texture, so the hue is unchanged).
+let _glowSprite = null;
+function makeGlowSprite() {
+  if (_glowSprite) return _glowSprite;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.7, 'rgba(255,255,255,0.25)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  _glowSprite = new THREE.CanvasTexture(c);
+  return _glowSprite;
+}
+
 export function initSeasons(scene) {
   const { positions, count } = sampleCityLights();
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
+  const sprite = makeGlowSprite();
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: 0xffc46b, size: 0.7, sizeAttenuation: true,
-    transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending
+    color: 0xffc46b, size: 0.45, sizeAttenuation: true, map: sprite,
+    transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
+    blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: 0xffb84d, size: 2.4, sizeAttenuation: true,
-    transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending
+    color: 0xffb84d, size: 1.6, sizeAttenuation: true, map: sprite,
+    transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
+    blending: THREE.AdditiveBlending
   });
   const core = new THREE.Points(geom, _lightsCoreMat);
   const halo = new THREE.Points(geom, _lightsHaloMat);
@@ -212,7 +260,10 @@ export function initSeasons(scene) {
 /** Restart: back to dawn on a spring morning. Called from startGame(). */
 export function resetSeasons() {
   dayTime = 0;
-  _lastWall = -1; // re-anchor the wall clock: no time banked across the restart
+  _dayBase = 0;
+  _dayAnchor = -1; // re-anchor the wall clock: no time banked across the restart
+  _playingWall = 0;
+  _lastLoopWall = -1;
   _seasonIdx = seasonForYear(state.year);
   const s = SEASONS[_seasonIdx];
   _cur.terrain.setHex(s.terrain);
@@ -229,21 +280,38 @@ export function resetSeasons() {
 /** Per-frame tick: advance the cycle, blend the season, push env to sky.js.
  * The `dt` argument (game.js's clamped frame delta) is deliberately NOT
  * used for the clock: see the TIMING note at the top of this file. The
- * cycle advances from the wall clock, so it is a true 48 s of real time
- * at any frame rate, at 1x or 2x speed, and through kill slow-mo. */
+ * cycle is an absolute function of wall time, so it is a true 48 s of
+ * real time at any frame rate, at 1x or 2x speed, and through kill
+ * slow-mo. */
 export function updateSeasons(dt) {
-  if (state.phase === 'paused') { _lastWall = -1; return; }
-  // Wall-clock step (seconds of real time since the last tick). Capped at
-  // 5 s so a backgrounded tab returning after minutes does not teleport
-  // the sun across the sky; at any frame interval up to 5 s the cycle
-  // still advances in exact real time.
   const now = performance.now();
-  if (_lastWall < 0) _lastWall = now;
-  let step = (now - _lastWall) / 1000;
-  _lastWall = now;
-  if (step < 0) step = 0;
-  if (step > 5) step = 5;
-  dayTime += step;
+  // Shared playing-wall heartbeat (feeds waves.js): accumulate uncapped
+  // wall seconds, but only while actually playing. This runs before the
+  // pause branch on purpose — during pause the anchor keeps updating
+  // while nothing accumulates, so the paused interval contributes zero
+  // and nothing is banked on resume.
+  if (_lastLoopWall >= 0 && state.phase === 'playing') {
+    _playingWall += (now - _lastLoopWall) / 1000;
+  }
+  _lastLoopWall = now;
+
+  if (state.phase === 'paused') {
+    // Freeze the day clock: bank the current dayTime and drop the anchor.
+    if (_dayAnchor >= 0) {
+      _dayBase += (now - _dayAnchor) / 1000;
+      _dayAnchor = -1;
+    }
+    return;
+  }
+  // Absolute anchor: dayTime is derived from wall time, never from a
+  // capped per-frame step, so a frame gap of any length loses no time.
+  if (_dayAnchor < 0) _dayAnchor = now;
+  const prevDayTime = dayTime;
+  dayTime = _dayBase + (now - _dayAnchor) / 1000;
+  // Wall seconds since the last tick (blend only — the clock itself is
+  // the absolute value above). Uncapped: after a long gap the season
+  // blend simply arrives (k clamps at 1), which is correct.
+  const step = Math.max(0, dayTime - prevDayTime);
 
   // --- season: target palette + slow blend toward it ---
   const targetIdx = seasonForYear(state.year);
@@ -312,7 +380,7 @@ export function updateSeasons(dt) {
 
   // --- city lights fade in with the night ---
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.30;
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.22;
 
   // --- HUD cache ---
   _hud.seasonName = s.name;

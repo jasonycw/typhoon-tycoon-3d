@@ -3,6 +3,7 @@ import { state } from '../core/state.js';
 import { enemies, spawnEnemy } from './enemies.js';
 import { setStatus, winGame } from './ui.js';
 import { playYearChime } from './audio.js';
+import { getPlayingWallSeconds } from './seasons.js';
 
 function getSpawnInterval(year) {
   return Math.max(0.3, 0.8 - year * 0.03) + Math.random() * 0.3;
@@ -22,9 +23,51 @@ function getYearDuration(year, enemiesPerYear) {
 }
 
 // ==================== YEAR SYSTEM ====================
+//
+// TIMING — WALL CLOCK, NOT CLAMPED FRAME DELTA (round-5 fix): the year
+// timer used to advance by the game dt from game.js — rawDt =
+// min(0.05, clock.getDelta()) * effScale. That silently discards time
+// whenever a frame takes longer than 50 ms, so under a throttled /
+// occluded cloud-browser tab the years ran far slower than real time.
+// The round-4 live playthrough measured it exactly: years 1-6 are
+// 103.7 s of game time (12.64 + 14.66 + 16.56 + 18.34 + 20.00 + 21.54,
+// plus a 10 s init delay = 113.7 s at 1x, 56.9 s at 2x) but took ~17 min
+// of real time at 2x — a 0.056x rate, which is precisely 0.1 game-s per
+// frame at ~1.8 s/frame (~0.56 fps). The day clock showed the same
+// mechanism (80-90 s days = 0.56x, the 5 s/step cap at ~9 s/frame).
+//
+// The timer now advances from getPlayingWallSeconds() (seasons.js): the
+// real seconds spent in phase 'playing' since the last frame, scaled by
+// the player's 1x/2x setting. That heartbeat is accumulated by
+// updateSeasons(), which runs every frame in every phase, so it freezes
+// while paused (no banked time on resume) and loses nothing to frame
+// gaps of any length. The spawn cadence and gameTime use the same step,
+// so typhoons spawn on schedule in real time too. Two known limits:
+// (a) the 0.6 s kill slow-mo (0.35x, game.js-local) is invisible here,
+// so the year timer runs at full speed through it — an error of at most
+// ~0.4 game-seconds per kill, negligible against a ~13-22 s year;
+// (b) enemy movement itself still runs on the clamped game dt
+// (enemies.js / game.js, not this file), so under a throttled tab storms
+// still crawl across the map in real time even though the years now
+// tick on schedule — fixing that needs the game-loop dt, which is
+// read-only for this round.
+let _lastPlayingWall = -1; // getPlayingWallSeconds() at the last updateYears call (-1 = unanchored)
+
 export function updateYears(dt) {
-  state.gameTime += dt;
-  state.yearTimer -= dt;
+  // `dt` (game.js's clamped frame delta) is deliberately NOT used for
+  // the timers: see the TIMING note above. Wall step in real seconds,
+  // re-anchoring (step 0) on the first call and after a restart, when
+  // getPlayingWallSeconds() resets to 0 and the diff goes negative.
+  const nowWall = getPlayingWallSeconds();
+  let step = 0;
+  if (_lastPlayingWall >= 0 && nowWall >= _lastPlayingWall) {
+    step = nowWall - _lastPlayingWall;
+  }
+  _lastPlayingWall = nowWall;
+  // Game-seconds: 2x means the years (and spawns) run twice as fast.
+  const gstep = step * (state.timeScale || 1);
+  state.gameTime += gstep;
+  state.yearTimer -= gstep;
 
   if (state.yearTimer <= 0) {
     // Win after surviving year WIN_YEAR (timer expires → current year is done)
@@ -63,7 +106,7 @@ export function updateYears(dt) {
 
   // Spawn enemies during year — keep spawning until all enemies are out
   if (state.enemiesSpawnedInYear < state.enemiesPerYear) {
-    state.spawnTimer -= dt;
+    state.spawnTimer -= gstep;
     if (state.spawnTimer <= 0) {
       spawnEnemy();
       state.enemiesSpawnedInYear++;
