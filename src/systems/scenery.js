@@ -239,6 +239,26 @@ export function clearTreeRegrowth() {
   growingTrees.length = 0;
 }
 
+/** Rebuild the city + forest after a game restart (new random skyline). */
+export function resetScenery() {
+  for (const s of scenery) {
+    if (s.type === 'building') {
+      for (const part of s.parts) sceneryGroup.remove(part);
+    }
+  }
+  scenery.length = 0;
+  destroyedSpots.length = 0;
+  growingTrees.length = 0;
+  for (let i = 0; i < treeCount; i++) {
+    const t = treeData[i];
+    if (!t) continue;
+    t.alive = true;
+    setTreeMatrix(i, t.s);
+    scenery.push({ type: 'tree', parts: [], worldX: t.x, worldZ: t.z, alive: true, treeIndex: i });
+  }
+  placeSkyline();
+}
+
 function spawnLeafBurst(x, y, z) {
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
