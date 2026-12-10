@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { scene, sunLight, hemiLight, ambientLight, renderer } from '../core/three-setup.js';
+import { scene, sunLight, hemiLight, ambientLight, renderer, camera } from '../core/three-setup.js';
 import { terrainHeight, WORLD_MIN_X, WORLD_MIN_Z, MAP_OFFSET_X, MAP_OFFSET_Z } from './map.js';
 // Read-only live typhoon list (each enemy exposes .x/.z). This import is
 // circular (enemies.js imports lightningFlash from here) but safe: sky.js
@@ -14,6 +14,16 @@ let waterMat = null;
 let waterMesh = null;
 let skirtMat = null; // sea skirt to the horizon (no high-frequency terms)
 let cloudMat = null;
+// ?ocean= debug mode (round 7): 0 default, 1 flat, 2 nospec, 3 nocaps,
+// 4 nodetail, 5 nofoam, 6 noswell. Set by main.js via setOceanDebug()
+// before the first frame; stored here so createSky() applies it even if
+// the material is created after the call, and pushed live to the
+// uOceanDebug uniform if the material already exists.
+let oceanDebugMode = 0;
+// Moon glitter anchor (round 7) — see applyLighting().
+const MOON_GLITTER_ANCHOR = new THREE.Vector3(46.4, 0, 120); // open South China Sea
+const _anchorV = new THREE.Vector3();
+const _anchorL = new THREE.Vector3();
 const clouds = [];
 const cloudGroup = new THREE.Group();
 let flashLight = null;
@@ -150,6 +160,22 @@ function buildCoastTexture() {
   return tex;
 }
 
+/**
+ * ?ocean= debug bisection (round 7): disable one ocean term live so the
+ * diagonal-band culprit can be identified from ?shot=region at night.
+ *   0 default, 1 flat (flat deep-blue, no fragment effects at all, no
+ *   vertex swell), 2 nospec, 3 nocaps, 4 nodetail, 5 nofoam, 6 noswell
+ *   (no vertex displacement). Mirrored to window.__OCEAN_DEBUG so a live
+ * check can confirm which mode is active. Safe to call before createSky()
+ * (the mode is stored and applied at creation) or after (pushed live to
+ * the uniform — the next frame already shows it).
+ */
+export function setOceanDebug(mode) {
+  oceanDebugMode = mode;
+  window.__OCEAN_DEBUG = mode;
+  if (waterMat) waterMat.uniforms.uOceanDebug.value = mode;
+}
+
 export function createSky(sceneRef) {
   // --- Gradient sky dome with a sun disc ---
   // Radius 1000: the region-overview camera pulls back ~480 units from the
@@ -254,7 +280,8 @@ export function createSky(sceneRef) {
         uShallow: { value: new THREE.Color(0x2e9db0) },
         uSky: { value: new THREE.Color(0x9dc8e0) },
         uFoam: { value: new THREE.Color(0xeaf6f8) },
-        uSunDir: { value: new THREE.Vector3(26, 14, 12).normalize() } // golden-hour sun
+        uSunDir: { value: new THREE.Vector3(26, 14, 12).normalize() }, // golden-hour sun
+        uOceanDebug: { value: oceanDebugMode } // ?ocean= bisection mode (round 7)
       }
     ]),
     vertexShader: /* glsl */`
@@ -263,6 +290,7 @@ export function createSky(sceneRef) {
       uniform float uStorm;
       uniform vec4 uStorms[4];
       uniform sampler2D uCoast;
+      uniform float uOceanDebug; // ?ocean= bisection mode (round 7)
       varying vec3 vPos;
       varying vec3 vNormalW;
       varying vec2 vUv;
@@ -307,12 +335,20 @@ export function createSky(sceneRef) {
         float w0 = pow(0.5 + 0.5 * s0, 1.5);
         float w1 = pow(0.5 + 0.5 * s1, 1.5);
         float w2 = pow(0.5 + 0.5 * s2, 1.5);
-        float disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale;
+        // ?ocean= bisection (round 7): modes 1 (flat) and 6 (noswell)
+        // kill the vertex swell — displacement AND its analytic gradient
+        // both go to zero, so the sea is a perfect plane (vNormalW = up,
+        // vCrest = 0.30 so no caps either) and any band left in those
+        // modes cannot come from the vertex waves — including the
+        // triangle-grid candidate: with no displacement there is no
+        // per-triangle slope change for fwidth() to step across.
+        float swellOn = (uOceanDebug == 1.0 || uOceanDebug == 6.0) ? 0.0 : 1.0;
+        float disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale * swellOn;
         // Analytic normals. d(wprof)/d(ph) = 0.75 * sqrt(u) * cos(ph).
         float d0 = 0.30 * 0.75 * sqrt(0.5 + 0.5 * s0) * c0 * 0.1142;
         float d1 = 0.10 * 0.75 * sqrt(0.5 + 0.5 * s1) * c1 * 0.3927;
         float d2 = 0.05 * 0.75 * sqrt(0.5 + 0.5 * s2) * c2 * 0.8976;
-        vec2 grad = (d0 * vec2(0.83, 0.55) + d1 * vec2(-0.45, 0.89) + d2 * vec2(0.94, -0.34)) * ampScale;
+        vec2 grad = (d0 * vec2(0.83, 0.55) + d1 * vec2(-0.45, 0.89) + d2 * vec2(0.94, -0.34)) * ampScale * swellOn;
         // Floor clamp: never let a trough pierce the seabed. The harbour
         // floor sits as high as -0.015, so without this the harbour water
         // would break up (the old plane's troughs reached -0.11 and exposed
@@ -343,6 +379,7 @@ export function createSky(sceneRef) {
       uniform vec3 uFoam;
       uniform vec3 uSunDir;
       uniform sampler2D uCoast;
+      uniform float uOceanDebug; // ?ocean= bisection mode (round 7)
       varying vec3 vPos;
       varying vec3 vNormalW;
       varying vec2 vUv;
@@ -389,6 +426,17 @@ export function createSky(sceneRef) {
         vec4 coast = texture2D(uCoast, vUv);
         float dLand = coast.r * 24.0;
         float storm = vStorm;
+        // ?ocean=flat (round 7): flat deep-blue, no fragment effects at
+        // all (and no vertex swell — see the vertex shader). If the
+        // diagonal bands survive this mode they are NOT the ocean shader:
+        // the suspects left are the sea skirt, the terrain satellite
+        // texture, or the clouds. Fog still applies, so the flat sea
+        // keeps the correct distance haze.
+        if (uOceanDebug == 1.0) {
+          gl_FragColor = vec4(uDeep, 1.0);
+          #include <fog_fragment>
+          return;
+        }
         // --- Anti-aliasing by measured pixel footprint (round-5 ocean fix) ---
         // Why round 4 did not work: its ONE shared window, aa =
         // smoothstep(0.5, 2.0, fw), sits almost entirely beyond the
@@ -455,11 +503,41 @@ export function createSky(sceneRef) {
         float fw = max(fwidth(vPos.x), fwidth(vPos.z));
         float aaSpark = smoothstep(0.18, 0.35, fw);  // 1.11 u spark cells, ~0.08 u glints
         float aaSpec = smoothstep(0.10, 0.30, fw);   // ~0.2 u spec bright spots: 2 px -> sub-pixel
-        float aaDetail = smoothstep(0.32, 0.95, fw); // 1.91 u detail waves
-        float aaCap = smoothstep(0.35, 1.05, fw);    // 2.11 u cap noise
+        // Round 7 — the round-5/6 windows still left the two noisiest
+        // terms live at the Region camera: aaCap completed at fw 1.05,
+        // so at the Region centre (fw 0.518) the cap value-noise was
+        // only ~14% faded and the 2.4 u cells chopped the swell-crest
+        // foam into diagonal rows of white dots (day) / a grey-white
+        // checkerboard (night); aaDetail completed at 0.95, so the
+        // 1.9 u detail tilt was still ~76% active at the Region centre
+        // and chopped fresnel/depth into diagonal bands. Measured
+        // footprints (round-5 table, same cameras):
+        //   default centre 0.151, mid-high 0.279, far (N edge) 0.380;
+        //   Region mid-low 0.394, centre 0.518, far (N edge) 0.667.
+        // Both windows now start above the default-centre footprint (the
+        // close-up is untouched: fade 0 at fw <= 0.20) and complete at
+        // 0.40, just above the smallest footprint the Region frame ever
+        // presents (0.394): at Region both terms are >= 99% faded across
+        // the whole frame, and caps depend only on the smooth vertex
+        // crest (vCrest). Cost: at the default camera's mid-high water
+        // (fw 0.279) caps lose ~43% of their noise and detail ~35% of
+        // its tilt — the far water goes smoother, which is the correct
+        // anti-aliasing trade (those wavelengths are 7-9 px/cycle there,
+        // already marginal). NOTE: with the noise fully faded the caps
+        // are SMOOTH swell-crest bands (~14 u wide, 55 u apart, ~33%
+        // foam mix at a typical calm night crest) — the dotted /
+        // checkerboard character is gone, but the bands themselves
+        // remain. If live ?ocean=nocaps kills the bands while the new
+        // default still shows smooth ones, the follow-up is a cap
+        // AMPLITUDE distance fade (cap *= 1 - aaCap * k), not more
+        // noise fade.
+        float aaDetail = smoothstep(0.20, 0.40, fw); // 1.91 u detail waves
+        float aaCap = smoothstep(0.18, 0.40, fw);    // 2.11 u cap noise
         float aaFoam = smoothstep(0.95, 3.0, fw);    // 5.7-6.3 u foam wobble/pulse
         float aaFar = smoothstep(2.3, 7.0, fw);      // 14 u wind streaks
         vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aaDetail));
+        // ?ocean=nodetail (round 7): kill the fragment detail-wave tilt outright.
+        if (uOceanDebug == 4.0) dg = vec2(0.0);
         vec3 N = normalize(vNormalW + vec3(-dg.x, 0.0, -dg.y));
         // Depth colour: turquoise shallows within ~9 units of a coast,
         // deep blue offshore. Storm darkening: local (near a typhoon) plus
@@ -521,8 +599,19 @@ export function createSky(sceneRef) {
           + sin(dot(vPos.xz, windDir) * 0.11 - uTime * 0.18) * 1.2;
         float streak = 0.5 + 0.5 * sin(streakCoord);
         streak = mix(streak, 0.5, aaFar);
-        col += vec3(1.0, 0.95, 0.8) * spec * (0.55 + 0.75 * streak);
-        col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
+        // ?ocean=nospec (round 7): no sun/moon glitter at all. And the
+        // broad sheen at distance is ONE soft patch, not a striped one:
+        // the wind streaks would chop it into ~3 diagonal bands
+        // (0.55..1.3x across a ~44 u patch), so the streak's grip on the
+        // spec fades out with aaSpec — the close-up keeps its streaky
+        // glitter, Region keeps a smooth patch. (The +-5% streak
+        // modulation of the base colour below is untouched: it is the
+        // wind-streak texture of the water itself.)
+        if (uOceanDebug != 2.0) {
+          float streakSpec = mix(0.55 + 0.75 * streak, 1.0, aaSpec);
+          col += vec3(1.0, 0.95, 0.8) * spec * streakSpec;
+          col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
+        }
         col *= 1.0 + (streak - 0.5) * 0.10;
         // Whitecaps on crests — the threshold drops near typhoons and as the
         // storm mood rises, so rough seas spread with the storm. capNoise
@@ -536,7 +625,8 @@ export function createSky(sceneRef) {
         float capNoise = vnoise(vPos.xz * 0.42 + vec2(uTime * 0.11, -uTime * 0.08));
         capNoise = mix(capNoise, 0.5, aaCap);
         float cap = smoothstep(0.60, 0.88, vCrest * (0.72 + 0.45 * capNoise) + storm * 0.30 + uStorm * 0.12);
-        col = mix(col, uFoam, cap * 0.85);
+        // ?ocean=nocaps (round 7): no whitecaps.
+        if (uOceanDebug != 3.0) col = mix(col, uFoam, cap * 0.85);
         // Coast foam: ~1.8-unit band hugging every shoreline (harbour and
         // Pearl River estuary included, via the coastline texture), animated
         // edge, stronger in storms. The band itself comes from the mipmapped
@@ -550,7 +640,8 @@ export function createSky(sceneRef) {
         foamPulse = mix(foamPulse, 0.75, aaFoam);
         float foamAmt = foamBand * (0.45 + 0.55 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
-        col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.7);
+        // ?ocean=nofoam (round 7): no coast foam band.
+        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.7);
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`
@@ -777,6 +868,36 @@ function applyLighting() {
     const u = waterMat.uniforms;
     u.uStorm.value = t;
     u.uSunDir.value.copy(_env.waterSunDir);
+    // Moon glitter anchor (round 7) — the missing moon-glow patch.
+    // The shader itself is correct: specBroad = pow(dot(R0, V), 120)
+    // from the smooth vertex normal is a real ~5 deg lobe, and at
+    // midnight it lands exactly at the round-6 promised (46, 140):
+    // the Region camera sits 448 up at (46.4, 349) and the midnight
+    // moon is at 65 deg elevation due north, so the reflection point
+    // is 448/tan(65) = 209 units north of the camera nadir (46.4, 349)
+    // = (46, 140) — verified numerically. The problem is the moon PATH
+    // (seasons.js): the glitter point is on the region sea only for
+    // t in ~[0.69, 0.81] of the 48 s cycle (~6 s per night) and sweeps
+    // ~80 u/s while it crosses — at t=0.625 it is at (644, 53), at
+    // t=0.875 at (-551, 53), i.e. off the region (on the spec-less
+    // skirt) for ~75% of the night. So no patch is ever seen in a
+    // random night screenshot, and the one that exists at midnight
+    // races across the sea. Fix (this file only — seasons.js is not
+    // ours): at night, blend the ocean's effective light direction
+    // toward the direction that reflects off the open-sea anchor
+    // (46.4, 120) into the current camera, so the broad sheen sits as
+    // ONE soft patch on the south sea all night, from any camera. Only
+    // the ocean glitter direction is touched — the sky-dome moon disc
+    // and the moonlight keep the true moon path. The blend starts when
+    // the true glitter point has already left the region (sun/moon
+    // elevation below ~11 deg, glitter distance > 5x camera height),
+    // so it never fights a visible true patch.
+    const anchorF = Math.min(1, Math.max(0, (nightF - 0.5) * 2));
+    if (anchorF > 0) {
+      _anchorV.copy(camera.position).sub(MOON_GLITTER_ANCHOR).normalize();
+      _anchorL.set(-_anchorV.x, _anchorV.y, -_anchorV.z).normalize();
+      u.uSunDir.value.lerp(_anchorL, anchorF).normalize();
+    }
     u.uDeep.value.copy(_tmpColor.copy(WATER_DAY.deep).lerp(WATER_NIGHT.deep, nightF))
       .lerp(WATER_STORM.deep, t);
     u.uShallow.value.copy(_tmpColor.copy(WATER_DAY.shallow).lerp(WATER_NIGHT.shallow, nightF))

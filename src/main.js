@@ -5,6 +5,7 @@
 import { startGame } from './systems/game.js';
 import { playIntro, snapToPreset } from './systems/camera-controls.js';
 import { getTerrainMesh } from './world/map.js';
+import { setOceanDebug } from './world/sky.js';
 import { BUILD_HASH, BUILD_LABEL } from './core/version.js';
 
 // Build marker: window.__BUILD for debugging, plus a small version string
@@ -85,3 +86,19 @@ if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' |
   // Cinematic intro sweep behind the start menu.
   playIntro();
 }
+
+// ---------- ?ocean= debug hook (round 7) ----------
+// ?ocean=flat|nospec|nocaps|nodetail|nofoam|noswell bisects the ocean
+// shader live: each value disables exactly one ocean term (flat disables
+// all of them), so ?shot=region&ocean=<variant> at night shows which term
+// carries the diagonal bands — the variant that kills the bands names the
+// term. Composes with ?shot=: both are read independently from the same
+// query string (URLSearchParams), and the mode is pushed to the ocean
+// material's uOceanDebug uniform by sky.js setOceanDebug(), which applies
+// it live whether the material already exists or is created later, so it
+// works with ?shot= (startGame + snapToPreset above) and without it.
+// Unknown or missing values mean the default ocean (mode 0). The mode is
+// mirrored to window.__OCEAN_DEBUG for live confirmation.
+const OCEAN_DEBUG_MODES = { flat: 1, nospec: 2, nocaps: 3, nodetail: 4, nofoam: 5, noswell: 6 };
+const oceanParam = new URLSearchParams(location.search).get('ocean');
+setOceanDebug(OCEAN_DEBUG_MODES[oceanParam] ?? 0);
