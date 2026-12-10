@@ -86,17 +86,35 @@ function smoothstep(a, b, x) {
 // ---------- height-based vertex colours ----------
 // Stops: [height, r, g, b]. The terrain material uses vertexColors, so these
 // multiply the map texture: sand at the waterline, green lowland, darker
-// green/brown hillsides, rocky grey summits. Sea keeps a near-white tint so
+// green forested slopes, rocky grey summits. Sea keeps a near-white tint so
 // the texture's dark-blue sea shows through unchanged.
+//
+// ROUND-3 ROOT CAUSE (dark circular depressions, verified by node scan of
+// the live height+colour functions): the old ramp had its luminance MINIMUM
+// at h = 1.00 — the brown stop (0.55, 0.48, 0.36), sum 1.39, darker than
+// both neighbours — and ridged-noise valley floors cluster at exactly that
+// height (inland base 1.0 + amp x ~0.1-0.3). Every valley floor therefore
+// rendered as the darkest land on the map, in roughly circular ~13-unit
+// basins (the short noise wavelength), while sun-diffuse shading was
+// identical in valleys and on crests (~0.44 both) — so the colour ramp,
+// not slope shading or mesh aliasing, was the cause. This ramp fixes it by
+// keeping luminance rising from the valley-floor green (h ~1.5-3) through
+// the forested mid-slopes (gentlest dip, h ~5, a broad contour band — not
+// a pit) up to pale rock summits: valley floors are never the darkest
+// thing on the map any more, and high ground reads as grey rock, not mud.
 const COLOR_STOPS = [
   [-0.60, 0.82, 0.88, 0.94],
   [0.00, 0.92, 0.95, 0.98],
   [0.06, 0.98, 0.90, 0.68],
-  [0.15, 0.78, 0.94, 0.62],
-  [0.50, 0.60, 0.76, 0.44],
-  [1.00, 0.55, 0.48, 0.36],
-  [1.80, 0.58, 0.56, 0.55],
-  [3.00, 0.74, 0.74, 0.76]
+  [0.15, 0.80, 0.95, 0.62],
+  [0.60, 0.62, 0.84, 0.48],
+  [1.50, 0.55, 0.76, 0.44],
+  [3.00, 0.50, 0.70, 0.42],
+  [5.00, 0.48, 0.64, 0.40],
+  [6.00, 0.55, 0.57, 0.52],
+  [8.50, 0.66, 0.66, 0.68],
+  [12.00, 0.78, 0.78, 0.80],
+  [16.00, 0.86, 0.86, 0.88]
 ];
 
 /** Write the vertex colour for height h into out[0..2]. */
@@ -245,12 +263,42 @@ function ridgedRelief(x, z) {
   return 0.65 * o1 + 0.35 * o2;
 }
 
+// City flattening discs (cx, cz, radius, centre amp multiplier): the ground
+// under the four distant skylines stays near-level even though the ranges
+// around them rise, so towers sit on habitable ground. The multiplier fades
+// smoothly from the centre value to 1 at the rim (no step). Taipei flattens
+// harder (0.15) because it sits inside the Taiwan relief boost. Centres /
+// radii match the DISTANT_CITIES ellipses in systems/scenery.js.
+const CITY_FLATS = [
+  [0, -12, 15, 0.25], // Shenzhen
+  [-55, -55, 13, 0.25], // Guangzhou
+  [-31, 2, 12, 0.25], // Zhuhai
+  [257, -70, 17, 0.15] // Taipei
+];
+
 /** Height from the regional map alone. Land reads as LAND, not sea: the beach
  *  bench sits at +0.25 (clear of the harbour water plane, whose waves crest
  *  at +0.11), the coastal plain rises to ~+1.0 a few units inland, and the
- *  ridged relief above adds height inland — mainland hills 1–3 units
- *  (mean ~2), Taiwan roughly double (peaks ~5). Seabed stays below the
- *  waterline. Relief lives ONLY here; do not add a second relief pass. */
+ *  ridged relief above adds height inland — mainland crests ~8 units
+ *  (mean ~4.7), Taiwan roughly double (crests ~17, mean ~9.5). Seabed stays
+ *  below the waterline. Relief lives ONLY here; do not add a second relief
+ *  pass.
+ *
+ *  WHY THESE AMPLITUDES (readability from the Region camera): the Region
+ *  preset sits 480 units out at polar 0.62 rad (35.5 deg from vertical), so
+ *  a vertical feature is foreshortened by sin(35.5) = 0.58 and subtends
+ *  ~0.58*H/520 radians from the mainland / Taiwan. At 45 deg FOV, 1080p,
+ *  1 deg = 24 px. The old 2.7-unit hills subtended ~0.17 deg (~4 px) —
+ *  invisible. An 8-unit mainland crest subtends ~0.51 deg (~12 px) as a
+ *  ridge silhouette tens of units wide, with rock-grey colour and slope
+ *  shading on top; a 17-unit Taiwan summit subtends ~1.1 deg (~26 px) and
+ *  is unmistakably the tallest thing in the region. True-scale relief
+ *  (Taiwan's 3952 m peak is ~2 units at the map's ~1.85 km/unit) can never
+ *  read at this distance, so the exaggeration is deliberate.
+ *
+ *  MESH RESOLUTION: the relief wavelengths are unchanged (~40 / ~13 units),
+ *  so the coarse distant mesh (1.5-unit steps) still samples the short
+ *  octave 8.7x per cycle — no aliasing, no createMap change needed. */
 function maskHeight(x, z) {
   const landness = sampleMaskLand(x, z);
   if (landness > 0.5) {
@@ -262,7 +310,15 @@ function maskHeight(x, z) {
     const farFade = smoothstep(12, 24, r);
     // Taiwan (eastern edge, x > ~205) gets roughly double the relief.
     const taiwan = smoothstep(205, 230, x);
-    const amp = (1.9 + 2.1 * taiwan) * inland * farFade;
+    // Flatten under the distant-skyline cities (see CITY_FLATS).
+    let cityKeep = 1;
+    for (let i = 0; i < CITY_FLATS.length; i++) {
+      const c = CITY_FLATS[i];
+      const d = Math.hypot(x - c[0], z - c[1]);
+      const f = smoothstep(c[2] * 0.45, c[2], d); // 0 at centre -> 1 at rim
+      cityKeep = Math.min(cityKeep, c[3] + (1 - c[3]) * f);
+    }
+    const amp = (7.5 + 9.5 * taiwan) * inland * farFade * cityKeep;
     return 0.25 + 0.75 * smoothstep(0, 8, dSea) + amp * ridgedRelief(x, z);
   }
   const dLand = sampleBilinear(distToLand, x, z) * MASK_CELL;
