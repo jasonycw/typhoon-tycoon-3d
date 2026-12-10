@@ -362,29 +362,80 @@ export function createSky(sceneRef) {
         float g2 = 0.22 * cos(p2) * 3.30;
         return (g0 * d0 + g1 * d1 + g2 * d2) * amp;
       }
+      // Hash noise (round-5 ocean fix): a product of perpendicular sines
+      // is a literal checkerboard lattice — sin(3.1x)*sin(2.7z)*sin(1.3(x+z))
+      // peaks on a regular ~2-unit grid and its highest Fourier component
+      // is only 1.06 units. At the Region camera that is ~3 px/cycle at the
+      // frame centre and ~2.4 at the far edge, i.e. at/below Nyquist, so it
+      // aliased into diagonal halftone bands; at the default camera it
+      // resolves into a regular grid of white dots on the dark sea. A hash
+      // has no lattice and no preferred direction, so it can never moire:
+      // even under-sampled it degrades to structureless grain. hash21 is a
+      // per-cell random value (for the glitter sparkle); vnoise is the
+      // smooth-interpolated version (for the whitecap threshold).
+      float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+                   mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
       void main() {
         vec4 coast = texture2D(uCoast, vUv);
         float dLand = coast.r * 24.0;
         float storm = vStorm;
-        // --- Anti-aliasing by measured pixel footprint (round-4 ocean fix) ---
-        // fwidth(vPos) is the world distance spanned by one screen pixel:
-        // default camera ~0.15 u/px at Hong Kong, growing past 2 u/px toward
-        // the horizon; Region camera ~0.6 u/px at the frame centre, worse at
-        // the edges. The detail waves (1.9 / 3.1 / 5.5 u), the glitter spark
-        // (a product of perpendicular sines — a literal checkerboard lattice
-        // at ~2 u) and the whitecap noise (~3 u) all sit at or below Nyquist
-        // for those far pixels, so leaving them in made the whole sea
-        // shimmer as diagonal white checkerboard / halftone bands — the
-        // round-3 artefact, which no constant tweak can fix because the
-        // aliasing depends on camera distance, not on the term itself.
-        // Each term is therefore faded out as the footprint grows past the
-        // wavelength it can still resolve, leaving only the smooth vertex
-        // swell + fresnel + fog at distance. Near the camera (fw < 0.5 u)
-        // nothing changes: the chop, sparkle and caps still read as waves.
+        // --- Anti-aliasing by measured pixel footprint (round-5 ocean fix) ---
+        // Why round 4 did not work: its ONE shared window, aa =
+        // smoothstep(0.5, 2.0, fw), sits almost entirely beyond the
+        // footprints the ocean ever presents. Ray-cast against the real
+        // cameras (45 deg FOV, 1920x1080; fw = max(fwidth(vPos.x),
+        // fwidth(vPos.z)), i.e. the GLSL value itself):
+        //
+        //   camera    frame pos      fw (u/px)  aa_old
+        //   default   centre         0.151      0.000
+        //   default   mid-high       0.279      0.000
+        //   default   far (N edge)   0.380      0.000
+        //   Region    centre         0.518      0.000
+        //   Region    mid-low        0.394      0.000
+        //   Region    far (N edge)   0.667      0.034
+        //
+        // (Beyond the ocean's far edge the frame shows the sea skirt, which
+        // carries no high-frequency terms, so fw never grows past ~0.7 on
+        // the ocean itself at either camera; the "past 2 u/px" figure only
+        // applies to the infinite plane past the region.) So the round-4
+        // fades were 97-100% OFF across the whole visible ocean while the
+        // lattice terms were already at/below Nyquist:
+        //
+        //   term              finest lam   px/cycle: default ctr / Region ctr / Region far edge
+        //   glitter spark     1.06 u       10.4 (resolvable dots) / 3.0 / 2.4 (aliasing)
+        //   detail waves      1.91 u       21.5 / 4.8 / 4.2
+        //   capNoise          2.11 u       18.1 / 5.3 / 4.1
+        //   wind streaks      14.0 u       168 / 40 / 35
+        //   foam wobble       5.71 u       63 / 17 / 14
+        //   vertex swell      55 u         663 / 157 / 139
+        //
+        // Root cause: three periodic lattice terms (spark, detail, caps)
+        // at 3-5 px/cycle at the Region camera, plus the spec term
+        // pow(rv, 120) which inherits the detail lattice through the
+        // normal and had NO fade at all. Each term now gets its OWN fade
+        // window matched to its own wavelength: fade from ~6 px/cycle
+        // (still crisp) to Nyquist (2 px/cycle), i.e. [lam/6, lam/2] in
+        // footprint units. Near the camera (fw < ~0.2) nothing changes:
+        // the chop, sparkle and caps still read as waves. The smooth
+        // terms — vertex swell, fresnel, depth colour, coast foam band,
+        // storm darkening — are never faded.
         float fw = max(fwidth(vPos.x), fwidth(vPos.z));
-        float aa = smoothstep(0.5, 2.0, fw);    // 0 near, 1 once detail is unresolvable
-        float aaFar = smoothstep(3.0, 7.0, fw); // for the 14-unit wind streaks
-        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aa));
+        float aaSpark = smoothstep(0.18, 0.53, fw);  // 1.06 u spark lattice
+        float aaDetail = smoothstep(0.32, 0.95, fw); // 1.91 u detail waves
+        float aaCap = smoothstep(0.35, 1.05, fw);    // 2.11 u cap noise
+        float aaFoam = smoothstep(0.95, 3.0, fw);    // 5.7-6.3 u foam wobble/pulse
+        float aaFar = smoothstep(2.3, 7.0, fw);      // 14 u wind streaks
+        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aaDetail));
         vec3 N = normalize(vNormalW + vec3(-dg.x, 0.0, -dg.y));
         // Depth colour: turquoise shallows within ~9 units of a coast,
         // deep blue offshore. Storm darkening: local (near a typhoon) plus
@@ -401,15 +452,23 @@ export function createSky(sceneRef) {
         vec3 R = reflect(-normalize(uSunDir), N);
         float rv = max(dot(R, V), 0.0);
         float spec = pow(rv, 120.0);
-        float spark = sin(vPos.x * 3.1 + uTime * 2.2) * sin(vPos.z * 2.7 - uTime * 1.9)
-                    * sin((vPos.x + vPos.z) * 1.3 + uTime * 1.4);
         // Glitter is the sharpest term in the shader (pow 600 of a normal
-        // that already carries the detail waves): at distance it collapses
-        // to binary speckle, so it fades out with the footprint (aa).
-        float glitter = pow(rv, 600.0) * (0.5 + 0.5 * spark) * (1.0 - aa);
+        // that already carries the detail waves). Its old spark was a
+        // product of three perpendicular sines — a regular lattice whose
+        // finest component is 1.06 units, ~3 px/cycle at the Region centre
+        // and a resolvable dot grid at the default camera. It is replaced
+        // by a per-cell hash sparkle: ~1.1-unit cells, a random ~45% of
+        // them glinting, each twinkling smoothly on its own hash phase, so
+        // there is no lattice to alias and no regular dot grid up close.
+        // The glitter fades out with its own window (aaSpark): the broad
+        // spec sheen above survives at distance, the sparkle does not.
+        float hSpark = hash21(floor(vPos.xz * 0.9));
+        float twinkle = 0.5 + 0.5 * sin(uTime * 2.2 + hSpark * 39.0);
+        float spark = step(0.55, hSpark) * twinkle;
+        float glitter = pow(rv, 600.0) * spark * 2.0 * (1.0 - aaSpark);
         // Wind streaks: long bands along the prevailing wind (SE -> NW),
         // ~14 units apart, slowly drifting. They survive much farther than
-        // the chop (28 px/cycle at the Region centre) and only fade once
+        // the chop (~40 px/cycle at the Region centre) and only fade once
         // the footprint approaches their own wavelength (aaFar).
         vec2 windDir = vec2(-0.55, -0.83);
         vec2 windPerp = vec2(0.83, -0.55);
@@ -422,25 +481,29 @@ export function createSky(sceneRef) {
         col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
         col *= 1.0 + (streak - 0.5) * 0.10;
         // Whitecaps on crests — the threshold drops near typhoons and as the
-        // storm mood rises, so rough seas spread with the storm. capNoise is
-        // another perpendicular-sine product (~3 u lattice), so its
-        // deviation from its own mean is faded out with the footprint: at
-        // distance caps depend only on the smooth vertex crest (vCrest),
-        // never on an aliased lattice.
-        float capNoise = 0.5 + 0.5 * sin(vPos.x * 1.9 + uTime * 1.7) * sin(vPos.z * 2.3 - uTime * 1.3);
-        capNoise = mix(capNoise, 0.5, aa);
+        // storm mood rises, so rough seas spread with the storm. capNoise
+        // was another perpendicular-sine product (~2.1 u lattice, 5.3
+        // px/cycle at the Region centre, old fade 0.000 there), so it
+        // chopped the crest bands into a checkerboard of foam dots; it is
+        // now smooth value noise at the same ~2.4 u cell size, slowly
+        // advected, and its deviation from its own mean fades out with
+        // the footprint (aaCap): at distance caps depend only on the
+        // smooth vertex crest (vCrest), never on an aliased lattice.
+        float capNoise = vnoise(vPos.xz * 0.42 + vec2(uTime * 0.11, -uTime * 0.08));
+        capNoise = mix(capNoise, 0.5, aaCap);
         float cap = smoothstep(0.60, 0.88, vCrest * (0.72 + 0.45 * capNoise) + storm * 0.30 + uStorm * 0.12);
         col = mix(col, uFoam, cap * 0.85);
         // Coast foam: ~1.8-unit band hugging every shoreline (harbour and
         // Pearl River estuary included, via the coastline texture), animated
         // edge, stronger in storms. The band itself comes from the mipmapped
         // distance field, so it stays smooth at any distance; only the
-        // wobble and the along-shore pulse (7-10 u) fade with the footprint.
+        // wobble and the along-shore pulse (7-10 u) fade with the footprint
+        // (aaFoam, matched to their ~6 u wavelength).
         float foamWob = (sin(dot(vPos.xz, vec2(0.8, 0.6)) * 1.1 + uTime * 1.1) * 0.5
-                      + sin(vPos.x * 0.5 - uTime * 0.7) * 0.35) * (1.0 - aa);
+                      + sin(vPos.x * 0.5 - uTime * 0.7) * 0.35) * (1.0 - aaFoam);
         float foamBand = 1.0 - smoothstep(0.3, 1.8, dLand + foamWob * 0.45);
         float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
-        foamPulse = mix(foamPulse, 0.75, aa);
+        foamPulse = mix(foamPulse, 0.75, aaFoam);
         float foamAmt = foamBand * (0.45 + 0.55 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.7);
