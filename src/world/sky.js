@@ -14,7 +14,7 @@ let flashLight = null;
 const SKY_TOP = [new THREE.Color(0x3f7fd0), new THREE.Color(0x1a2233)];
 const SKY_HORIZON = [new THREE.Color(0xbfe0f2), new THREE.Color(0x4a5568)];
 const FOG_COL = [new THREE.Color(0x9db8cc), new THREE.Color(0x2c3542)];
-const SUN_COL = [new THREE.Color(0xffe7c2), new THREE.Color(0x8a93a8)];
+const SUN_COL = [new THREE.Color(0xffd9a8), new THREE.Color(0x8a93a8)]; // golden-hour day sun
 
 function lerpColor(a, b, t, out) {
   out.copy(a).lerp(b, t);
@@ -23,7 +23,9 @@ function lerpColor(a, b, t, out) {
 
 export function createSky(sceneRef) {
   // --- Gradient sky dome with a sun disc ---
-  const skyGeom = new THREE.SphereGeometry(140, 32, 16);
+  // Radius 1000: the region-overview camera pulls back ~480 units from the
+  // centre, so a 140-unit dome would leave the camera outside the sky.
+  const skyGeom = new THREE.SphereGeometry(1000, 32, 16);
   skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -31,8 +33,8 @@ export function createSky(sceneRef) {
     uniforms: {
       topColor: { value: SKY_TOP[0].clone() },
       horizonColor: { value: SKY_HORIZON[0].clone() },
-      sunDir: { value: new THREE.Vector3(18, 26, 10).normalize() },
-      sunColor: { value: new THREE.Color(0xfff2cf) }
+      sunDir: { value: new THREE.Vector3(26, 14, 12).normalize() }, // golden-hour sun (matches three-setup.js)
+      sunColor: { value: new THREE.Color(0xffe9c4) }
     },
     vertexShader: /* glsl */`
       varying vec3 vDir;
@@ -60,7 +62,13 @@ export function createSky(sceneRef) {
   sceneRef.add(sky);
 
   // --- Victoria Harbour: animated water shader ---
-  const waterGeom = new THREE.PlaneGeometry(150, 150, 96, 96);
+  // 80x80 around Hong Kong only (harbour + near-shore sea where towers sit).
+  // The old 150x150 plane drowned the region: its opaque surface at y~0
+  // covered regional land that is only 0.10-0.40 high. Outside this patch
+  // the sea is the terrain mesh itself (dark-blue map texture over a
+  // -0.6..0.06 seabed). Wave amplitude 0.05 -> crest +0.08, clear of the
+  // lowest land (beach bench +0.25, HK shoreline strips +0.22).
+  const waterGeom = new THREE.PlaneGeometry(80, 80, 64, 64);
   waterGeom.rotateX(-Math.PI / 2);
   waterMat = new THREE.ShaderMaterial({
     transparent: false,
@@ -72,7 +80,7 @@ export function createSky(sceneRef) {
         uDeep: { value: new THREE.Color(0x0d3b52) },
         uShallow: { value: new THREE.Color(0x2e7d9b) },
         uSky: { value: new THREE.Color(0x9dc8e0) },
-        uSunDir: { value: new THREE.Vector3(18, 26, 10).normalize() }
+        uSunDir: { value: new THREE.Vector3(26, 14, 12).normalize() } // golden-hour sun
       }
     ]),
     vertexShader: /* glsl */`
@@ -85,13 +93,13 @@ export function createSky(sceneRef) {
         float w = sin(p.x * 0.55 + uTime * 1.1) * 0.5
                 + sin(p.z * 0.42 - uTime * 0.8) * 0.5
                 + sin((p.x + p.z) * 0.22 + uTime * 0.5) * 0.6;
-        p.y += w * 0.07;
+        p.y += w * 0.05;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vPos = wp.xyz;
-        float dx = cos(p.x * 0.55 + uTime * 1.1) * 0.55 * 0.07
-                 + cos((p.x + p.z) * 0.22 + uTime * 0.5) * 0.22 * 0.07;
-        float dz = cos(p.z * 0.42 - uTime * 0.8) * 0.42 * 0.07
-                 + cos((p.x + p.z) * 0.22 + uTime * 0.5) * 0.22 * 0.07;
+        float dx = cos(p.x * 0.55 + uTime * 1.1) * 0.55 * 0.05
+                 + cos((p.x + p.z) * 0.22 + uTime * 0.5) * 0.22 * 0.05;
+        float dz = cos(p.z * 0.42 - uTime * 0.8) * 0.42 * 0.05
+                 + cos((p.x + p.z) * 0.22 + uTime * 0.5) * 0.22 * 0.05;
         vNormalW = normalize(vec3(-dx, 1.0, -dz));
         vec4 mvPosition = viewMatrix * wp;
         gl_Position = projectionMatrix * mvPosition;
@@ -127,22 +135,26 @@ export function createSky(sceneRef) {
   waterMesh.name = 'harbourWater';
   sceneRef.add(waterMesh);
 
-  // --- Drifting clouds: clusters of flattened white spheres ---
+  // --- Drifting clouds: clusters of flattened white spheres, spread over
+  // the whole region (not just the harbour — from the 480-out overview the
+  // old r<48 cluster was a speck over HK). Puffs are bigger too (3-8 units),
+  // so a cloud still reads at overview distance; heights 25-45 keep them
+  // above the tallest terrain (Taiwan ~5) and below the camera paths.
   const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.88 });
   const puffGeom = new THREE.SphereGeometry(1, 12, 8);
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 20; i++) {
     const cloud = new THREE.Group();
     const puffs = 3 + Math.floor(Math.random() * 3);
     for (let j = 0; j < puffs; j++) {
       const puff = new THREE.Mesh(puffGeom, cloudMat);
-      puff.position.set((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 2);
-      const s = 0.9 + Math.random() * 1.6;
+      puff.position.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 6);
+      const s = 3 + Math.random() * 5;
       puff.scale.set(s, s * 0.42, s * 0.8);
       cloud.add(puff);
     }
     const angle = Math.random() * Math.PI * 2;
-    const radius = 18 + Math.random() * 30;
-    cloud.position.set(Math.cos(angle) * radius, 13 + Math.random() * 8, Math.sin(angle) * radius);
+    const radius = 30 + Math.random() * 230;
+    cloud.position.set(Math.cos(angle) * radius, 25 + Math.random() * 20, Math.sin(angle) * radius);
     cloud.userData.speed = 0.25 + Math.random() * 0.45;
     cloud.userData.radius = radius;
     cloud.userData.angle = angle;
@@ -177,7 +189,7 @@ export function setStormMood(f) {
   if (skyMat) {
     skyMat.uniforms.topColor.value.copy(lerpColor(SKY_TOP[0], SKY_TOP[1], t, _tmpColor));
     skyMat.uniforms.horizonColor.value.copy(lerpColor(SKY_HORIZON[0], SKY_HORIZON[1], t, _tmpColor));
-    skyMat.uniforms.sunColor.value.setHex(t > 0.6 ? 0x9aa8c0 : 0xfff2cf).lerp(new THREE.Color(0x9aa8c0), t);
+    skyMat.uniforms.sunColor.value.setHex(t > 0.6 ? 0x9aa8c0 : 0xffe9c4).lerp(new THREE.Color(0x9aa8c0), t);
   }
   if (scene.fog) scene.fog.color.copy(lerpColor(FOG_COL[0], FOG_COL[1], t, _tmpColor));
   sunLight.intensity = 2.4 - t * 1.7;

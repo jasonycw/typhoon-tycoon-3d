@@ -9,7 +9,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.15; // golden-hour warmth (was 1.05)
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.prepend(renderer.domElement);
 
@@ -17,9 +17,17 @@ export const scene = new THREE.Scene();
 // The scenery world is far bigger than the 30-unit playable map (mainland
 // to the north/west, Taiwan ~250 units east), so the fog and the camera
 // far plane must reach it; the playable area itself stays inside fog near.
-scene.fog = new THREE.Fog(0x9db8cc, 55, 380);
+//
+// Fog 80 -> 2000 (was 55 -> 380, which washed the region out: at the old
+// maxDistance 260 the fog factor was (260-55)/325 = 63%). Linear fog factor
+// is (d-80)/1920: 8.9% at 250, 14.1% at 350, 24.5% at 550 (farthest region
+// corner from the overview camera), 0% across the playable area.
+scene.fog = new THREE.Fog(0x9db8cc, 80, 2000);
 
-export const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 700);
+// Camera far 2200 covers the 1000-radius sky dome from the farthest allowed
+// viewpoint (maxDistance 600 -> dome surface at most ~1600 away); near 0.5
+// keeps depth precision sane over that range (closest orbit is 10 units).
+export const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.5, 2200);
 camera.position.set(20, 16, 20);
 
 // Orbit camera — drag to orbit, wheel / pinch to zoom, right-drag also works.
@@ -28,15 +36,19 @@ controls.target.set(0, 0.4, 0);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 controls.minDistance = 10;
-controls.maxDistance = 260; // zoom out far enough to read the regional map (Taiwan ~250 east)
+controls.maxDistance = 600; // region overview sits ~480 out; 260 could not frame the 432-wide region
 controls.maxPolarAngle = 1.45; // never go below the horizon
-controls.minPolarAngle = 0.08;
-controls.enablePan = false; // keep Hong Kong centred
+controls.minPolarAngle = 0; // true top-down (Top preset, polar 0) must not be clamped; verified stable, no NaN — /tmp/camera-test.mjs
+controls.enablePan = true; // the 432-wide region must be explorable, not HK-locked
+controls.screenSpacePanning = true; // drag-the-map panning (screen-space, not world-up)
 
 // Lighting — sun + sky bounce + soft ambient. Intensities are driven by
 // setStormMood() in world/sky.js as storms approach.
-export const sunLight = new THREE.DirectionalLight(0xffe7c2, 2.4);
-sunLight.position.set(18, 26, 10);
+// GOLDEN HOUR default: low warm sun from the west-southwest (26, 14, 12 —
+// ~28° elevation) in warm amber 0xffd9a8, so the long terrain shadows and
+// the harbour read cinematic from the default camera.
+export const sunLight = new THREE.DirectionalLight(0xffd9a8, 2.4);
+sunLight.position.set(26, 14, 12);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.set(2048, 2048);
 sunLight.shadow.camera.near = 1;

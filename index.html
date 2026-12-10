@@ -20,6 +20,13 @@
         <p><strong>Keys:</strong> 1&ndash;4 towers &middot; Q/W/E/R special buildings &middot; Esc cancel &middot; Space pause &middot; drag to orbit, scroll / pinch to zoom.</p>
         <p><strong>Power:</strong> towers go offline in a blackout &mdash; keep power plants running!</p>
       </div>
+      <div class="keymap" aria-label="Keyboard layout">
+        <div class="keymap-row"><span class="key">1</span><span class="key">2</span><span class="key">3</span><span class="key">4</span><span class="keymap-note">towers &amp; plants</span></div>
+        <div class="keymap-row"><span class="key">Q</span><span class="key">W</span><span class="key">E</span><span class="key">R</span><span class="keymap-note">special buildings</span></div>
+      </div>
+      <div class="start-features">
+        <span>🎬 Cinematic flyover</span><span>🗺 Radar minimap</span><span>⚡ Slow-mo kills</span><span>🌅 Golden hour</span>
+      </div>
       <button id="startBtn" type="button">▶ Start Game</button>
       <p class="credit-line">A 3D remake of the 2015 original &middot; BGM: &ldquo;Typhoon Tycoon (Final)&rdquo; by Michael Clark</p>
     </div>
@@ -68,18 +75,20 @@
   <div id="hud" class="hidden">
     <div id="hud-top">
       <div id="hud-left">
+        <div class="hud-box hsi-box" id="hsiBox">
+          <div class="hud-box-label">HSI &middot; Economy</div>
+          <div class="hud-box-value hsi-value" id="hsiDisplay">5000</div>
+          <div class="gauge-track" id="hsiGaugeTrack" title="HSI gauge — at 0 the economy collapses"><div class="gauge-fill" id="hsiGaugeFill" style="width: 100%"></div></div>
+        </div>
         <div class="hud-box year-box">
           <div class="hud-box-label">Year</div>
-          <div class="hud-box-value" id="yearDisplay">0</div>
+          <div class="hud-box-value"><span id="yearDisplay">0</span><span class="year-of"> / 20</span></div>
+          <div class="timeline-track" id="yearTimeline" title="20-year journey"><div class="timeline-fill" id="yearTimelineFill" style="width: 0%"></div></div>
           <div class="hud-box-sub" id="countdownLabel">Starting</div>
           <div class="hud-box-sub-value" id="yearCountdown"><span id="yearCountdownValue">--.-</span><span class="sub-unit">s</span></div>
         </div>
-        <div class="hud-box hsi-box">
-          <div class="hud-box-label">HSI</div>
-          <div class="hud-box-value hsi-value" id="hsiDisplay">5000</div>
-        </div>
         <div class="hud-box enemy-box">
-          <div class="hud-box-label">TYPHOON#</div>
+          <div class="hud-box-label">Typhoons</div>
           <div class="hud-box-value enemy-value" id="enemyCount">0</div>
         </div>
       </div>
@@ -104,36 +113,62 @@
       <button type="button" class="cam-btn" data-cam="cinematic" title="Low cinematic angle">🎬 Cinematic</button>
       <button type="button" class="cam-btn" data-cam="top" title="Top-down view">⬇ Top</button>
       <button type="button" class="cam-btn" data-cam="low" title="Low harbour angle">🌊 Low</button>
+      <button type="button" class="cam-btn" data-cam="region" title="Whole-region overview — mainland to Taiwan">🗺 Region</button>
       <button type="button" class="cam-btn" data-cam="default" title="Default orbit view">🔄 Reset</button>
     </div>
+
+    <!-- Storm-warning banner (shown when a wave spawns) -->
+    <div id="stormBanner" class="hidden"><span class="storm-icon">🌀</span><span id="stormBannerText">TYPHOON INBOUND</span></div>
+
+    <!-- Dramatic year-transition card -->
+    <div id="yearCard" class="hidden">
+      <div class="year-card-eyebrow">HONG KONG &middot; THE DEFENCE CONTINUES</div>
+      <div id="yearCardTitle">YEAR 1</div>
+      <div id="yearCardSub">The storm season begins</div>
+    </div>
+
+    <!-- Radar-style minimap: sweep + typhoon blips (drawn by ui.js) -->
+    <div id="radarPanel">
+      <canvas id="radarCanvas" width="168" height="112"></canvas>
+      <div class="radar-label">RADAR &middot; SOUTH CHINA SEA</div>
+    </div>
+
+    <!-- Floating damage numbers / kill confirmations (pooled by ui.js) -->
+    <div id="floaters"></div>
 
     <div id="toolbar">
       <div id="toolbar-row">
         <div id="toolbar-grid">
-          <button type="button" class="build-btn" data-type="PowerPlant" data-cost="1000" data-power="+10" data-req="none" data-desc="Generates power quota to keep towers operational.">
-            <span class="btn-icon">🔋</span><span class="btn-label">Plant</span><span class="btn-hotkey">1</span>
-          </button>
-          <button type="button" class="build-btn" data-type="LaserTower" data-cost="500" data-power="-3" data-req="none" data-desc="Shoots laser at typhoon, disrupting local temperature and reducing typhoon strength.">
-            <span class="btn-icon">⚡</span><span class="btn-label">Laser</span><span class="btn-hotkey">2</span>
-          </button>
-          <button type="button" class="build-btn disabled" data-type="FreezeTower" data-cost="700" data-power="-6" data-req="University" data-desc="Shoots cold air at typhoon, reducing its movement speed. Requires University.">
-            <span class="btn-icon">❄️</span><span class="btn-label">Freeze</span><span class="btn-hotkey">3</span>
-          </button>
-          <button type="button" class="build-btn disabled" data-type="RepelTower" data-cost="2500" data-power="-10" data-req="ResearchCenter" data-desc="Exerts a repel force on nearby typhoons, pushing them away. Requires Research Center.">
-            <span class="btn-icon">🌀</span><span class="btn-label">Repel</span><span class="btn-hotkey">4</span>
-          </button>
-          <button type="button" class="build-btn disabled" data-type="NuclearPlant" data-cost="5000" data-power="+40" data-req="ResearchCenter" data-desc="High-output power plant. Generates much more power than a standard plant. Requires Research Center.">
-            <span class="btn-icon">☢️</span><span class="btn-label">Nuclear</span><span class="btn-hotkey">Q</span>
-          </button>
-          <button type="button" class="build-btn" data-type="University" data-cost="2500" data-power="-20" data-req="none" data-desc="Unlocks Freeze Tower. Upgrades Laser Tower range and damage.">
-            <span class="btn-icon">🎓</span><span class="btn-label">Uni</span><span class="btn-hotkey">W</span>
-          </button>
-          <button type="button" class="build-btn disabled" data-type="ResearchCenter" data-cost="4000" data-power="-30" data-req="University" data-desc="Unlocks Repel Tower &amp; Nuclear Plant. Further upgrades Laser and Freeze Towers. Requires University.">
-            <span class="btn-icon">🔬</span><span class="btn-label">Research</span><span class="btn-hotkey">E</span>
-          </button>
-          <button type="button" class="build-btn disabled" data-type="CheungKong" data-cost="7000" data-power="-50" data-req="ResearchCenter" data-desc="Upgrades Repel Tower range and force. Doubles HSI passive income rate. Requires Research Center.">
-            <span class="btn-icon">🏢</span><span class="btn-label">C.K.H.</span><span class="btn-hotkey">R</span>
-          </button>
+          <div class="build-row">
+            <span class="build-row-label">1&ndash;4</span>
+            <button type="button" class="build-btn" data-type="PowerPlant" data-cost="1000" data-power="+10" data-req="none" data-desc="Generates power quota to keep towers operational.">
+              <span class="btn-icon">🔋</span><span class="btn-label">Plant</span><span class="btn-stats"><span class="btn-cost">1000</span><span class="btn-power pos">+10⚡</span></span><span class="btn-hotkey">1</span>
+            </button>
+            <button type="button" class="build-btn" data-type="LaserTower" data-cost="500" data-power="-3" data-req="none" data-desc="Shoots laser at typhoon, disrupting local temperature and reducing typhoon strength.">
+              <span class="btn-icon">⚡</span><span class="btn-label">Laser</span><span class="btn-stats"><span class="btn-cost">500</span><span class="btn-power neg">−3⚡</span></span><span class="btn-hotkey">2</span>
+            </button>
+            <button type="button" class="build-btn disabled" data-type="FreezeTower" data-cost="700" data-power="-6" data-req="University" data-desc="Shoots cold air at typhoon, reducing its movement speed. Requires University.">
+              <span class="btn-icon">❄️</span><span class="btn-label">Freeze</span><span class="btn-stats"><span class="btn-cost">700</span><span class="btn-power neg">−6⚡</span></span><span class="btn-hotkey">3</span>
+            </button>
+            <button type="button" class="build-btn disabled" data-type="RepelTower" data-cost="2500" data-power="-10" data-req="ResearchCenter" data-desc="Exerts a repel force on nearby typhoons, pushing them away. Requires Research Center.">
+              <span class="btn-icon">🌀</span><span class="btn-label">Repel</span><span class="btn-stats"><span class="btn-cost">2500</span><span class="btn-power neg">−10⚡</span></span><span class="btn-hotkey">4</span>
+            </button>
+          </div>
+          <div class="build-row">
+            <span class="build-row-label">Q&ndash;R</span>
+            <button type="button" class="build-btn disabled" data-type="NuclearPlant" data-cost="5000" data-power="+40" data-req="ResearchCenter" data-desc="High-output power plant. Generates much more power than a standard plant. Requires Research Center.">
+              <span class="btn-icon">☢️</span><span class="btn-label">Nuclear</span><span class="btn-stats"><span class="btn-cost">5000</span><span class="btn-power pos">+40⚡</span></span><span class="btn-hotkey">Q</span>
+            </button>
+            <button type="button" class="build-btn" data-type="University" data-cost="2500" data-power="-20" data-req="none" data-desc="Unlocks Freeze Tower. Upgrades Laser Tower range and damage.">
+              <span class="btn-icon">🎓</span><span class="btn-label">Uni</span><span class="btn-stats"><span class="btn-cost">2500</span><span class="btn-power neg">−20⚡</span></span><span class="btn-hotkey">W</span>
+            </button>
+            <button type="button" class="build-btn disabled" data-type="ResearchCenter" data-cost="4000" data-power="-30" data-req="University" data-desc="Unlocks Repel Tower &amp; Nuclear Plant. Further upgrades Laser and Freeze Towers. Requires University.">
+              <span class="btn-icon">🔬</span><span class="btn-label">Research</span><span class="btn-stats"><span class="btn-cost">4000</span><span class="btn-power neg">−30⚡</span></span><span class="btn-hotkey">E</span>
+            </button>
+            <button type="button" class="build-btn disabled" data-type="CheungKong" data-cost="7000" data-power="-50" data-req="ResearchCenter" data-desc="Upgrades Repel Tower range and force. Doubles HSI passive income rate. Requires Research Center.">
+              <span class="btn-icon">🏢</span><span class="btn-label">C.K.H.</span><span class="btn-stats"><span class="btn-cost">7000</span><span class="btn-power neg">−50⚡</span></span><span class="btn-hotkey">R</span>
+            </button>
+          </div>
         </div>
         <button type="button" id="cancelBtn" class="build-btn cancel-btn hidden" title="Cancel current selection">
           <span class="btn-icon">✕</span><span class="btn-label">Cancel</span><span class="btn-hotkey">Esc</span>

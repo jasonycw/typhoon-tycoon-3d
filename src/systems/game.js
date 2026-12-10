@@ -1,27 +1,30 @@
+import * as THREE from 'three';
 import { clock, renderer, scene, camera, controls } from '../core/three-setup.js';
 import { CONFIG } from '../core/config.js';
 import { state, getStructConfig } from '../core/state.js';
 import { enemies, updateEnemies, sharedEnemyMats, sharedEnemyGeoms } from './enemies.js';
 import { towers, buildings, updateTowers, removeTowerBeam, updatePower, updateBuildings, sharedTowerGeoms } from './towers.js';
-import { effects, updateEffects, clearEffects } from './effects.js';
+import { effects, updateEffects, clearEffects, spawnImpactRing } from './effects.js';
 import { updateScenery, updateTreeRegrowth, resetScenery } from './scenery.js';
 import { gridCells } from '../world/map.js';
 import { updateYears } from './waves.js';
 import { updateEarthquakes, resetEarthquakes } from './earthquake.js';
-import { setStatus, updateBuildButtonStates, updateUI, gameOver, initUIControls } from './ui.js';
+import { setStatus, updateBuildButtonStates, updateUI, updateHud, gameOver, initUIControls, showStormBanner, hideStormBanner, showYearCard, hideYearCard, showKillToast, spawnFloater } from './ui.js';
 import { placeDefaultBuildings, updatePlacement, clearPreviewGhost } from './placement.js';
 import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
 import { setStormMood, updateSky, updateLightning } from '../world/sky.js';
-import { initCameraControls, updateCameraTween, applyShake, decayShake } from './camera-controls.js';
+import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, cancelTween } from './camera-controls.js';
 import { createMap } from '../world/map.js';
 import { createSky } from '../world/sky.js';
 import { setupScenery } from './scenery.js';
+import { initLandmarks, updateLandmarks } from './landmarks.js';
 
 // ==================== WORLD INIT ====================
 createMap(scene);
 createSky(scene);
 setupScenery();
+initLandmarks(); // src/systems/landmarks.js (landmarks agent's module)
 initCameraControls();
 initUIControls();
 
@@ -89,14 +92,110 @@ function updateStormMood(dt) {
   }
 }
 
+// ==================== KILL / DAMAGE / YEAR WATCH ====================
+// Watches state the game loop does not own (kills happen in enemies.js,
+// years in waves.js) and fires the presentation: slow-mo + shake +
+// shockwave ring + kill toast on a kill, floating damage numbers on hp
+// loss, the storm banner on the first typhoon of a wave, the year card on
+// a year change. All throttled / change-checked; no per-frame DOM writes.
+let slowMoUntil = 0; // performance.now() ms — slow-mo ends here
+let _prevKills = 0;
+let _prevYear = 0;
+let _prevEnemyCount = 0;
+let _prevEnemyRefs = new Set();
+const _lastHp = new WeakMap();
+const _lastPos = new WeakMap();
+let _dmgTimer = 0;
+const _projV = new THREE.Vector3();
+
+function watchCombat(rawDt) {
+  // --- year change -> dramatic year card ---
+  if (state.year !== _prevYear) {
+    _prevYear = state.year;
+    if (state.year > 0) showYearCard(state.year);
+  }
+  // --- first typhoon of a wave -> storm banner ---
+  if (enemies.length > 0 && _prevEnemyCount === 0 && state.year > 0) {
+    showStormBanner(`YEAR ${state.year} — TYPHOON INBOUND`);
+  }
+  _prevEnemyCount = enemies.length;
+
+  // --- kills -> slow-mo + shake + shockwave ring + kill toast ---
+  const kills = state.enemiesKilled;
+  if (kills !== _prevKills) {
+    const delta = kills - _prevKills;
+    _prevKills = kills;
+    if (delta > 0) {
+      slowMoUntil = performance.now() + 600; // ~0.35x for 0.6s real time
+      addShake(0.35);
+      showKillToast();
+      const shock = document.getElementById('shockwave');
+      if (shock) {
+        shock.classList.remove('active');
+        void shock.offsetWidth;
+        shock.classList.add('active');
+      }
+      // Ring at the kill site: the enemy that vanished since last frame.
+      // (Despawns don't increment the kill counter, so a vanished enemy
+      // in the same window as a kill is the kill.)
+      const now = new Set(enemies);
+      let shown = 0;
+      for (const e of _prevEnemyRefs) {
+        if (!now.has(e) && shown < delta) {
+          const p = _lastPos.get(e);
+          if (p) spawnImpactRing(p.x, 2.0, p.z, 0, 0, 0xffd54f);
+          shown++;
+        }
+      }
+    }
+  }
+
+  // --- floating damage numbers (throttled, ~8 Hz real time) ---
+  _dmgTimer += rawDt;
+  if (_dmgTimer >= 0.12) {
+    _dmgTimer = 0;
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      const prev = _lastHp.get(e);
+      if (prev !== undefined && e.hp < prev) {
+        const dmg = Math.round(prev - e.hp);
+        if (dmg > 0) {
+          _projV.set(e.x, 3.5, e.z).project(camera);
+          if (_projV.z < 1) {
+            spawnFloater(
+              (_projV.x * 0.5 + 0.5) * window.innerWidth,
+              (-_projV.y * 0.5 + 0.5) * window.innerHeight,
+              `-${dmg}`, 'dmg'
+            );
+          }
+        }
+      }
+      _lastHp.set(e, e.hp);
+      _lastPos.set(e, { x: e.x, z: e.z });
+    }
+    _prevEnemyRefs = new Set(enemies);
+  }
+}
+
 // ==================== GAME LOOP ====================
 function gameLoop() {
   requestAnimationFrame(gameLoop);
   const rawDt = Math.min(0.05, clock.getDelta());
-  const dt = state.phase === 'playing' ? rawDt * state.timeScale : rawDt;
+  // Slow-mo dips the effective time scale to ~0.35 for 0.6s real time after
+  // a kill, then restores the player's own 1x/2x setting untouched.
+  const effScale = performance.now() < slowMoUntil ? 0.35 : state.timeScale;
+  const dt = state.phase === 'playing' ? rawDt * effScale : rawDt;
 
-  updateCameraTween(rawDt);
+  // OrbitControls first, camera tween second: the tween gets the last word
+  // each frame, so a preset flight follows its exact path and lands exactly
+  // on its endpoint instead of fighting the controls' damped residuals
+  // (a recent fling/pan otherwise keeps drifting the camera after the
+  // flight ends — the reported "Reset doesn't return"; the tween/residual
+  // interaction is verified headless in /tmp/camera-test.mjs, and the
+  // tween holds its endpoint 0.4 s so the residuals drain before release).
   controls.update();
+  updateCameraTween(rawDt);
+  updateHud(rawDt, enemies, towers, buildings);
 
   if (state.phase === 'playing') {
     if (!state.defaultBuildingsPlaced) {
@@ -116,6 +215,7 @@ function gameLoop() {
     if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
     updateTowers(dt);
     updateBuildings(dt);
+    watchCombat(rawDt);
     updateHSI(dt);
     if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
     updateEffects(dt);
@@ -126,6 +226,7 @@ function gameLoop() {
   }
 
   updateScenery(rawDt);
+  updateLandmarks(rawDt);
   updateSky(rawDt, clock.elapsedTime);
   updateLightning(rawDt);
   updateStormMood(rawDt);
@@ -139,6 +240,14 @@ gameLoop();
 // ==================== START / RESTART ====================
 export function startGame() {
   state.phase = 'playing';
+  cancelTween(); // stop the intro flyover / any preset tween
+  slowMoUntil = 0;
+  _prevKills = 0;
+  _prevYear = 0;
+  _prevEnemyCount = 0;
+  _prevEnemyRefs = new Set();
+  hideStormBanner();
+  hideYearCard();
   state.hsi = CONFIG.hsiInit;
   state.hsiMax = CONFIG.hsiInit;
   state.powerQuota = 0;
