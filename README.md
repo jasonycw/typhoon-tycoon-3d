@@ -80,6 +80,9 @@ src/
 assets/
   bgm.mp3             — reused BGM (see Credits)
   typhoon.png         — reused satellite storm texture overlay
+  map.png             — original 2D map, reused as the terrain texture/mask (see Credits)
+  map-texture.png     — map.png with the HK harbour repainted to match the 3D height field
+  map-mask.js         — land/sea bitmask derived from map.png
 ```
 
 ## Running locally
@@ -97,6 +100,7 @@ python3 -m http.server 8080
 - **2.5D remake:** [`games/typhoon-tycoon`](https://github.com/jasonycw/jasonycw.github.io/tree/master/games/typhoon-tycoon) — gameplay numbers, wave scaling, earthquake and power-outage systems preserved exactly.
 - **Background music:** *Typhoon Tycoon (Final)* by [Michael Clark](https://michaelclarkmusic.wordpress.com/) — reused from the original game.
 - **Storm texture:** original `typhoon.png` from the classic 2D version, used as the satellite overlay on 3D storms.
+- **Map:** original `img/map.png` from the classic 2D version (`assets/map.png`) — the 3D terrain's ground texture and land/sea mask are derived from it, with Hong Kong's harbour carved to match the 3D height field (`assets/map-texture.png`, `assets/map-mask.js`).
 - **Three.js:** https://threejs.org/
 - 3D remake built with Muse Spark 1.3.
 

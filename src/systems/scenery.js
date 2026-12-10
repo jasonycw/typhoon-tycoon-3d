@@ -6,11 +6,12 @@ import { terrainHeight, groundHeight, isSeaAt } from '../world/map.js';
 import { effects } from './effects.js';
 import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 
-// ==================== SCENERY: SKYLINE, TREES, MOUNTAINS ====================
+// ==================== SCENERY: SKYLINE, TREES, BOATS ====================
 // Skyline: individual boxes sharing 3 window-textured materials (lit windows
-// glow at dusk via emissiveMap). Trees: two InstancedMeshes (trunk + crown)
-// so hundreds of trees cost two draw calls; destruction scales one instance
-// to zero and regrowth scales it back up.
+// glow at dusk via emissiveMap). Distant city skylines: one InstancedMesh.
+// Trees: two InstancedMeshes (trunk + crown) so hundreds of trees cost two
+// draw calls; destruction scales one instance to zero and regrowth scales it
+// back up. Boats: a few hull+cabin groups bobbing on the harbour.
 
 export const sceneryGroup = new THREE.Group();
 scene.add(sceneryGroup);
@@ -61,12 +62,13 @@ const treeData = []; // { x, z, y, s, alive, growT }
 let treeCount = 0;
 
 function makeTreeInstances() {
-  const trunkGeom = new THREE.CylinderGeometry(0.05, 0.08, 0.5, 5);
+  // Trees at near-real map scale: small (~0.3-0.6 units tall), many of them.
+  const trunkGeom = new THREE.CylinderGeometry(0.04, 0.06, 0.375, 5);
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5d4037, roughness: 0.9 });
   trunkMesh = new THREE.InstancedMesh(trunkGeom, trunkMat, TREE_MAX);
   trunkMesh.castShadow = true;
   trunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  const crownGeom = new THREE.ConeGeometry(0.42, 1.0, 7);
+  const crownGeom = new THREE.ConeGeometry(0.32, 0.75, 7);
   const crownMat = new THREE.MeshStandardMaterial({ color: 0x2f7d3a, roughness: 0.85 });
   crownMesh = new THREE.InstancedMesh(crownGeom, crownMat, TREE_MAX);
   crownMesh.castShadow = true;
@@ -89,10 +91,10 @@ function setTreeMatrix(i, scale) {
   if (!t) return;
   _q.identity();
   _s.setScalar(scale);
-  _v.set(t.x, t.y + 0.25 * scale, t.z);
+  _v.set(t.x, t.y + 0.1875 * scale, t.z);
   _m.compose(_v, _q, _s);
   trunkMesh.setMatrixAt(i, _m);
-  _v.set(t.x, t.y + (0.5 + 0.45) * scale, t.z);
+  _v.set(t.x, t.y + 0.7125 * scale, t.z);
   _m.compose(_v, _q, _s);
   crownMesh.setMatrixAt(i, _m);
   trunkMesh.instanceMatrix.needsUpdate = true;
@@ -103,7 +105,9 @@ function isValidTreeSpot(wx, wz) {
   if (isSeaAt(wx, wz)) return false;
   const h = terrainHeight(wx, wz);
   if (h > 0.75) return false; // too steep / high for trees
-  if (Math.hypot(wx - 0.2, wz - 0.2) < 2.0) return false; // keep the city core clear
+  // Keep the harbour skyline strips clear of trees.
+  if (Math.abs(wx) < 6 && wz > 1.6 && wz < 4.5) return false; // HK Island north shore
+  if (Math.abs(wx) < 4 && wz > -2.7 && wz < 0.1) return false; // Kowloon south shore
   for (let i = 0; i < treeCount; i++) {
     const t = treeData[i];
     if (t && t.alive && Math.hypot(t.x - wx, t.z - wz) < 0.55) return false;
@@ -124,28 +128,31 @@ export function spawnTree(wx, wz, withGrowth) {
 
 // ---------- skyline ----------
 function placeSkyline() {
-  // Skyscraper cluster on the main island (north shore = Kowloon side + HK side)
+  // Hong Kong skyline along the harbour shores only, at real map scale:
+  // small (mostly 0.3-0.5 units tall, a few to 0.8) and numerous, in two
+  // shoreline bands — HK Island north shore (z 1.9..4.2) and Kowloon south
+  // shore (z -2.4..-0.2). Note: 0.9 spacing caps at ~21 towers on strips
+  // this thin, so 0.65 spacing is used to reach the ~50-tower target.
   const spots = [];
   let attempts = 0;
-  while (spots.length < 85 && attempts < 900) {
+  while (spots.length < 50 && attempts < 8000) {
     attempts++;
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 0.6 + Math.random() * 3.6;
-    const wx = 0.2 + Math.cos(angle) * dist;
-    const wz = 0.2 + Math.sin(angle) * dist;
+    const hk = Math.random() < 0.55;
+    const wx = hk ? -5.5 + Math.random() * 11 : -3.5 + Math.random() * 7;
+    const wz = hk ? 1.9 + Math.random() * 2.3 : -2.4 + Math.random() * 2.2;
     if (isSeaAt(wx, wz)) continue;
-    if (terrainHeight(wx, wz) > 0.45) continue; // keep off the peaks
+    if (terrainHeight(wx, wz) > 0.6) continue; // keep off the peaks
     let ok = true;
     for (const s of spots) {
-      if (Math.hypot(s.x - wx, s.z - wz) < 0.75) { ok = false; break; }
+      if (Math.hypot(s.x - wx, s.z - wz) < 0.65) { ok = false; break; }
     }
     if (!ok) continue;
     spots.push({ x: wx, z: wz });
   }
   for (const s of spots) {
-    const h = 0.9 + Math.random() * Math.random() * 2.6; // a few tall towers, many mid-rise
-    const w = 0.5 + Math.random() * 0.45;
-    const d = 0.5 + Math.random() * 0.45;
+    const h = 0.3 + Math.random() * Math.random() * 0.5; // mostly 0.3-0.5, a few to 0.8
+    const w = 0.28 + Math.random() * 0.22;
+    const d = 0.28 + Math.random() * 0.22;
     const mesh = new THREE.Mesh(boxGeom, skylineMats[Math.floor(Math.random() * skylineMats.length)]);
     const y = Math.max(groundHeight(s.x, s.z), 0.05);
     mesh.scale.set(w, h, d);
@@ -156,7 +163,7 @@ function placeSkyline() {
     sceneryGroup.add(mesh);
     scenery.push({ type: 'building', parts: [mesh], worldX: s.x, worldZ: s.z, alive: true, height: h });
     // Rooftop beacon on the tallest towers
-    if (h > 2.4 && Math.random() < 0.6) {
+    if (h > 0.7 && Math.random() < 0.6) {
       const beacon = new THREE.Mesh(
         new THREE.SphereGeometry(0.05, 6, 6),
         new THREE.MeshBasicMaterial({ color: 0xff1744 })
@@ -168,25 +175,103 @@ function placeSkyline() {
   }
 }
 
-function placeMountains() {
-  // Distant backdrop peaks ringing the playable map, fog-softened.
-  const mat = new THREE.MeshStandardMaterial({ color: 0x5a6b7a, roughness: 1, flatShading: true });
-  for (let i = 0; i < 12; i++) {
-    const angle = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
-    const radius = 34 + Math.random() * 14;
-    const h = 7 + Math.random() * 9;
-    const r = 7 + Math.random() * 6;
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 6), mat);
-    cone.position.set(Math.cos(angle) * radius, h / 2 - 0.6, Math.sin(angle) * radius);
-    cone.rotation.y = Math.random() * Math.PI;
-    scene.add(cone);
+// ---------- distant skylines (Shenzhen, Guangzhou, Zhuhai/Macau, Taipei) ----------
+// High-rises in every visible region, at real map scale: tiny (0.15-0.45
+// units) and numerous, one InstancedMesh for all of them. They are pure
+// geography, not destructible scenery, so they are NOT added to `scenery`.
+// City centres were picked off the original map's land (verified in the
+// build notes): Shenzhen just north of the border, Guangzhou north-west
+// up the Pearl River, Zhuhai/Macau on the estuary's west bank, Taipei on
+// Taiwan's north coast (with one tall Taipei-101-like tower).
+const DISTANT_CITIES = [
+  // cx, cz, rx, rz, count
+  [0, -12, 12, 6, 120], // Shenzhen
+  [-55, -55, 10, 10, 80], // Guangzhou
+  [-31, 2, 9, 7, 60], // Zhuhai / Macau
+  [257, -70, 5, 14, 100] // Taipei
+];
+
+function placeDistantSkylines() {
+  const total = DISTANT_CITIES.reduce((n, c) => n + c[4], 0);
+  const inst = new THREE.InstancedMesh(boxGeom, skylineMats[0], total);
+  inst.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+  let placed = 0;
+  for (let ci = 0; ci < DISTANT_CITIES.length; ci++) {
+    const [cx, cz, rx, rz, count] = DISTANT_CITIES[ci];
+    const spots = [];
+    let attempts = 0;
+    while (spots.length < count && attempts < 3000) {
+      attempts++;
+      const a = Math.random() * Math.PI * 2;
+      const rr = Math.sqrt(Math.random());
+      const wx = cx + Math.cos(a) * rr * rx;
+      const wz = cz + Math.sin(a) * rr * rz;
+      if (isSeaAt(wx, wz)) continue;
+      if (terrainHeight(wx, wz) > 1.2) continue; // towers follow the hillsides
+      let ok = true;
+      for (const s of spots) {
+        if (Math.hypot(s.x - wx, s.z - wz) < 0.55) { ok = false; break; }
+      }
+      if (!ok) continue;
+      spots.push({ x: wx, z: wz });
+    }
+    for (let si = 0; si < spots.length && placed < total; si++) {
+      const s = spots[si];
+      // Taipei 101: the first Taipei tower stands out, taller than the rest.
+      const is101 = ci === 3 && si === 0;
+      const h = is101 ? 0.9 : 0.15 + Math.random() * Math.random() * 0.3;
+      const w = is101 ? 0.5 : 0.2 + Math.random() * 0.15;
+      const d = is101 ? 0.5 : 0.2 + Math.random() * 0.15;
+      const y = Math.max(groundHeight(s.x, s.z), 0.05);
+      _q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), (Math.random() - 0.5) * 0.6);
+      _s.set(w, h, d);
+      _v.set(s.x, y + h / 2, s.z);
+      _m.compose(_v, _q, _s);
+      inst.setMatrixAt(placed++, _m);
+    }
+  }
+  inst.count = placed;
+  inst.instanceMatrix.needsUpdate = true;
+  sceneryGroup.add(inst);
+}
+
+// ---------- harbour boats ----------
+// A few small ferries bobbing on the harbour water near (0,0). Simple hull
+// + cabin boxes, animated in updateScenery (no per-frame allocations).
+const boats = [];
+let boatTime = 0;
+
+function placeBoats() {
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0x37474f, roughness: 0.6, metalness: 0.3 });
+  const cabinMat = new THREE.MeshStandardMaterial({ color: 0xe8e8e8, roughness: 0.5, metalness: 0.1 });
+  const candidates = [
+    [-2.5, 0.8], [1.5, 0.6], [3.5, 1.2], [-1, 1.6], [2.5, -0.6], [-4, 0.4]
+  ];
+  for (const [x, z] of candidates) {
+    if (!isSeaAt(x, z)) continue; // only on open harbour water
+    const g = new THREE.Group();
+    const hull = new THREE.Mesh(boxGeom, hullMat);
+    hull.scale.set(0.9, 0.18, 0.35);
+    hull.position.y = 0.09;
+    g.add(hull);
+    const cabin = new THREE.Mesh(boxGeom, cabinMat);
+    cabin.scale.set(0.4, 0.22, 0.28);
+    cabin.position.y = 0.29;
+    g.add(cabin);
+    g.position.set(x, 0.06, z);
+    g.rotation.y = Math.random() * Math.PI * 2;
+    sceneryGroup.add(g);
+    boats.push({ group: g, phase: Math.random() * Math.PI * 2, baseY: 0.06 });
   }
 }
 
 export function setupScenery() {
   makeTreeInstances();
   placeSkyline();
-  placeMountains();
+  placeDistantSkylines();
+  placeBoats();
+  // (No fake mountain ring any more: the extended regional terrain and its
+  // mainland hills are the backdrop now.)
   // Trees scattered across all land
   let placed = 0;
   for (let attempt = 0; attempt < 1400 && placed < 170; attempt++) {
@@ -199,8 +284,14 @@ export function setupScenery() {
   }
 }
 
-/** Per-frame scenery animation: growing trees + window glow follows storm mood. */
+/** Per-frame scenery animation: growing trees + boats + window glow. */
 export function updateScenery(dt) {
+  boatTime += dt;
+  for (const b of boats) {
+    b.group.position.y = b.baseY + Math.sin(boatTime * 1.1 + b.phase) * 0.045;
+    b.group.rotation.z = Math.sin(boatTime * 0.9 + b.phase) * 0.04;
+    b.group.rotation.x = Math.cos(boatTime * 0.8 + b.phase) * 0.025;
+  }
   for (let i = growingTrees.length - 1; i >= 0; i--) {
     const gt = growingTrees[i];
     gt.age += dt;
@@ -263,7 +354,7 @@ function spawnLeafBurst(x, y, z) {
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
     const sp = 1.5 + Math.random() * 2.5;
-    const g = new THREE.SphereGeometry(0.05, 3, 3);
+    const g = new THREE.SphereGeometry(0.04, 3, 3);
     const m = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x66bb6a : 0x4caf50, transparent: true, opacity: 1 });
     const mesh = new THREE.Mesh(g, m);
     mesh.position.set(x, y, z);
@@ -290,9 +381,9 @@ export function destroySceneryNear(wx, wz, radius) {
       const rec = treeData[s.treeIndex];
       if (rec) { rec.alive = false; setTreeMatrix(s.treeIndex, 0.01); }
       spawnLeafBurst(s.worldX, 0.6, s.worldZ);
-      // Flying trunk + crown debris
+      // Flying trunk + crown debris (same 0.75x scale as the live trees)
       for (let k = 0; k < 2; k++) {
-        const g = k === 0 ? new THREE.CylinderGeometry(0.05, 0.07, 0.45, 5) : new THREE.ConeGeometry(0.4, 0.9, 6);
+        const g = k === 0 ? new THREE.CylinderGeometry(0.04, 0.05, 0.34, 5) : new THREE.ConeGeometry(0.3, 0.68, 6);
         const m = new THREE.MeshBasicMaterial({ color: k === 0 ? 0x5d4037 : 0x2f7d3a, transparent: true, opacity: 1 });
         const mesh = new THREE.Mesh(g, m);
         mesh.position.set(s.worldX, 0.6, s.worldZ);

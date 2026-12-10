@@ -14,9 +14,12 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.prepend(renderer.domElement);
 
 export const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x9db8cc, 42, 115);
+// The scenery world is far bigger than the 30-unit playable map (mainland
+// to the north/west, Taiwan ~250 units east), so the fog and the camera
+// far plane must reach it; the playable area itself stays inside fog near.
+scene.fog = new THREE.Fog(0x9db8cc, 55, 380);
 
-export const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 300);
+export const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 700);
 camera.position.set(20, 16, 20);
 
 // Orbit camera — drag to orbit, wheel / pinch to zoom, right-drag also works.
@@ -25,7 +28,7 @@ controls.target.set(0, 0.4, 0);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 controls.minDistance = 10;
-controls.maxDistance = 48;
+controls.maxDistance = 260; // zoom out far enough to read the regional map (Taiwan ~250 east)
 controls.maxPolarAngle = 1.45; // never go below the horizon
 controls.minPolarAngle = 0.08;
 controls.enablePan = false; // keep Hong Kong centred
