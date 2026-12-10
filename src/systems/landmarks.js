@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { scene } from '../core/three-setup.js';
+import { scene, camera } from '../core/three-setup.js';
 import { groundHeight } from '../world/map.js';
 
 // ==================== REGIONAL LANDMARKS (scenery only) ====================
@@ -183,6 +183,16 @@ const M = {
   // deliberately: a bigger radius would start to blob at Top. Plane
   // scale and orbit are untouched (scale 1.0, 2.05 u / ~20 px at the
   // default camera, 1920x959).
+  // ROUND 12 — the spheres STILL did not read at night, and the cause
+  // was never brightness: ACES at exposure 1.15 maps the x3 red
+  // (3.0, 0.07, 0.07 linear) to sRGB ~(251, 87, 87), a bright saturated
+  // red. It is size + context: 4.97 px nominal is ~2.5 px once the
+  // screenshot is viewed at half width, with no halo, on a hull that
+  // goes dark at night (night lighting floors sun 0.12 / hemi 0.22 /
+  // ambient 0.18) — a dot floating on black terrain, competing with the
+  // red vehicle dots on the bridge. The spheres stay as the solid core;
+  // the visible light is now an additive glow sprite (attachNavGlow,
+  // below) scaled per frame to a constant screen size.
   navRed: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a2a).multiplyScalar(3) }),
   navGreen: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x2aff5a).multiplyScalar(3) }),
   navWhite: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(3) }),
@@ -678,6 +688,11 @@ function buildAirport() {
   parked.position.set(cx - 1.2 * 0.946, 0.58, cz + 1.2 * 0.326);
   parked.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(parked);
+  // Round 12: nav-light glows (see attachNavGlow) — 6/5 px, faded in
+  // only when the camera is close, so they read at ?shot=airport
+  // (~35 u, plane 14.8 px, wingtips 14.4 px apart) without smearing
+  // the default view, where the parked plane is only 4 px.
+  attachNavGlow(parked, { wingtipPx: 6, strobePx: 5, fadeNear: 50, fadeFar: 90 });
 }
 
 // ==================== BOATS & PLANE ====================
@@ -728,6 +743,77 @@ function makeWingGeometry(halfSpan, rootLE, rootTE, tipLE, tipTE, sign, thicknes
   g.rotateX(-Math.PI / 2); // shape +Y (span) -> -Z for sign +1, thickness -> +Y
   g.translate(0, -thickness / 2, 0);
   return g;
+}
+
+// ---------- Navigation-light glow sprites (round 12) ----------
+// The spheres alone never read (see M.navRed): the fix is NOT a fourth
+// enlargement — at Top the r 0.26 wingtip is already 15.2 px on a 60 px
+// plane, so any bigger sphere blobs there. The different approach: an
+// ADDITIVE glow billboard over each sphere (radial-gradient canvas
+// texture, AdditiveBlending, depthWrite false, toneMapped false and fog
+// false so it punches through night lighting and fog), sized per frame
+// to a CONSTANT SCREEN SIZE so the numbers work at every camera instead
+// of only one distance: world size = targetPx * (2.d.tan(fov/2)) /
+// viewportHeight, recomputed in updateLandmarks from the live camera
+// distance. Flying plane: wingtip glow 9 px (bright core ~4.5 px over
+// the 5 px sphere, so ~9 px of visible light with a soft halo), strobe
+// 7 px; wingtip separation is 19.1 px at the default camera, so the two
+// 9 px glows stay distinct with a ~10 px gap, and at Top the same 9 px
+// is a dot on a 60 px plane (15%), not a blob. The strobe pulses
+// (opacity 0.65-1.0, ~1.3 s period) so it reads as a strobe without ever
+// blinking off in a live frame. Parked plane: 6/5 px with a distance
+// fade (full <= 50 u, gone >= 90 u) so its glows read at the ~35 u
+// airport camera (plane 14.8 px, wingtips 14.4 px apart) but cannot
+// smear the default view, where the parked plane is only 4 px. The
+// flying plane's glows fade out 200-300 u so at the Region camera the
+// plane vanishes as before instead of floating as three dots.
+let _navGlowTex = null;
+function navGlowTexture() {
+  if (_navGlowTex) return _navGlowTex;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0.0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.25, 'rgba(255,255,255,0.85)');
+  g.addColorStop(0.5, 'rgba(255,255,255,0.28)');
+  g.addColorStop(0.75, 'rgba(255,255,255,0.06)');
+  g.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  _navGlowTex = new THREE.CanvasTexture(c);
+  _navGlowTex.colorSpace = THREE.SRGBColorSpace;
+  return _navGlowTex;
+}
+
+// One record per plane carrying glow sprites; scaled every frame in
+// updateLandmarks. fadeNear/fadeFar are camera distances in units.
+const planeGlows = [];
+const _glowPos = new THREE.Vector3();
+const NAV_GLOW_DEFS = [
+  { color: 0xff2a2a, x: -0.35, y: 0.10, z: -1.0, key: 'wing' },
+  { color: 0x2aff5a, x: -0.35, y: 0.10, z: 1.0, key: 'wing' },
+  { color: 0xffffff, x: -1.05, y: 0.05, z: 0, key: 'strobe' }
+];
+function attachNavGlow(group, { wingtipPx, strobePx, fadeNear, fadeFar }) {
+  const tex = navGlowTexture();
+  const items = NAV_GLOW_DEFS.map((d) => {
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      color: new THREE.Color(d.color).multiplyScalar(2),
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      toneMapped: false,
+      fog: false
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(d.x, d.y, d.z);
+    sprite.renderOrder = 10;
+    group.add(sprite);
+    return { sprite, mat, targetPx: d.key === 'strobe' ? strobePx : wingtipPx, isWhite: d.key === 'strobe' };
+  });
+  planeGlows.push({ group, items, fadeNear, fadeFar });
 }
 
 function makePlane(mat, scale = 1) {
@@ -818,6 +904,11 @@ function makePlane(mat, scale = 1) {
   // strobe 0.44 u (4.21 / 4.74 px), bright core ~3-4 px. At Top (39.6 u)
   // the wingtip is 15.2 px on a 60 px plane — a visible dot, not a blob.
   // Plane scale and orbit untouched (scale 1.0).
+  // Round 12: the spheres stay as the solid core — the visible light is
+  // now the additive glow sprite over each one (attachNavGlow, called
+  // from initLandmarks/buildAirport, scaled per frame to a constant
+  // screen size in updateLandmarks). Spheres alone were enlarged three
+  // times and still did not read; see M.navRed for the diagnosis.
   for (const [mat, x, y, z, r] of [
     [M.navRed, -0.35, 0.10, -1.0, 0.26], [M.navGreen, -0.35, 0.10, 1.0, 0.26],
     [M.navWhite, -1.05, 0.05, 0, 0.22]
@@ -846,6 +937,7 @@ function addBoat(mat, len, points, speed, phase) {
 export function initLandmarks() {
   if (landmarksGroup) scene.remove(landmarksGroup);
   boats.length = 0;
+  planeGlows.length = 0; // glow sprites are rebuilt with the group
   plane = null;
   clock = 0;
   planeAngle = Math.random() * Math.PI * 2;
@@ -887,6 +979,10 @@ export function initLandmarks() {
   // 17.4 u (no collision).
   plane = makePlane(M.hullWhite, 1.0);
   plane.rotation.order = 'YXZ'; // yaw, then bank into the turn
+  // Round 12: nav-light glows (see attachNavGlow) — 9 px wingtip /
+  // 7 px strobe at any camera distance, faded out 200-300 u so the
+  // plane vanishes at the Region camera as before.
+  attachNavGlow(plane, { wingtipPx: 9, strobePx: 7, fadeNear: 200, fadeFar: 300 });
   const lamp = new THREE.Mesh(G.sphere, M.lamp);
   lamp.scale.setScalar(0.12);
   lamp.position.set(0, 0.25, 0);
@@ -946,6 +1042,28 @@ export function updateLandmarks(dt) {
     const heading = Math.atan2(-Math.cos(planeAngle) * rz, -Math.sin(planeAngle) * rx);
     plane.rotation.y = heading;
     plane.rotation.z = 0.35; // bank into the turn
+  }
+
+  // Nav-light glows: constant screen size at any camera distance.
+  // worldPerPx = (2.d.tan(fov/2)) / viewportHeight; at 1920x959, 45 deg
+  // FOV: 9 px = 0.94 u at the 121 u default camera, 0.31 u at Top
+  // (39.6 u), 0.24 u at the airport camera (31 u). Sprite scale is
+  // multiplied by the parent group's scale, so divide it back out
+  // (flying 1.0, parked 0.22).
+  for (const rec of planeGlows) {
+    rec.group.getWorldPosition(_glowPos);
+    const d = camera.position.distanceTo(_glowPos);
+    const fade = d <= rec.fadeNear ? 1 : d >= rec.fadeFar ? 0
+      : 1 - (d - rec.fadeNear) / (rec.fadeFar - rec.fadeNear);
+    const worldPerPx = (2 * d * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))) / (window.innerHeight || 959);
+    const invScale = 1 / rec.group.scale.x;
+    for (const it of rec.items) {
+      const s = it.targetPx * worldPerPx * invScale;
+      it.sprite.scale.set(s, s, 1);
+      // White tail strobe pulses (never below 0.65, so a live frame
+      // never catches it off); red/green wingtips are steady.
+      it.mat.opacity = fade * (it.isWhite ? 0.65 + 0.35 * Math.sin(clock * 5) : 1);
+    }
   }
 
   // Lamp glow pulse (shared lamp material)

@@ -25,10 +25,17 @@ if (buildEl) buildEl.textContent = BUILD_LABEL;
 // export (typeof-guarded), then — as a last resort — the terrain mesh's
 // own material, which map.js already exposes via getTerrainMesh()
 // (map present => loaded with image size; no map + fallback colour
-// 0x5a6b62 => failed; otherwise still loading). The texture loads
-// asynchronously, so the status is refreshed on boot and again after
-// 2 s and 5 s. If none of the sources exists yet the line stays on
-// "loading…" instead of breaking anything.
+// 0x5a6b62 => failed; otherwise still loading).
+// Round 12: the status used to refresh only on boot and after 2 s and
+// 5 s — and a ?v=round11 hard reload left the line on "loading…" for
+// over a minute even though the texture had arrived. The fetch itself
+// is fast (350,389-byte map-satellite.jpg measured 0.79-1.03 s live
+// with cache disabled), but on a slow/throttled live-check browser the
+// load + 2048x1280 gamma lift can finish after the 5 s cutoff, and then
+// nothing ever re-checked: the line was stuck, not the texture. So the
+// status now polls every 1 s until it reaches a terminal state
+// (loaded/failed), capped at 120 s. If none of the sources exists yet
+// the line stays on "loading…" instead of breaking anything.
 const TEX_FAIL_COLOR = 0x5a6b62; // map.js fallback colour on texture error
 function texStatusText(s) {
   if (!s) return 'satellite texture: loading…';
@@ -50,10 +57,10 @@ function texStatusFromMesh() {
 }
 function refreshTexStatus() {
   const el = document.getElementById('texStatus');
-  if (!el) return;
+  if (!el) return true; // nothing to show — stop polling
   if (window.__TEXSTATUS) {
     el.textContent = texStatusText(window.__TEXSTATUS);
-    return;
+    return window.__TEXSTATUS.state !== 'loading';
   }
   import('./world/map.js').then((m) => {
     if (typeof m.getSatelliteTextureStatus === 'function') {
@@ -64,10 +71,14 @@ function refreshTexStatus() {
   }).catch(() => {
     el.textContent = texStatusText(texStatusFromMesh());
   });
+  return false;
 }
-refreshTexStatus();
-setTimeout(refreshTexStatus, 2000);
-setTimeout(refreshTexStatus, 5000);
+if (!refreshTexStatus()) {
+  let texStatusChecks = 0;
+  const texStatusTimer = setInterval(() => {
+    if (refreshTexStatus() || ++texStatusChecks >= 120) clearInterval(texStatusTimer);
+  }, 1000);
+}
 
 // ---------- ?shot= debug hook (round 5; airport added round 6) ----------
 // ?shot=region|top|hk|default|airport autostarts the game (skips the intro and
