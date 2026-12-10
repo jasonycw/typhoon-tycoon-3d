@@ -1,15 +1,17 @@
-// ==================== MAIN — STAGE 1 BOOT ====================
-// Boots the true-3D Hong Kong scene (terrain, harbour, sky, clouds) with the
-// cinematic intro sweep. Gameplay systems (game.js, enemies, towers) land in
-// the next commits and take over the loop from here.
+// ==================== MAIN — STAGE 2 BOOT ====================
+// Boots the true-3D Hong Kong scene: terrain, harbour, sky, skyline, trees
+// and mountains. Gameplay systems (game.js, enemies, towers) land in the
+// next commits and take over the loop from here.
 import { scene, camera, renderer, controls, clock } from './core/three-setup.js';
 import { createMap } from './world/map.js';
 import { createSky, updateSky, updateLightning } from './world/sky.js';
+import { setupScenery, updateScenery } from './systems/scenery.js';
 import { initCameraControls, playIntro, updateCameraTween, applyShake, decayShake } from './systems/camera-controls.js';
 import { state } from './core/state.js';
 
 createMap(scene);
 createSky(scene);
+setupScenery();
 initCameraControls();
 playIntro();
 
@@ -26,6 +28,7 @@ function loop() {
   updateCameraTween(dt);
   controls.update();
   updateSky(dt, clock.elapsedTime);
+  updateScenery(dt);
   updateLightning(dt);
   decayShake(dt);
   applyShake();

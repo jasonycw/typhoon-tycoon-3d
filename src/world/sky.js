@@ -189,9 +189,6 @@ export function setStormMood(f) {
     waterMat.uniforms.uSky.value.setHex(0x9dc8e0).lerp(new THREE.Color(0x5a6a7a), t);
   }
   // Clouds darken and lower slightly in a storm.
-  for (const c of clouds) {
-    c.children.forEach((p) => { p.material = p.material; });
-  }
   cloudGroup.traverse((o) => {
     if (o.isMesh) {
       o.material.color.setHex(0xffffff).lerp(new THREE.Color(0x5d6a7d), t * 0.85);
