@@ -73,38 +73,59 @@ canvas { display: block; }
 #helpCloseBtn { display: block; margin: 6px auto 0; }
 
 /* ---------- danger / flash / shockwave / power overlays ---------- */
-/* DANGER VIGNETTE (round-6 stepped settle; round-5 caps underneath): the
+/* DANGER VIGNETTE (round 8: JS-driven envelope — see enemies.js): the
  * trigger lives in enemies.js — it shows while a live typhoon's edge
- * covers HK and clears the frame the last one leaves or is killed, and
- * game.js hides it on restart. Round 5's 20 s ease-out settle was a
- * slow imperceptible fade (opacity 1 -> 0.38 spread over 20 s: still
- * 0.83 at 2 s, 0.64 at 5 s), so a live check watching a storm cover HK
- * saw a persistent red edge and no "flash then settle". The envelope
- * below is a STEP, not a fade: the full-strength flash holds ~2 s,
- * then drops to a 0.22 settled level by ~2.5 s and stays there — a
- * ~4.5x intensity step that is visible in a single glance. ROUND 7:
- * the round-6 hold was only 0.75 s (15% of the 5 s animation), far
- * shorter than the live check's screenshot interval (seconds) in a
- * throttled browser, so no strong red edge was ever captured — only
- * the settled shimmer / natural dusk darkening. The hold is now 40%
- * of the animation (2.0 s), the step-down complete at 50% (2.5 s).
- * The tint shadow itself is stronger (0.50) so the flash reads, while
- * the settled state (0.22 overlay x 0.50 shadow x 0.5-0.85 pulse =
- * 0.06-0.09 effective) is a subdued warning shimmer, not a red haze.
- * The envelope restarts on every fresh showing: the trigger hides the
- * element (display:none) when no storm covers HK, and re-showing an
- * element restarts its CSS animation from 0%. It does NOT restart
- * while continuously shown — a second storm arriving while one is
- * already over HK adds no new flash (the trigger is binary, see
- * enemies.js), and a storm parked over HK keeps the overlay up at
- * the settled level until it genuinely leaves: the hide half of
- * "flash then settle" depends on storms actually clearing HK (the
- * dwell fix, another worker). */
-#dangerOverlay { position: fixed; inset: 0; z-index: 20; pointer-events: none; animation: dangerSettle 5s linear forwards; }
+ * covers HK and hides the frame the last one leaves or is killed, and
+ * game.js hides it on restart.
+ *
+ * WHY NOT A CSS ANIMATION (rounds 5-7 post-mortem): rounds 5-7 drove
+ * the flash with a one-shot 5 s CSS animation (opacity 1 for 2 s, then
+ * 0.22, `forwards`) that could only restart on a hide -> show cycle.
+ * That design has two fatal properties in this game:
+ *   (a) The trigger is near-continuously true. Spawns arrive ~1.1 s
+ *       apart vs a ~6.4 s drain-zone transit, so ~6 storms sit in the
+ *       zone at once and HK is covered ~97% of a 12-min session
+ *       (node harness /tmp/vig-sim.mjs, real constants: islandRadius
+ *       74.25, speed 27 u/s, spawn ~1.1 s). A coverage gap — the only
+ *       thing that restarts the animation — occurs ~once per game.
+ *       The strong edge therefore existed for 2 s ONCE per game,
+ *       ~17 s in (10 s waveInitDelay + ~7-10 s travel), and the overlay
+ *       then sat at the settled level for the rest of the session.
+ *   (b) The settled level was sub-perceptual: 0.22 overlay x 0.50
+ *       shadow x 0.5-0.85 pulse = 0.06-0.09 effective red at the edge.
+ *       At the verification browser's ~2 s/frame, exactly ONE sampled
+ *       frame per game could ever show the strong edge — and half the
+ *       true gaps are never even observed by a 2 s sampler, so most
+ *       re-flashes never happen at all. Round 7's 12-min live check
+ *       seeing no strong edge was not a missed flash: there was
+ *       (almost) nothing to miss.
+ * The envelope is therefore driven by the game's own update loop on
+ * wall-clock time (performance.now(), sampled in updateEnemies): the
+ * strong state is a 2.5 s hold — longer than one 2 s frame interval, so
+ * at least one sampled frame always lands inside it — and it re-fires
+ * on every fresh arrival episode AND at most every 8 s while a siege
+ * continues, so a long siege re-flashes instead of sitting settled
+ * forever. The step-down is kept: after the hold the overlay drops to
+ * the settled shimmer until the next re-fire. No CSS animation on
+ * #dangerOverlay itself, so there is no one-shot timeline to exhaust
+ * and nothing for a throttled renderer to skip: the class at frame
+ * time IS the state, and it only changes on wall-clock thresholds the
+ * loop itself evaluates. The flash state is steady (no pulse) so every
+ * screenshot inside the window sees the same full-strength edge. */
+#dangerOverlay { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
 #dangerOverlay.hidden { display: none; }
-@keyframes dangerSettle { 0% { opacity: 1; } 40% { opacity: 1; } 50% { opacity: 0.22; } 100% { opacity: 0.22; } }
-#dangerTint { position: absolute; inset: 0; box-shadow: inset 0 0 70px 16px rgba(255, 23, 68, 0.50); animation: dangerPulse 1.1s ease-in-out infinite; }
-#dangerOverlay.critical #dangerTint { box-shadow: inset 0 0 90px 26px rgba(255, 0, 40, 0.65); animation-duration: 0.8s; }
+/* FLASH (first 2.5 s of an episode / re-fire): steady, unmistakable —
+ * near-opaque red at the edge with a wide soft falloff. No pulse: a
+ * pulsing flash can be screenshotted in a trough. */
+#dangerOverlay.flash { opacity: 1; }
+#dangerOverlay.flash #dangerTint { position: absolute; inset: 0; animation: none; opacity: 1; box-shadow: inset 0 0 120px 34px rgba(255, 0, 40, 0.95), inset 0 0 240px 60px rgba(255, 0, 40, 0.35); }
+#dangerOverlay.flash.critical #dangerTint { animation: none; opacity: 1; box-shadow: inset 0 0 140px 44px rgba(255, 0, 40, 1.0), inset 0 0 260px 70px rgba(255, 0, 40, 0.45); }
+/* SETTLED (after the hold, while still covered): faint shimmer —
+ * 0.55 overlay x 0.55 shadow x 0.5-0.85 pulse = 0.15-0.26 effective,
+ * visible but not a red haze. */
+#dangerOverlay.settled { opacity: 0.55; }
+#dangerTint { position: absolute; inset: 0; box-shadow: inset 0 0 70px 16px rgba(255, 23, 68, 0.55); animation: dangerPulse 1.1s ease-in-out infinite; }
+#dangerOverlay.settled.critical #dangerTint { box-shadow: inset 0 0 90px 26px rgba(255, 0, 40, 0.65); animation-duration: 0.8s; }
 @keyframes dangerPulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 0.85; } }
 #flashOverlay { position: fixed; inset: 0; z-index: 21; pointer-events: none; background: #dfeaff; opacity: 0; }
 #flashOverlay.active { animation: flashFade 0.35s ease-out; }

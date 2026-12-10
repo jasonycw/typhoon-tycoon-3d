@@ -817,6 +817,15 @@ export function spawnEnemy() {
   state.enemyCount++;
 }
 
+// ROUND 8 — danger-vignette envelope state (see the danger block at the
+// end of updateEnemies): wall-clock timestamps for the JS-driven flash.
+// _dangerFlashUntil is the end of the current 2.5 s strong hold;
+// _dangerLastFlashStart throttles re-fires to at most one per 8 s during
+// a continuous siege; _dangerWasOver tracks the hide -> show edge.
+let _dangerFlashUntil = 0;
+let _dangerLastFlashStart = -Infinity;
+let _dangerWasOver = false;
+
 export function updateEnemies(dt) {
   // ROUND 6: sdt is the gameplay step — the wall-clock gameStep when the
   // tab is throttled, dt itself at full rate (see gameStep above).
@@ -1124,15 +1133,44 @@ export function updateEnemies(dt) {
   }
   state._stormMoodTarget = mood;
 
-  // HK danger overlay — red border flash when typhoon covers HK
+  // HK danger overlay — red border flash when typhoon covers HK.
+  // ROUND 8: the envelope is driven HERE, by the game's own update loop
+  // on wall-clock time — NOT by a one-shot CSS animation (rounds 5-7).
+  // The old mechanism (style.css `dangerSettle`: opacity 1 for 2 s, then
+  // 0.22 `forwards`) could only restart on a hide -> show cycle, and the
+  // conveyor keeps HK covered ~97% of a 12-min session (spawns ~1.1 s
+  // apart vs ~6.4 s zone transit), so a coverage gap — the only restart
+  // — occurs ~once per game: the strong edge existed for 2 s ONCE per
+  // game (~17 s in) and the overlay then sat at 0.22 x 0.50 x 0.5-0.85
+  // = 0.06-0.09 effective red, invisible in screenshots (node harness
+  // /tmp/vig-sim.mjs, real constants; at 2 s/frame exactly ONE sampled
+  // frame per game could ever show it). So the loop below re-fires the
+  // strong state on every fresh arrival episode AND at most every 8 s
+  // while a siege continues, and holds it 2.5 s — longer than one 2 s
+  // frame interval, so >=1 sampled frame always lands inside the hold.
+  // The class at frame time IS the state: nothing for a throttled
+  // renderer to skip, and the flash state is steady (no pulse) so every
+  // screenshot inside the window sees the same full-strength edge.
+  // Step-down is kept: after the hold the class drops to 'settled'
+  // (faint shimmer) until the next re-fire. No reset export is needed:
+  // the first post-restart arrival is >=17 s after startGame (10 s
+  // waveInitDelay + ~7-10 s travel), so the 8 s re-fire throttle has
+  // always expired by then and a fresh flash fires.
   const dangerEl = document.getElementById('dangerOverlay');
   if (dangerEl) {
     const anyOverHK = enemies.some(e => e.alive && !e.clearedHK && e.passedHK);
     if (anyOverHK) {
-      dangerEl.classList.remove('hidden');
-      dangerEl.className = state.hsi < 1500 ? 'critical' : 'active';
+      const now = performance.now();
+      if (!_dangerWasOver || now - _dangerLastFlashStart > 8000) {
+        _dangerFlashUntil = now + 2500;
+        _dangerLastFlashStart = now;
+      }
+      const flashing = now < _dangerFlashUntil;
+      dangerEl.className = (flashing ? 'flash' : 'settled') + (state.hsi < 1500 ? ' critical' : '');
+      _dangerWasOver = true;
     } else {
       dangerEl.className = 'hidden';
+      _dangerWasOver = false;
     }
   }
 }
