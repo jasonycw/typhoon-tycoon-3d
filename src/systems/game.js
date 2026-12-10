@@ -15,7 +15,7 @@ import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
 import { setStormMood, updateSky, updateLightning } from '../world/sky.js';
 import { initSeasons, updateSeasons, resetSeasons } from './seasons.js';
-import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, cancelTween } from './camera-controls.js';
+import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, endIntro } from './camera-controls.js';
 import { createMap } from '../world/map.js';
 import { createSky } from '../world/sky.js';
 import { setupScenery } from './scenery.js';
@@ -243,7 +243,10 @@ gameLoop();
 // ==================== START / RESTART ====================
 export function startGame() {
   state.phase = 'playing';
-  cancelTween(); // stop the intro flyover / any preset tween
+  endIntro(); // stop the intro flyover / any preset tween AND disarm its
+  // click/key skip listeners — the old cancelTween() left them armed, so
+  // starting with Enter (no pointerdown) meant the first gameplay click
+  // or keypress snapped the camera to the default view mid-game.
   slowMoUntil = 0;
   _prevKills = 0;
   _prevYear = 0;

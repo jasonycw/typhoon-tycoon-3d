@@ -11,11 +11,23 @@ canvas { display: block; }
 .hidden { display: none !important; }
 
 /* ---------- overlays ---------- */
-#overlay, #gameover, #winoverlay, #pauseOverlay, #helpPanel {
+#gameover, #winoverlay, #pauseOverlay, #helpPanel {
   position: fixed; inset: 0; z-index: 50;
   display: flex; align-items: center; justify-content: center;
   background: rgba(4, 12, 24, 0.55);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  padding: 16px;
+}
+/* Start screen only: the cinematic intro plays behind it, so the veil is
+ * a radial gradient — dark behind the centred card (text stays readable),
+ * nearly clear toward the edges so the harbour flyover actually reads —
+ * with only a light blur. (Round 3 used the same flat 55% + 6px-blur veil
+ * as the game-over screen, which muted the intro to a dim blur.) */
+#overlay {
+  position: fixed; inset: 0; z-index: 50;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(ellipse at center, rgba(4, 12, 24, 0.78) 0%, rgba(4, 12, 24, 0.55) 42%, rgba(4, 12, 24, 0.15) 100%);
+  backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
   padding: 16px;
 }
 .card {

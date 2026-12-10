@@ -48,12 +48,29 @@ function flyTo(pos, target, dur = 1.6, onDone = null) {
     toTarget: target.clone(),
     t: 0,
     dur,
+    holdDur: 0.4,
+    onDone
+  };
+}
+
+/** Fly along Catmull-Rom splines (position + target) with one easing over
+ *  the whole flight — used by the intro so velocity is continuous from the
+ *  harbour to the settle, with no stop-start legs. Unlike flyTo there is
+ *  no end hold: the spline ends exactly on its endpoint, and no user
+ *  input exists to drain residuals from during the menu. */
+function flySpline(posCurve, tgtCurve, dur = 8.5, onDone = null) {
+  tween = {
+    splinePos: posCurve,
+    splineTgt: tgtCurve,
+    t: 0,
+    dur,
+    holdDur: 0,
     onDone
   };
 }
 
 export function goPreset(name) {
-  cancelTween();
+  endIntro(); // a preset click ends the intro, not just its tween (see endIntro)
   const c = new THREE.Vector3(0, 0.4, 0);
   if (name === 'cinematic') {
     // Low, dramatic angle across the harbour
@@ -79,20 +96,56 @@ export function cancelTween() {
 }
 
 /**
- * Cinematic intro flyover on the menu screen: START CLOSE over the
- * harbour, then ZOOM OUT to reveal the whole South China region, then
- * settle into the default play view. ~6.8 s total (was 7.2 s). Any
- * click or keypress skips straight to the default view (skipIntro);
- * any pointer drag or preset click also cancels the tween, so the user
- * is always in control. Waypoint distances from their targets stay
- * inside maxDistance 600 (region reveal sits 550 out).
+ * Cinematic intro flyover on the menu screen — ONE continuous spline
+ * (round 4; round 3 was three chained easeInOut legs with a 0.4 s dead
+ * hold at each waypoint, so the camera stopped dead twice mid-flight and
+ * the "~6.8 s" claim was really ~8.0 s):
+ *
+ *   1. CLOSE over Victoria Harbour: the camera sits low (y 4.5) over the
+ *      water at the harbour's east end (12, 4.5, 1), looking WEST down the
+ *      channel at (-5, 1.6, 1) — harbour water down the middle of frame,
+ *      the HK Island skyline on the left, Kowloon on the right. (Round 3
+ *      started at (10, 4, 14), south-east over open sea with HK Island
+ *      between the camera and the harbour: its sightline to (0, 0, 0)
+ *      crossed the north-shore skyline band at height 0.54-0.74 while
+ *      tower tops reach 1.02, so the harbour hid behind rooftops and the
+ *      ray dived below sea level past the target. The opening drift then
+ *      moved AWAY from HK, (10, 4, 14) -> (16, 5.5, 20).)
+ *   2. A slow drift south and a climbing pull-back to the south-east.
+ *   3. The REVEAL: the whole 432 x 270 South China region from
+ *      REGION_CAM_POS (46.4, 448, 349), ~550 out.
+ *   4. A gentle swoop back down to settle exactly on the default play
+ *      view (0, 75, 95).
+ *
+ * One Catmull-Rom spline for the camera and one for the target, one
+ * easeInOutCubic over the whole 8.5 s — velocity is continuous (no
+ * stop-start legs, no mid-flight holds), slow at the harbour, fast on
+ * the climb, gentle on the settle. Verified numerically against
+ * terrainHeight() (/tmp/introcheck/check.mjs): min clearance 4.78 over
+ * 2001 samples, polar angle max 1.402 rad (OrbitControls clamps at
+ * 1.45), distance to target 11.9-550.1 (limits 10-600), settle lands
+ * exactly on DEFAULT_CAM_POS / DEFAULT_TARGET.
+ *
+ * Any click or keypress skips straight to the default view (skipIntro);
+ * any pointer drag or preset click also ends the intro cleanly
+ * (endIntro), so the user is always in control and no skip listener is
+ * left armed to snap the camera later.
  */
-const INTRO_WAYPOINTS = [
-  // pos, target, duration (s)
-  { pos: new THREE.Vector3(16, 5.5, 20), target: new THREE.Vector3(0, 0, 0), dur: 2.0 }, // close drift across the harbour (old cinematic shot)
-  { pos: REGION_CAM_POS, target: REGION_TARGET, dur: 2.8 }, // the big zoom-out: the whole region revealed
-  { pos: DEFAULT_CAM_POS, target: DEFAULT_TARGET, dur: 2.0 } // settle into the default play view
+const INTRO_POS_POINTS = [
+  new THREE.Vector3(12, 4.5, 1), // low over the eastern harbour, looking west down the channel
+  new THREE.Vector3(8, 7, 10), // drift south, rise gently
+  new THREE.Vector3(24, 55, 70), // pull back south-east, climbing
+  REGION_CAM_POS.clone(), // the reveal: the whole region
+  DEFAULT_CAM_POS.clone() // settle on the default play view
 ];
+const INTRO_TGT_POINTS = [
+  new THREE.Vector3(-5, 1.6, 1), // down the harbour channel
+  new THREE.Vector3(0, 1.2, 3), // HK Island / harbour centre
+  new THREE.Vector3(18, 0, 18), // region south
+  REGION_TARGET.clone(),
+  DEFAULT_TARGET.clone()
+];
+const INTRO_DURATION = 8.5;
 
 let introSkipHandlers = null;
 
@@ -103,22 +156,38 @@ function removeIntroSkipListeners() {
   introSkipHandlers = null;
 }
 
-/** Skip the intro: snap straight to the default play view. */
-export function skipIntro() {
-  if (!introSkipHandlers && introDone) return;
+/**
+ * End the intro cleanly, whatever state it is in: stop any intro/preset
+ * tween, mark it done, and disarm the click/key skip listeners. Safe to
+ * call any time (game start, preset click, drag). Previously those paths
+ * only called cancelTween(), so the skip listeners stayed armed: starting
+ * the game with Enter (the placement.js menu handler — no pointerdown
+ * fires) left them live, and the first gameplay click or keypress then
+ * snapped the camera to the default view mid-game. A preset click or a
+ * drag during the intro had the same snap-back on the next click.
+ */
+export function endIntro() {
   cancelTween();
   introDone = true;
   removeIntroSkipListeners();
+}
+
+/** Skip the intro: snap straight to the default play view. */
+export function skipIntro() {
+  if (!introSkipHandlers && introDone) return;
+  endIntro();
   camera.position.copy(DEFAULT_CAM_POS);
   controls.target.copy(DEFAULT_TARGET);
+  camera.lookAt(controls.target);
 }
 
 export function playIntro() {
   if (introDone) return;
   introDone = true;
   // Establishing shot: CLOSE over the harbour, low above the water.
-  camera.position.set(10, 4, 14);
-  controls.target.set(0, 0, 0);
+  camera.position.set(12, 4.5, 1);
+  controls.target.set(-5, 1.6, 1);
+  camera.lookAt(controls.target);
   // Click / keypress skips straight to the default view.
   introSkipHandlers = {
     onPointer: () => skipIntro(),
@@ -126,44 +195,66 @@ export function playIntro() {
   };
   document.addEventListener('pointerdown', introSkipHandlers.onPointer);
   document.addEventListener('keydown', introSkipHandlers.onKey);
-  let step = 0;
-  const next = () => {
-    if (step >= INTRO_WAYPOINTS.length) {
-      removeIntroSkipListeners();
-      return;
-    }
-    const w = INTRO_WAYPOINTS[step++];
-    flyTo(w.pos, w.target, w.dur, next);
-  };
-  next();
+  const posCurve = new THREE.CatmullRomCurve3(INTRO_POS_POINTS, false, 'centripetal');
+  const tgtCurve = new THREE.CatmullRomCurve3(INTRO_TGT_POINTS, false, 'centripetal');
+  flySpline(posCurve, tgtCurve, INTRO_DURATION, removeIntroSkipListeners);
 }
 
 /** Advance the camera tween; call every frame AFTER controls.update() (the
  *  game loop does controls.update() first) so the tween gets the last word
- *  each frame. On arrival the tween HOLDS the exact endpoint for 0.4 s
- *  while the OrbitControls damping residuals drain: a recent fling/pan
- *  otherwise keeps drifting the camera after the flight ends (the reported
- *  "Reset doesn't return" — headless repro + fix verified in
- *  /tmp/camera-test.mjs: fling+Reset landed 0.26 units off without the hold).
+ *  each frame. The tween also re-aims the camera (lookAt) after moving it:
+ *  controls.update() already did its lookAt from the pre-tween position,
+ *  so without this the camera keeps the previous frame's orientation for
+ *  one frame — a visible mis-aim at spline speed. Spline tweens (the
+ *  intro) have holdDur 0 and finish the moment they land; flyTo tweens
+ *  (presets) HOLD the exact endpoint for 0.4 s while the OrbitControls
+ *  damping residuals drain: a recent fling/pan otherwise keeps drifting
+ *  the camera after the flight ends (the reported "Reset doesn't return"
+ *  — headless repro + fix verified in /tmp/camera-test.mjs: fling+Reset
+ *  landed 0.26 units off without the hold).
  *  Any pointer drag cancels the tween, so the user is always in control. */
 export function updateCameraTween(dt) {
   if (!tween) return;
   if (tween.t < 1) {
     tween.t += dt / tween.dur;
     const k = easeInOutCubic(Math.min(1, tween.t));
-    camera.position.lerpVectors(tween.fromPos, tween.toPos, k);
-    controls.target.lerpVectors(tween.fromTarget, tween.toTarget, k);
+    if (tween.splinePos) {
+      camera.position.copy(tween.splinePos.getPoint(k));
+      controls.target.copy(tween.splineTgt.getPoint(k));
+    } else {
+      camera.position.lerpVectors(tween.fromPos, tween.toPos, k);
+      controls.target.lerpVectors(tween.fromTarget, tween.toTarget, k);
+    }
+    camera.lookAt(controls.target);
     if (tween.t >= 1) {
       // Snap exactly (float-safe) and hold the endpoint while residuals drain.
-      camera.position.copy(tween.toPos);
-      controls.target.copy(tween.toTarget);
-      tween.hold = 0.4;
+      if (tween.splinePos) {
+        camera.position.copy(tween.splinePos.getPoint(1));
+        controls.target.copy(tween.splineTgt.getPoint(1));
+      } else {
+        camera.position.copy(tween.toPos);
+        controls.target.copy(tween.toTarget);
+      }
+      camera.lookAt(controls.target);
+      if (tween.holdDur > 0) {
+        tween.hold = tween.holdDur;
+      } else {
+        const done = tween.onDone;
+        tween = null;
+        if (done) done();
+      }
     }
     return;
   }
   tween.hold -= dt;
-  camera.position.copy(tween.toPos);
-  controls.target.copy(tween.toTarget);
+  if (tween.splinePos) {
+    camera.position.copy(tween.splinePos.getPoint(1));
+    controls.target.copy(tween.splineTgt.getPoint(1));
+  } else {
+    camera.position.copy(tween.toPos);
+    controls.target.copy(tween.toTarget);
+  }
+  camera.lookAt(controls.target);
   if (tween.hold <= 0) {
     const done = tween.onDone;
     tween = null;
@@ -196,6 +287,9 @@ export function initCameraControls() {
   const canvas = renderer.domElement;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   // Any manual drag cancels the intro / preset tween so the user is in control.
-  canvas.addEventListener('pointerdown', () => cancelTween());
+  // endIntro (not just cancelTween): a drag during the intro must also disarm
+  // the click/key skip listeners, or the next click would snap the camera
+  // to the default view after the user just took control.
+  canvas.addEventListener('pointerdown', () => endIntro());
   // Pinch zoom is handled natively by OrbitControls touch support.
 }
