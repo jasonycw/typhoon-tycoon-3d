@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { scene } from '../core/three-setup.js';
 import { CONFIG } from '../core/config.js';
 import { state } from '../core/state.js';
@@ -11,30 +12,45 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // (lit windows glow at dusk via emissiveMap). Distant city skylines: one
 // InstancedMesh PER CITY, each with its own window texture, facade tint and
 // height distribution, so Shenzhen / Guangzhou / Zhuhai-Macau / Taipei each
-// read as a different skyline. Trees: three distinct types (broadleaf round
-// canopy, conifer layered cones, palm slender trunk + flat fronds), each type
-// its own InstancedMesh pair/trio, so hundreds of trees cost a handful of
-// draw calls; destruction scales one instance to zero and regrowth scales it
-// back up. Houses: one instanced box for walls + two instanced roof shapes
-// (gabled prism, pyramid hip roof) with per-instance wall/roof colours.
-// Farmland: instanced flat patches in varied greens/browns. Boats: a few
-// hull+cabin groups bobbing on the harbour.
+// read as a different skyline — plus one extra landmark type per city
+// (Shenzhen tapered towers, Guangzhou ribbon-window slabs, Zhuhai pale
+// villas). Trees: six distinct species (broadleaf round canopy, conifer
+// layered cones, palm slender trunk + flat fronds, willow drooping canopy,
+// umbrella flat-top acacia, bamboo clump), each its own InstancedMesh
+// pair/trio, so hundreds of trees cost a handful of draw calls;
+// destruction scales one instance to zero and regrowth scales it back up.
+// Houses: one instanced box for walls + four instanced roof shapes
+// (gabled prism, pyramid hip, barrel vault, shed slab) plus rooftop
+// clutter on flat roofs, with per-instance wall/roof colours, in three
+// forms (house, shophouse, longhouse) and four village layouts (street,
+// courtyard, disc, scatter). Farmland: instanced flat patches in varied
+// greens/golds — crop rectangles, round paddy discs, Pearl Delta fish
+// ponds. Boats: a few hull+cabin groups bobbing on the harbour.
 //
 // DIAGNOSIS NOTE (round 2, 2026-12-10): this file generates NO mountain,
 // rock or pyramid decoration — the round-1 "no fake mountain ring" claim is
 // true. The only cone geometries here are tree crowns (small, green, near
 // Hong Kong) and transient tree-debris effects. The grey low-poly pyramids
 // seen live at the region edges come from src/world/map.js, NOT this file:
-// the HILLS Gaussian bumps (HEAD map.js lines 79-88, applied in
-// terrainHeight() ~lines 234-243) rendered by the coarse 1.5-unit distant
-// terrain mesh (createMap() ~lines 399-409) with the flat grey-green
-// map-texture.png and distance fog. The far-north hill at (-45,-95, amp
-// 0.70) sits near the north mesh edge with its sun-shaded side to the
-// camera, which reads as a giant dark floating pyramid. That file belongs
-// to the terrain agent — see the round-2 report. (Also note: the terrain
-// agent's uncommitted map.js work adds fbm relief up to ~2.45 in Taiwan
-// with grey summit vertex colours; if committed as-is against the same
-// 1.5-unit mesh it will make the grey pyramids worse, not better.)
+// the old HILLS Gaussian bumps rendered by the coarse 1.5-unit distant
+// terrain mesh. Round 3 replaced those with ridged-noise relief inside
+// maskHeight() (amplitude ~7.5 mainland, ~17 Taiwan) plus a reworked
+// elevation colour ramp, so the ranges are real terrain, not decoration.
+//
+// ROUND 3 (2026-12-10) — inland variety: six tree species (broadleaf,
+// conifer, palm, willow, flat-top umbrella acacia, bamboo clump), five
+// house roof shapes (gabled prism, pyramid hip, barrel vault, shed slab,
+// flat with rooftop clutter), three house forms (house, shophouse,
+// longhouse), four village layouts (disc, street, courtyard, scatter),
+// farmland in three types (crop rectangles, round paddies, Pearl Delta
+// fish ponds), and three extra city building types (Shenzhen tapered
+// towers, Guangzhou strip-window slabs, Zhuhai low villas) on top of the
+// four per-city skylines. Per-region mixes differ: Guangdong towns are
+// street/courtyard villages with shophouses, NT villages are courtyards,
+// Lantau/Lamma/Sai Kung are scattered farmsteads, Taiwan settlements are
+// linear coastal streets with barrel/shed roofs. Everything stays
+// instanced (one InstancedMesh per asset type); see the counts in
+// sceneryCounts.
 
 export const sceneryGroup = new THREE.Group();
 scene.add(sceneryGroup);
@@ -46,11 +62,15 @@ const REGROW_CHANCE_PER_SEC = 0.15;
 
 // Placement report (filled by setupScenery; read by the harness / report).
 export const sceneryCounts = {
-  trees: { broadleaf: 0, conifer: 0, palm: 0, total: 0 },
+  trees: { broadleaf: 0, conifer: 0, palm: 0, willow: 0, umbrella: 0, bamboo: 0, total: 0 },
   treesByRegion: {},
   houses: 0,
   housesByCluster: {},
+  houseForms: {},
+  roofs: {},
+  clutter: 0,
   farms: 0,
+  farmsByType: {},
   cities: {},
   hkSkyline: 0
 };
@@ -58,8 +78,10 @@ export const sceneryCounts = {
 const _v = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
 const _s = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _zAxis = new THREE.Vector3(0, 0, 1);
 const _c = new THREE.Color();
 
 // ---------- adaptive placement: fit caps to the LOCAL height field ----------
@@ -90,18 +112,28 @@ function percentile(sorted, f) {
 }
 
 // ---------- window textures (canvas-generated, shared per city) ----------
-function makeWindowTexture({ litRatio = 0.45, warmRatio = 0.7, base = '#20262e', unlit = '#39424e' } = {}) {
+function makeWindowTexture({ litRatio = 0.45, warmRatio = 0.7, base = '#20262e', unlit = '#39424e', strip = false } = {}) {
   const cvs = document.createElement('canvas');
   cvs.width = 64;
   cvs.height = 128;
   const ctx = cvs.getContext('2d');
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, 64, 128);
-  for (let y = 6; y < 122; y += 10) {
-    for (let x = 6; x < 58; x += 10) {
-      const lit = Math.random() < litRatio;
+  if (strip) {
+    // Horizontal ribbon windows (Guangzhou slabs): continuous lit bands
+    // with dark gaps, instead of the grid of square windows.
+    for (let y = 8; y < 122; y += 14) {
+      const lit = Math.random() < litRatio + 0.2;
       ctx.fillStyle = lit ? (Math.random() < warmRatio ? '#ffd98a' : '#bfe6ff') : unlit;
-      ctx.fillRect(x, y, 6, 6);
+      ctx.fillRect(4, y, 56, 5);
+    }
+  } else {
+    for (let y = 6; y < 122; y += 10) {
+      for (let x = 6; x < 58; x += 10) {
+        const lit = Math.random() < litRatio;
+        ctx.fillStyle = lit ? (Math.random() < warmRatio ? '#ffd98a' : '#bfe6ff') : unlit;
+        ctx.fillRect(x, y, 6, 6);
+      }
     }
   }
   const tex = new THREE.CanvasTexture(cvs);
@@ -125,28 +157,39 @@ const skylineMats = [
 ];
 const boxGeom = new THREE.BoxGeometry(1, 1, 1);
 
-// ---------- trees (instanced, three distinct types) ----------
+// ---------- trees (instanced, six distinct species) ----------
 // Broadleaf: round canopy sphere on a short trunk (lowland, most common).
 // Conifer: two stacked cones on a short trunk (hillsides, darker green).
 // Palm: tall slender trunk + wide flat frond cone (coastal lowland).
+// Willow: tall trunk + wide drooping canopy (flattened ellipsoid hung low,
+// yellow-green — water margins, riverbanks, pond edges).
+// Umbrella: tall trunk + flat disc canopy (savanna flat-top acacia — dry
+// mid-elevation clearings, a silhouette no other tree here has).
+// Bamboo: one instanced clump of three thin tall stalks, slightly tilted
+// (moist valley bottoms; reads as a grove, not a single trunk).
 // Cones use 8 radial segments and squat proportions so they read as trees,
 // not pyramids, even at distance; conifers grow in forest clusters on
 // slopes, never as lone sentinels on bare summits (scatterTreesInBox keeps
 // trees off each box's highest crests).
 const TREE_KINDS = {
-  broadleaf: { cap: 320, sMin: 0.7, sMax: 1.4 },
-  conifer: { cap: 150, sMin: 0.8, sMax: 1.3 },
-  palm: { cap: 110, sMin: 0.8, sMax: 1.3 }
+  broadleaf: { cap: 250, sMin: 0.7, sMax: 1.4 },
+  conifer: { cap: 130, sMin: 0.8, sMax: 1.3 },
+  palm: { cap: 100, sMin: 0.8, sMax: 1.3 },
+  willow: { cap: 50, sMin: 0.8, sMax: 1.3 },
+  umbrella: { cap: 50, sMin: 0.8, sMax: 1.3 },
+  bamboo: { cap: 40, sMin: 0.8, sMax: 1.3 }
 };
-const TREE_MAX = TREE_KINDS.broadleaf.cap + TREE_KINDS.conifer.cap + TREE_KINDS.palm.cap; // 580
-const treeMeshes = {}; // kind -> { trunk, canopy|coneLow|coneHigh|fronds }
-const kindCount = { broadleaf: 0, conifer: 0, palm: 0 };
+const TREE_MAX = Object.values(TREE_KINDS).reduce((s, k) => s + k.cap, 0); // 610
+const treeMeshes = {}; // kind -> { trunk, canopy|coneLow|coneHigh|fronds|disc|stalks }
+const kindCount = { broadleaf: 0, conifer: 0, palm: 0, willow: 0, umbrella: 0, bamboo: 0 };
 const treeData = []; // { x, z, y, s, alive, growT, kind, kindIndex, rot }
 let treeCount = 0;
 
 const BROADLEAF_GREENS = [0x2f7d3a, 0x388e3c, 0x43a047, 0x2e7d32, 0x558b2f, 0x1b5e20];
 const CONIFER_GREENS = [0x1e5c2e, 0x2e7d32, 0x1b4d24, 0x33691e, 0x244d2a];
 const PALM_GREENS = [0x66bb6a, 0x7cb342, 0x9ccc65, 0x558b2f];
+const WILLOW_GREENS = [0x8bc34a, 0x9ccc65, 0x7cb342, 0xaed581, 0x689f38];
+const UMBRELLA_GREENS = [0x558b2f, 0x689f38, 0x33691e, 0x7cb342];
 
 function hideInstances(mesh, count) {
   _q.identity();
@@ -179,9 +222,39 @@ function makeTreeInstances() {
   const pFronds = new THREE.InstancedMesh(
     new THREE.ConeGeometry(0.42, 0.20, 8),
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.palm.cap);
+  // Willow: tall trunk + wide drooping canopy (sphere squashed flat, baked
+  // into the geometry so the per-instance scale stays uniform).
+  const wTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.06, 0.5, 5), trunkMat, TREE_KINDS.willow.cap);
+  const willowCanopyGeom = new THREE.SphereGeometry(0.34, 8, 6);
+  willowCanopyGeom.scale(1.3, 0.55, 1.3);
+  const wCanopy = new THREE.InstancedMesh(
+    willowCanopyGeom,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.willow.cap);
+  // Umbrella acacia: tall trunk + flat disc canopy (a silhouette no other
+  // tree here has).
+  const uTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.055, 0.55, 5), trunkMat, TREE_KINDS.umbrella.cap);
+  const uDisc = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.46, 0.40, 0.07, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.umbrella.cap);
+  // Bamboo: one instanced clump of three thin stalks, slightly offset and
+  // tilted, merged into a single geometry (one draw call per clump set).
+  const bambooStalks = [];
+  for (const [ox, oz, tilt] of [[0, 0, 0], [0.10, 0.05, 0.09], [-0.08, 0.08, -0.07]]) {
+    const stalk = new THREE.CylinderGeometry(0.018, 0.026, 1.15, 5);
+    stalk.rotateZ(tilt);
+    stalk.translate(ox, 0, oz);
+    bambooStalks.push(stalk);
+  }
+  const bambooGeom = mergeGeometries(bambooStalks);
+  const bStalks = new THREE.InstancedMesh(
+    bambooGeom,
+    new THREE.MeshStandardMaterial({ color: 0x558b2f, roughness: 0.85 }), TREE_KINDS.bamboo.cap);
   treeMeshes.broadleaf = { trunk: bTrunk, canopy: bCanopy };
   treeMeshes.conifer = { trunk: cTrunk, coneLow: cLow, coneHigh: cHigh };
   treeMeshes.palm = { trunk: pTrunk, fronds: pFronds };
+  treeMeshes.willow = { trunk: wTrunk, canopy: wCanopy };
+  treeMeshes.umbrella = { trunk: uTrunk, disc: uDisc };
+  treeMeshes.bamboo = { stalks: bStalks };
   for (const kind of Object.keys(treeMeshes)) {
     for (const mesh of Object.values(treeMeshes[kind])) {
       mesh.castShadow = true;
@@ -219,6 +292,29 @@ function setTreeMatrix(i, scale) {
     meshes.trunk.instanceMatrix.needsUpdate = true;
     meshes.coneLow.instanceMatrix.needsUpdate = true;
     meshes.coneHigh.instanceMatrix.needsUpdate = true;
+  } else if (t.kind === 'willow') {
+    _v.set(t.x, t.y + 0.25 * scale, t.z);
+    _m.compose(_v, _q, _s);
+    meshes.trunk.setMatrixAt(t.kindIndex, _m);
+    _v.set(t.x, t.y + 0.55 * scale, t.z);
+    _m.compose(_v, _q, _s);
+    meshes.canopy.setMatrixAt(t.kindIndex, _m);
+    meshes.trunk.instanceMatrix.needsUpdate = true;
+    meshes.canopy.instanceMatrix.needsUpdate = true;
+  } else if (t.kind === 'umbrella') {
+    _v.set(t.x, t.y + 0.275 * scale, t.z);
+    _m.compose(_v, _q, _s);
+    meshes.trunk.setMatrixAt(t.kindIndex, _m);
+    _v.set(t.x, t.y + 0.58 * scale, t.z);
+    _m.compose(_v, _q, _s);
+    meshes.disc.setMatrixAt(t.kindIndex, _m);
+    meshes.trunk.instanceMatrix.needsUpdate = true;
+    meshes.disc.instanceMatrix.needsUpdate = true;
+  } else if (t.kind === 'bamboo') {
+    _v.set(t.x, t.y + 0.575 * scale, t.z);
+    _m.compose(_v, _q, _s);
+    meshes.stalks.setMatrixAt(t.kindIndex, _m);
+    meshes.stalks.instanceMatrix.needsUpdate = true;
   } else { // palm
     _v.set(t.x, t.y + 0.30 * scale, t.z);
     _m.compose(_v, _q, _s);
@@ -232,19 +328,21 @@ function setTreeMatrix(i, scale) {
 }
 
 function pickTreeKind(h) {
-  // Hillsides -> conifer, coastal lowland -> palm, everything else broadleaf.
-  let kind = 'broadleaf';
-  if (h > 0.55) kind = 'conifer';
-  else if (h < 0.22) kind = 'palm';
-  if (kindCount[kind] >= TREE_KINDS[kind].cap) {
-    kind = 'broadleaf';
-    if (kindCount.broadleaf >= TREE_KINDS.broadleaf.cap) {
-      if (kindCount.conifer < TREE_KINDS.conifer.cap) kind = 'conifer';
-      else if (kindCount.palm < TREE_KINDS.palm.cap) kind = 'palm';
-      else return null;
-    }
+  // Preference lists per height band (first kind with spare capacity wins):
+  // hillsides -> conifer, coastal lowland -> palm / willow, mid ground ->
+  // broadleaf with bamboo in the moist hollows and umbrella acacia in the
+  // dry clearings. Absolute heights are only used for regrowth near Hong
+  // Kong (where they are correct) and as a fallback when a scatter hint's
+  // kind is full.
+  const prefs = h > 0.55
+    ? ['conifer', 'umbrella', 'broadleaf', 'bamboo', 'willow', 'palm']
+    : h < 0.22
+      ? ['palm', 'willow', 'broadleaf', 'bamboo', 'umbrella', 'conifer']
+      : ['broadleaf', 'umbrella', 'bamboo', 'willow', 'conifer', 'palm'];
+  for (const kind of prefs) {
+    if (kindCount[kind] < TREE_KINDS[kind].cap) return kind;
   }
-  return kind;
+  return null;
 }
 
 function isValidTreeSpot(wx, wz, maxH = 1.0) {
@@ -301,6 +399,16 @@ export function spawnTree(wx, wz, withGrowth, kindHint) {
     _c.setHex(CONIFER_GREENS[Math.floor(Math.random() * CONIFER_GREENS.length)]);
     meshes.coneHigh.setColorAt(kindIndex, _c);
     meshes.coneHigh.instanceColor.needsUpdate = true;
+  } else if (kind === 'willow') {
+    _c.setHex(WILLOW_GREENS[Math.floor(Math.random() * WILLOW_GREENS.length)]);
+    meshes.canopy.setColorAt(kindIndex, _c);
+    meshes.canopy.instanceColor.needsUpdate = true;
+  } else if (kind === 'umbrella') {
+    _c.setHex(UMBRELLA_GREENS[Math.floor(Math.random() * UMBRELLA_GREENS.length)]);
+    meshes.disc.setColorAt(kindIndex, _c);
+    meshes.disc.instanceColor.needsUpdate = true;
+  } else if (kind === 'bamboo') {
+    // Stalks share one fixed green material — no per-instance colour.
   } else {
     _c.setHex(PALM_GREENS[Math.floor(Math.random() * PALM_GREENS.length)]);
     meshes.fronds.setColorAt(kindIndex, _c);
@@ -315,10 +423,12 @@ export function spawnTree(wx, wz, withGrowth, kindHint) {
 
 // Rejection-sample trees inside one box. Thresholds are fitted to THIS
 // box's own height distribution (sampled first): the lowest 12% of the
-// land reads as coastal lowland (palms), the highest ground from the 65th
-// percentile up reads as hillside (conifers), the rest is broadleaf; only
-// the top 8% of crests are excluded (palm belts use the lowest 20% only).
-// This keeps the forest mix right whatever the terrain relief is.
+// land reads as coastal lowland (palms and willows on the water margins),
+// the highest ground from the 65th percentile up reads as hillside
+// (conifers, with umbrella acacia in the dry clearings), the mid ground is
+// broadleaf with bamboo in the moist hollows; only the top 8% of crests
+// are excluded (palm belts use the lowest 20% only). This keeps the forest
+// mix right whatever the terrain relief is.
 function scatterTreesInBox(x0, x1, z0, z1, target, attempts, onlyLowland, regionName) {
   const cx = (x0 + x1) / 2;
   const cz = (z0 + z1) / 2;
@@ -334,9 +444,12 @@ function scatterTreesInBox(x0, x1, z0, z1, target, attempts, onlyLowland, region
     const h = terrainHeight(wx, wz);
     let kindHint;
     if (onlyLowland) kindHint = 'palm';
-    else if (h <= palmH) kindHint = 'palm';
-    else if (h >= coniferH) kindHint = 'conifer';
-    else kindHint = 'broadleaf';
+    else if (h <= palmH) kindHint = Math.random() < 0.55 ? 'palm' : 'willow';
+    else if (h >= coniferH) kindHint = Math.random() < 0.85 ? 'conifer' : 'umbrella';
+    else {
+      const roll = Math.random();
+      kindHint = roll < 0.65 ? 'broadleaf' : roll < 0.85 ? 'bamboo' : 'umbrella';
+    }
     spawnTree(wx, wz, false, kindHint);
     placed++;
   }
@@ -416,8 +529,53 @@ const DISTANT_CITIES = [
 ];
 const cityMats = DISTANT_CITIES.map((c) => makeGlassMaterial(makeWindowTexture(c.tex), c.color, c.rough, c.metal, 0.5));
 const taipeiMat = cityMats[3];
+// Extra landmark materials: Guangzhou ribbon-window slabs, Zhuhai pale villas.
+const slabMat = makeGlassMaterial(makeWindowTexture({ litRatio: 0.4, warmRatio: 0.85, strip: true }), 0x54483c, 0.5, 0.35, 0.5);
+const villaMat = makeGlassMaterial(makeWindowTexture({ litRatio: 0.15, warmRatio: 0.6, base: '#2a3138' }), 0x9aa5ad, 0.6, 0.2, 0.5);
 // Every glass material brightens as the sky darkens (storm mood 0..1).
-const glowMats = [...skylineMats, ...cityMats];
+const glowMats = [...skylineMats, ...cityMats, slabMat, villaMat];
+
+// Extra landmark types, one per city — genuinely different geometry, not a
+// recolour of the box towers: Shenzhen tapered 4-sided towers (taller than
+// the box towers), Guangzhou wide strip-window slabs (w >> d, ribbon
+// windows), Zhuhai low pale villas (wide, flat, sparse windows). Taipei
+// already has its 101 landmark, so it gets no extra.
+const CITY_EXTRAS = [
+  { name: 'Shenzhen tapered', kind: 'tapered', count: 20, hMin: 0.50, hMax: 0.95, wMin: 0.30, wMax: 0.50, gap: 0.9 },
+  { name: 'Guangzhou slab', kind: 'slab', count: 20, hMin: 0.25, hMax: 0.50, wMin: 0.50, wMax: 0.85, dMin: 0.20, dMax: 0.30, gap: 0.9 },
+  { name: 'Zhuhai villa', kind: 'villa', count: 20, hMin: 0.08, hMax: 0.16, wMin: 0.45, wMax: 0.75, dMin: 0.30, dMax: 0.50, gap: 0.8 },
+  null
+];
+// Tapered tower: 4-sided frustum, square faces to the axes (like the
+// Taipei 101 tiers). Radius 0.5 -> square side ~0.707 at the base.
+const taperedGeom = new THREE.CylinderGeometry(0.35, 0.5, 1, 4, 1);
+taperedGeom.rotateY(Math.PI / 4);
+
+function sampleCitySpots(city, count, minGap, avoid = []) {
+  const spots = [];
+  let attempts = 0;
+  while (spots.length < count && attempts < 3000) {
+    attempts++;
+    const a = Math.random() * Math.PI * 2;
+    const rr = Math.sqrt(Math.random());
+    const wx = city.cx + Math.cos(a) * rr * city.rx;
+    const wz = city.cz + Math.sin(a) * rr * city.rz;
+    if (isSeaAt(wx, wz)) continue;
+    if (terrainHeight(wx, wz) > city.capH) continue; // towers follow the lowland
+    let ok = true;
+    for (const s of spots) {
+      if (Math.hypot(s.x - wx, s.z - wz) < minGap) { ok = false; break; }
+    }
+    if (ok) {
+      for (const s of avoid) {
+        if (Math.hypot(s.x - wx, s.z - wz) < minGap) { ok = false; break; }
+      }
+    }
+    if (!ok) continue;
+    spots.push({ x: wx, z: wz });
+  }
+  return spots;
+}
 
 function placeDistantSkylines() {
   for (let ci = 0; ci < DISTANT_CITIES.length; ci++) {
@@ -429,23 +587,7 @@ function placeDistantSkylines() {
     // ridge crests (Taiwan) stay clear.
     const capH = percentile(sampleLandHeights(city.cx, city.cz, city.rx, city.rz), 0.65);
     city.capH = capH;
-    const spots = [];
-    let attempts = 0;
-    while (spots.length < city.count && attempts < 3000) {
-      attempts++;
-      const a = Math.random() * Math.PI * 2;
-      const rr = Math.sqrt(Math.random());
-      const wx = city.cx + Math.cos(a) * rr * city.rx;
-      const wz = city.cz + Math.sin(a) * rr * city.rz;
-      if (isSeaAt(wx, wz)) continue;
-      if (terrainHeight(wx, wz) > capH) continue; // towers follow the lowland
-      let ok = true;
-      for (const s of spots) {
-        if (Math.hypot(s.x - wx, s.z - wz) < 0.55) { ok = false; break; }
-      }
-      if (!ok) continue;
-      spots.push({ x: wx, z: wz });
-    }
+    const spots = sampleCitySpots(city, city.count, 0.55);
     let placed = 0;
     for (let si = 0; si < spots.length && placed < city.count; si++) {
       const s = spots[si];
@@ -463,8 +605,38 @@ function placeDistantSkylines() {
     inst.instanceMatrix.needsUpdate = true;
     sceneryGroup.add(inst);
     sceneryCounts.cities[city.name] = placed;
+    // The city's extra landmark type, on its own InstancedMesh.
+    const extra = CITY_EXTRAS[ci];
+    if (extra) placeCityExtra(city, extra, spots);
   }
   placeTaipei101();
+}
+
+function placeCityExtra(city, extra, avoid) {
+  const geom = extra.kind === 'tapered' ? taperedGeom : boxGeom;
+  const mat = extra.kind === 'tapered' ? cityMats[DISTANT_CITIES.indexOf(city)]
+    : extra.kind === 'slab' ? slabMat : villaMat;
+  const inst = new THREE.InstancedMesh(geom, mat, extra.count);
+  inst.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+  const spots = sampleCitySpots(city, extra.count, extra.gap, avoid);
+  let placed = 0;
+  for (const s of spots) {
+    const h = extra.hMin + Math.random() * (extra.hMax - extra.hMin);
+    const w = extra.wMin + Math.random() * (extra.wMax - extra.wMin);
+    const d = extra.dMin !== undefined
+      ? extra.dMin + Math.random() * (extra.dMax - extra.dMin)
+      : w;
+    const y = Math.max(groundHeight(s.x, s.z), 0.05);
+    _q.setFromAxisAngle(_up, (Math.random() - 0.5) * 0.6);
+    _s.set(w, h, d);
+    _v.set(s.x, y + h / 2, s.z);
+    _m.compose(_v, _q, _s);
+    inst.setMatrixAt(placed++, _m);
+  }
+  inst.count = placed;
+  inst.instanceMatrix.needsUpdate = true;
+  sceneryGroup.add(inst);
+  sceneryCounts.cities[extra.name] = placed;
 }
 
 // Taipei 101: a tiered, tapered tower (stacked 4-sided frustums + spire),
@@ -505,47 +677,66 @@ function placeTaipei101() {
 }
 
 // ---------- houses and towns (instanced) ----------
-// Walls: one instanced box, per-instance wall colour. Roofs: two instanced
-// shapes — a gabled prism and a pyramid (hip) roof — per-instance roof
-// colour; flat-roof houses get no roof instance. Houses within 16 units of
-// Hong Kong (Lantau / outlying islands / NT villages) are destructible
-// scenery (type 'building', houseIndex); inland Guangdong towns are pure
+// Walls: one instanced box, per-instance wall colour. Roofs: four instanced
+// shapes — a gabled prism, a pyramid (hip) roof, a barrel vault (half
+// cylinder) and a tilted shed slab — per-instance roof colour; flat-roof
+// houses get no roof instance but may get a rooftop clutter box (water
+// tank / AC unit). Three forms share the wall box: plain house, tall
+// narrow shophouse (2-storey), long low longhouse. Four village layouts:
+// 'street' (houses along one axis), 'courtyard' (rings around shared
+// yards), 'disc' (uniform), 'scatter' (isolated farmsteads, wider
+// spacing). Houses within 16 units of Hong Kong (Lantau / outlying
+// islands / NT villages) are destructible scenery (type 'building',
+// houseIndex); inland Guangdong towns and Taiwan settlements are pure
 // geography, like the distant skylines.
-const HOUSE_MAX = 340;
-const PRISM_MAX = 200;
-const PYRAMID_MAX = 140;
-const houseData = []; // { x, z, y, w, d, h, roofH, roof, rot, alive, inScenery, baseIndex, roofIndex }
+const HOUSE_MAX = 380;
+const ROOF_MAX = { prism: 150, pyramid: 120, barrel: 100, shed: 70 };
+const CLUTTER_MAX = 60;
+const houseData = []; // { x, z, y, w, d, h, roofH, roof, form, rot, alive, inScenery, baseIndex, roofIndex, clutterIndex }
 let houseCount = 0;
-let prismCount = 0;
-let pyramidCount = 0;
+const roofCount = { prism: 0, pyramid: 0, barrel: 0, shed: 0 };
+let clutterCount = 0;
 let houseBaseMesh = null;
 let roofPrismMesh = null;
 let roofPyramidMesh = null;
+let roofBarrelMesh = null;
+let roofShedMesh = null;
+let roofClutterMesh = null;
 
-const WALL_COLOURS = [0xf5f0e6, 0xffffff, 0xf2e3c6, 0xd8d3c8, 0xe8c39e, 0xcfd8dc];
-const ROOF_COLOURS = [0xb5533c, 0x8d3b2f, 0x5d4037, 0x37474f, 0x6d7c8a, 0x7a5c3e];
+const WALL_COLOURS = [0xf5f0e6, 0xffffff, 0xf2e3c6, 0xd8d3c8, 0xe8c39e, 0xcfd8dc, 0xe6d7b8, 0xc9b8a3, 0xb0bec5, 0xffe0b2];
+const ROOF_COLOURS = [0xb5533c, 0x8d3b2f, 0x5d4037, 0x37474f, 0x6d7c8a, 0x7a5c3e, 0x4a6741, 0x2f5d6e, 0xa0522d];
 
 const HOUSE_CLUSTERS = [
-  // cx, cz, r, n — inland Guangdong towns
-  { cx: -40, cz: -30, r: 4, n: 28 },
-  { cx: -70, cz: -15, r: 4, n: 26 },
-  { cx: -50, cz: 20, r: 4, n: 24 },
-  { cx: -95, cz: -55, r: 5, n: 26 },
-  { cx: -25, cz: -50, r: 4, n: 22 },
-  { cx: -110, cz: 10, r: 5, n: 24 },
-  { cx: -100, cz: 20, r: 4, n: 20 },
-  { cx: -60, cz: -70, r: 4, n: 20 },
-  { cx: -135, cz: -30, r: 5, n: 20 },
-  { cx: -40, cz: 9, r: 4, n: 12 }, // Zhuhai outskirts (clear of the tower cluster)
+  // Inland Guangdong towns — street villages (houses along one axis) and
+  // courtyard villages (rings of houses around a shared yard).
+  { cx: -40, cz: -30, r: 4, n: 28, layout: 'street', angle: 0.5, kind: 'town' },
+  { cx: -70, cz: -15, r: 4, n: 26, layout: 'courtyard', subs: [[-1.5, 0.5], [1.5, -0.5], [0, 1.6]], kind: 'town' },
+  { cx: -50, cz: 20, r: 4, n: 24, layout: 'street', angle: -0.3, kind: 'town' },
+  { cx: -95, cz: -55, r: 5, n: 26, layout: 'street', angle: 1.1, kind: 'town' },
+  { cx: -25, cz: -50, r: 4, n: 22, layout: 'courtyard', subs: [[-1, -1], [1.2, 1], [0.5, -1.8]], kind: 'town' },
+  { cx: -110, cz: 10, r: 5, n: 24, layout: 'street', angle: 0.2, kind: 'town' },
+  { cx: -100, cz: 20, r: 4, n: 20, layout: 'courtyard', subs: [[0, 0], [2, 1.5], [-1.8, 1]], kind: 'town' },
+  { cx: -60, cz: -70, r: 4, n: 20, layout: 'street', angle: 0.9, kind: 'town' },
+  { cx: -135, cz: -30, r: 5, n: 20, layout: 'street', angle: -0.8, kind: 'town' },
+  { cx: -40, cz: 9, r: 4, n: 12, layout: 'street', angle: 0.0, kind: 'town' }, // Zhuhai outskirts (clear of the tower cluster)
+  { cx: -85, cz: -80, r: 4, n: 14, layout: 'courtyard', subs: [[-1, 0.5], [1, -1], [1.5, 1.2]], kind: 'town' },
+  { cx: -120, cz: -45, r: 4, n: 14, layout: 'street', angle: 0.6, kind: 'town' },
+  { cx: -85, cz: 26, r: 4, n: 12, layout: 'street', angle: -0.5, kind: 'town' }, // south coast (verified land; the old (-30,35) spot is sea)
+  // Taiwan settlements — linear coastal streets (west coast, north tip) and
+  // a scattered east-coast hamlet. Taiwan is a diagonal strip: the north
+  // tip is at the east (x~259, z~-72), so the north street sits there.
+  { cx: 250, cz: -58, r: 3, n: 12, layout: 'street', angle: 1.4, kind: 'town' },
+  { cx: 259, cz: -72, r: 3, n: 10, layout: 'street', angle: 0.2, kind: 'town' },
+  { cx: 247, cz: -42, r: 2.5, n: 8, layout: 'scatter', kind: 'village' },
   // Lantau / outlying islands / New Territories villages (near HK)
-  { cx: -9.5, cz: 2.5, r: 2, n: 12 }, // Lantau
-  { cx: -2.5, cz: 7.5, r: 1.5, n: 8 }, // Lamma
-  { cx: 7.5, cz: -3, r: 2, n: 10 }, // Sai Kung
-  { cx: 9.5, cz: 1.5, r: 1, n: 5 },
-  { cx: -6.5, cz: -5.5, r: 1, n: 5 },
-  { cx: 4.5, cz: 8, r: 1, n: 5 },
-  { cx: 0.5, cz: -7.5, r: 3.5, n: 14 }, // NT villages
-  { cx: 5, cz: -9, r: 2, n: 8 }
+  { cx: -9.5, cz: 2.5, r: 2, n: 12, layout: 'scatter', kind: 'village' }, // Lantau
+  { cx: -2.5, cz: 7.5, r: 1.5, n: 8, layout: 'scatter', kind: 'village' }, // Lamma
+  { cx: 7.5, cz: -3, r: 2, n: 10, layout: 'scatter', kind: 'village' }, // Sai Kung
+  { cx: 9.5, cz: 1.5, r: 1, n: 5, layout: 'scatter', kind: 'village' },
+  { cx: -6.5, cz: -5.5, r: 1, n: 5, layout: 'scatter', kind: 'village' },
+  { cx: 4.5, cz: 8, r: 1, n: 5, layout: 'scatter', kind: 'village' },
+  { cx: 0.5, cz: -7.5, r: 3.5, n: 14, layout: 'courtyard', subs: [[-1.5, -1], [1.5, 1], [0, 1.8]], kind: 'village' }, // NT villages
+  { cx: 5, cz: -9, r: 2, n: 8, layout: 'courtyard', subs: [[0, 0], [1.8, -1]], kind: 'village' }
 ];
 
 function makeHouseInstances() {
@@ -565,9 +756,9 @@ function makeHouseInstances() {
   roofPrismMesh = new THREE.InstancedMesh(
     prismGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
-    PRISM_MAX);
+    ROOF_MAX.prism);
   roofPrismMesh.castShadow = true;
-  hideInstances(roofPrismMesh, PRISM_MAX);
+  hideInstances(roofPrismMesh, ROOF_MAX.prism);
   // Pyramid (hip) roof: 4-sided cone, rotated so the square base aligns to
   // the axes; base side 0.7071, y in [-0.5, 0.5].
   const pyramidGeom = new THREE.ConeGeometry(0.5, 1, 4);
@@ -575,17 +766,49 @@ function makeHouseInstances() {
   roofPyramidMesh = new THREE.InstancedMesh(
     pyramidGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
-    PYRAMID_MAX);
+    ROOF_MAX.pyramid);
   roofPyramidMesh.castShadow = true;
-  hideInstances(roofPyramidMesh, PYRAMID_MAX);
+  hideInstances(roofPyramidMesh, ROOF_MAX.pyramid);
+  // Barrel (vault) roof: half-cylinder, dome up. Cylinder theta 0..PI,
+  // then rotateX(PI/2) + rotateZ(PI/2) puts the flat side down and the
+  // curve up: y in [0, 0.5], x/z in [-0.5, 0.5], closed half-disc ends.
+  const barrelGeom = new THREE.CylinderGeometry(0.5, 0.5, 1, 12, 1, false, 0, Math.PI);
+  barrelGeom.rotateX(Math.PI / 2);
+  barrelGeom.rotateZ(Math.PI / 2);
+  roofBarrelMesh = new THREE.InstancedMesh(
+    barrelGeom,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
+    ROOF_MAX.barrel);
+  roofBarrelMesh.castShadow = true;
+  hideInstances(roofBarrelMesh, ROOF_MAX.barrel);
+  // Shed roof: a thin slab (reuses the unit box), tilted ~16 deg in
+  // setHouseMatrix so one eave sits higher than the other.
+  roofShedMesh = new THREE.InstancedMesh(
+    boxGeom,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
+    ROOF_MAX.shed);
+  roofShedMesh.castShadow = true;
+  hideInstances(roofShedMesh, ROOF_MAX.shed);
+  // Rooftop clutter (water tank / AC box) for flat-roof houses.
+  roofClutterMesh = new THREE.InstancedMesh(
+    boxGeom,
+    new THREE.MeshStandardMaterial({ color: 0x8d9aa5, roughness: 0.7, metalness: 0.3 }),
+    CLUTTER_MAX);
+  roofClutterMesh.castShadow = true;
+  hideInstances(roofClutterMesh, CLUTTER_MAX);
   sceneryGroup.add(houseBaseMesh);
   sceneryGroup.add(roofPrismMesh);
   sceneryGroup.add(roofPyramidMesh);
+  sceneryGroup.add(roofBarrelMesh);
+  sceneryGroup.add(roofShedMesh);
+  sceneryGroup.add(roofClutterMesh);
 }
 
 function roofMeshFor(hd) {
   if (hd.roof === 'prism') return roofPrismMesh;
   if (hd.roof === 'pyramid') return roofPyramidMesh;
+  if (hd.roof === 'barrel') return roofBarrelMesh;
+  if (hd.roof === 'shed') return roofShedMesh;
   return null;
 }
 
@@ -600,6 +823,7 @@ function setHouseMatrix(i, scale) {
     houseBaseMesh.setMatrixAt(hd.baseIndex, _m);
     const rm = roofMeshFor(hd);
     if (rm) rm.setMatrixAt(hd.roofIndex, _m);
+    if (hd.clutterIndex >= 0) roofClutterMesh.setMatrixAt(hd.clutterIndex, _m);
   } else {
     _s.set(hd.w * scale, hd.h * scale, hd.d * scale);
     _v.set(hd.x, hd.y + (hd.h * scale) / 2, hd.z);
@@ -610,20 +834,44 @@ function setHouseMatrix(i, scale) {
       if (hd.roof === 'prism') {
         _s.set((hd.w * 1.06 / 0.866) * scale, (hd.roofH / 0.75) * scale, hd.d * 1.06 * scale);
         _v.set(hd.x, hd.y + hd.h * scale + (hd.roofH * scale) / 3, hd.z);
-      } else { // pyramid
+        _m.compose(_v, _q, _s);
+      } else if (hd.roof === 'pyramid') {
         _s.set((hd.w * 1.06 / 0.7071) * scale, hd.roofH * scale, (hd.d * 1.06 / 0.7071) * scale);
         _v.set(hd.x, hd.y + hd.h * scale + (hd.roofH * scale) / 2, hd.z);
+        _m.compose(_v, _q, _s);
+      } else if (hd.roof === 'barrel') {
+        // Barrel geometry: y in [0, 0.5], x/z in [-0.5, 0.5].
+        _s.set(hd.w * 1.06 * scale, (hd.roofH / 0.5) * scale, hd.d * 1.06 * scale);
+        _v.set(hd.x, hd.y + hd.h * scale, hd.z);
+        _m.compose(_v, _q, _s);
+      } else { // shed: thin slab tilted ~16 deg around the local Z axis
+        _q2.setFromAxisAngle(_up, hd.rot);
+        _q.setFromAxisAngle(_zAxis, 0.28);
+        _q2.multiply(_q);
+        _s.set(hd.w * 1.08 * scale, 0.05 * scale, hd.d * 1.08 * scale);
+        _v.set(hd.x, hd.y + hd.h * scale + (hd.roofH * scale) / 2, hd.z);
+        _m.compose(_v, _q2, _s);
       }
-      _m.compose(_v, _q, _s);
       rm.setMatrixAt(hd.roofIndex, _m);
+    }
+    if (hd.clutterIndex >= 0) {
+      // Small tank/AC box on the flat roof, offset from the centre.
+      _q.setFromAxisAngle(_up, hd.rot);
+      _s.set(0.12 * scale, 0.10 * scale, 0.12 * scale);
+      _v.set(hd.x + hd.w * 0.18, hd.y + hd.h * scale + 0.05 * scale, hd.z + hd.d * 0.15);
+      _m.compose(_v, _q, _s);
+      roofClutterMesh.setMatrixAt(hd.clutterIndex, _m);
     }
   }
   houseBaseMesh.instanceMatrix.needsUpdate = true;
   roofPrismMesh.instanceMatrix.needsUpdate = true;
   roofPyramidMesh.instanceMatrix.needsUpdate = true;
+  roofBarrelMesh.instanceMatrix.needsUpdate = true;
+  roofShedMesh.instanceMatrix.needsUpdate = true;
+  roofClutterMesh.instanceMatrix.needsUpdate = true;
 }
 
-function isValidHouseSpot(wx, wz, maxH = 0.55) {
+function isValidHouseSpot(wx, wz, maxH = 0.55, spacing = 0.8) {
   if (isSeaAt(wx, wz)) return false;
   if (terrainHeight(wx, wz) > maxH) return false; // villages stay on the lower ground
   if (Math.abs(wx) < 6 && wz > 1.6 && wz < 4.5) return false; // HK Island north shore
@@ -633,33 +881,52 @@ function isValidHouseSpot(wx, wz, maxH = 0.55) {
     if (hd) {
       const dx = hd.x - wx;
       const dz = hd.z - wz;
-      if (dx * dx + dz * dz < 0.8 * 0.8) return false;
+      if (dx * dx + dz * dz < spacing * spacing) return false;
     }
   }
   return true;
 }
 
-function spawnHouse(wx, wz) {
+function spawnHouse(wx, wz, clusterKind = 'town') {
   if (houseCount >= HOUSE_MAX) return;
-  let roofRoll = Math.random();
-  let roof = roofRoll < 0.45 ? 'prism' : roofRoll < 0.8 ? 'pyramid' : 'flat';
-  // Never overflow a roof mesh: fall back to the other shape, then flat.
-  if (roof === 'prism' && prismCount >= PRISM_MAX) roof = 'pyramid';
-  if (roof === 'pyramid' && pyramidCount >= PYRAMID_MAX) roof = 'flat';
+  // Roof: five shapes; if the rolled shape's mesh is full, fall back down
+  // the list, then flat.
+  const roofRoll = Math.random();
+  let roof = roofRoll < 0.32 ? 'prism' : roofRoll < 0.55 ? 'pyramid'
+    : roofRoll < 0.75 ? 'barrel' : roofRoll < 0.88 ? 'shed' : 'flat';
+  const roofOrder = ['prism', 'pyramid', 'barrel', 'shed', 'flat'];
+  if (roof !== 'flat' && roofCount[roof] >= ROOF_MAX[roof]) {
+    roof = roofOrder.find((r) => r === 'flat' || roofCount[r] < ROOF_MAX[r]);
+  }
+  // Form: towns get shophouses (tall narrow, 2-storey) and longhouses;
+  // villages get mostly longhouses and plain houses.
+  const formRoll = Math.random();
+  let form = 'house';
+  if (clusterKind === 'town') form = formRoll < 0.25 ? 'shophouse' : formRoll < 0.40 ? 'longhouse' : 'house';
+  else form = formRoll < 0.08 ? 'shophouse' : formRoll < 0.33 ? 'longhouse' : 'house';
+  const dims = form === 'shophouse'
+    ? { w: 0.30 + Math.random() * 0.12, d: 0.30 + Math.random() * 0.12, h: 0.35 + Math.random() * 0.17 }
+    : form === 'longhouse'
+      ? { w: 0.60 + Math.random() * 0.30, d: 0.30 + Math.random() * 0.12, h: 0.16 + Math.random() * 0.10 }
+      : { w: 0.35 + Math.random() * 0.25, d: 0.35 + Math.random() * 0.25, h: 0.18 + Math.random() * 0.17 };
   const i = houseCount++;
   const y = Math.max(groundHeight(wx, wz), 0.05);
   const hd = {
     x: wx, z: wz, y,
-    w: 0.35 + Math.random() * 0.25,
-    d: 0.35 + Math.random() * 0.25,
-    h: 0.18 + Math.random() * 0.17,
+    ...dims,
     roofH: 0.10 + Math.random() * 0.10,
-    roof, rot: Math.random() * Math.PI,
+    roof, form, rot: Math.random() * Math.PI,
     alive: true,
     inScenery: Math.hypot(wx, wz) < 16,
     baseIndex: i,
-    roofIndex: roof === 'prism' ? prismCount++ : roof === 'pyramid' ? pyramidCount++ : -1
+    roofIndex: roof === 'flat' ? -1 : roofCount[roof]++,
+    clutterIndex: -1
   };
+  // Flat roofs get a rooftop clutter box (water tank / AC unit).
+  if (roof === 'flat' && clutterCount < CLUTTER_MAX && Math.random() < 0.7) {
+    hd.clutterIndex = clutterCount++;
+    sceneryCounts.clutter++;
+  }
   houseData[i] = hd;
   _c.setHex(WALL_COLOURS[Math.floor(Math.random() * WALL_COLOURS.length)]);
   houseBaseMesh.setColorAt(i, _c);
@@ -675,6 +942,33 @@ function spawnHouse(wx, wz) {
     scenery.push({ type: 'building', parts: [], worldX: wx, worldZ: wz, alive: true, houseIndex: i, height: hd.h });
   }
   sceneryCounts.houses++;
+  sceneryCounts.houseForms[form] = (sceneryCounts.houseForms[form] || 0) + 1;
+  sceneryCounts.roofs[roof] = (sceneryCounts.roofs[roof] || 0) + 1;
+}
+
+/** One candidate position for a cluster, by its layout: 'street' walks a
+ *  line through the centre (with lateral jitter), 'courtyard' rings one of
+ *  the cluster's shared yards, 'scatter'/'disc' fill the disc uniformly. */
+function clusterCandidate(cl) {
+  if (cl.layout === 'street') {
+    // A street runs 1.4x the nominal radius each way, in two parallel rows
+    // ~2.6 units apart, so a street village can actually fit its houses
+    // (a single 2r line at 0.8 spacing caps at ~2r/0.8 houses per row).
+    const t = (Math.random() * 2 - 1) * cl.r * 1.4;
+    const j = (Math.random() * 2 - 1) * 0.9 + (Math.random() < 0.5 ? (Math.random() < 0.5 ? -1.3 : 1.3) : 0);
+    const ax = Math.cos(cl.angle || 0);
+    const az = Math.sin(cl.angle || 0);
+    return [cl.cx + ax * t - az * j, cl.cz + az * t + ax * j];
+  }
+  if (cl.layout === 'courtyard') {
+    const sub = cl.subs[Math.floor(Math.random() * cl.subs.length)];
+    const a = Math.random() * Math.PI * 2;
+    const rr = 1.0 + Math.random() * 1.4;
+    return [cl.cx + sub[0] + Math.cos(a) * rr, cl.cz + sub[1] + Math.sin(a) * rr];
+  }
+  const a = Math.random() * Math.PI * 2;
+  const rr = Math.sqrt(Math.random()) * cl.r;
+  return [cl.cx + Math.cos(a) * rr, cl.cz + Math.sin(a) * rr];
 }
 
 function placeHouses() {
@@ -684,14 +978,13 @@ function placeHouses() {
     // (Sampled at the cluster's own radius: sampling wider would bias the
     // cap below a cluster that sits on a local rise.)
     const capH = Math.max(0.3, percentile(sampleLandHeights(cl.cx, cl.cz, cl.r, cl.r), 0.7));
+    // Scattered farmsteads keep a wider berth than street/courtyard houses.
+    const spacing = cl.layout === 'scatter' ? 1.2 : 0.8;
     let placedInCluster = 0;
     for (let attempt = 0; attempt < cl.n * 60 && placedInCluster < cl.n && houseCount < HOUSE_MAX; attempt++) {
-      const a = Math.random() * Math.PI * 2;
-      const rr = Math.sqrt(Math.random()) * cl.r;
-      const wx = cl.cx + Math.cos(a) * rr;
-      const wz = cl.cz + Math.sin(a) * rr;
-      if (!isValidHouseSpot(wx, wz, capH)) continue;
-      spawnHouse(wx, wz);
+      const [wx, wz] = clusterCandidate(cl);
+      if (!isValidHouseSpot(wx, wz, capH, spacing)) continue;
+      spawnHouse(wx, wz, cl.kind || 'town');
       placedInCluster++;
     }
     sceneryCounts.housesByCluster[`${cl.cx},${cl.cz}`] = placedInCluster;
@@ -699,36 +992,59 @@ function placeHouses() {
 }
 
 // ---------- farmland (instanced flat patches) ----------
-// Thin coloured rectangles following the terrain in the Guangdong lowlands
-// and the New Territories: greens for crops, browns for ploughed / fallow
-// fields. Pure geography, not in `scenery`.
-const FARM_MAX = 150;
-const FARM_COLOURS = [0x7da05c, 0x8fae6b, 0x6b8e4e, 0x9c7d4f, 0xa8905a, 0xb5a05e, 0x5f7f45, 0x8a6d3b];
+// Three types following the terrain in the Guangdong lowlands and the New
+// Territories: crop rectangles in varied greens/golds, round paddy discs,
+// and blue-grey fish ponds in the Pearl River Delta (a signature of that
+// landscape). Pure geography, not in `scenery`.
+const FARM_RECT_MAX = 150;
+const FARM_DISC_MAX = 30;
+const POND_MAX = 30;
+const FARM_COLOURS = [0x7da05c, 0x8fae6b, 0x6b8e4e, 0x9c7d4f, 0xa8905a, 0xb5a05e, 0x5f7f45, 0x8a6d3b, 0xd9b64a, 0xc9a227, 0xe0c060];
+const POND_COLOURS = [0x5d7d8a, 0x6b8f9e, 0x54707c, 0x7ba3b0];
 let farmMesh = null;
+let farmDiscMesh = null;
+let pondMesh = null;
 let farmCount = 0;
-const farmData = []; // { x, z } — spacing records for placeFarmland
+let farmDiscCount = 0;
+let pondCount = 0;
 
 function makeFarmlandInstances() {
   farmMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 0.02, 1),
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }),
-    FARM_MAX);
+    FARM_RECT_MAX);
   farmMesh.receiveShadow = true;
-  hideInstances(farmMesh, FARM_MAX);
+  hideInstances(farmMesh, FARM_RECT_MAX);
   sceneryGroup.add(farmMesh);
+  // Round paddy: flat disc, radius 0.5.
+  farmDiscMesh = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.5, 0.5, 0.02, 12),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }),
+    FARM_DISC_MAX);
+  farmDiscMesh.receiveShadow = true;
+  hideInstances(farmDiscMesh, FARM_DISC_MAX);
+  sceneryGroup.add(farmDiscMesh);
+  // Fish pond: flat rectangle in blue-grey.
+  pondMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 0.02, 1),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.1 }),
+    POND_MAX);
+  pondMesh.receiveShadow = true;
+  hideInstances(pondMesh, POND_MAX);
+  sceneryGroup.add(pondMesh);
 }
 
-function placeFarmland() {
-  const boxes = [
-    { x0: -140, x1: -18, z0: -90, z1: 55 }, // Guangdong lowlands
-    { x0: -10, x1: 10, z0: -13, z1: -3 } // New Territories
-  ];
-  // Fields sit on the lower 45% of each box's own terrain, so they follow
-  // the flat lowland whatever the regional relief is.
+// Place `target` flat patches of one mesh inside the given boxes. Fields
+// sit on the lower `pct` of each box's own terrain, so they follow the
+// flat lowland whatever the regional relief is; patches keep clear of
+// houses and of each other. `size` is [wMin, wMax, dMin, dMax] in world
+// units (for discs w == d == diameter).
+function placeFarmPatches(mesh, target, boxes, pct, colours, size, minGap, typeName) {
   const caps = boxes.map((b) => percentile(
-    sampleLandHeights((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2, (b.x1 - b.x0) / 2, (b.z1 - b.z0) / 2), 0.45));
+    sampleLandHeights((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2, (b.x1 - b.x0) / 2, (b.z1 - b.z0) / 2), pct));
+  const placedAt = [];
   let placed = 0;
-  for (let attempt = 0; attempt < 4000 && placed < FARM_MAX; attempt++) {
+  for (let attempt = 0; attempt < 4000 && placed < target; attempt++) {
     const bi = Math.floor(Math.random() * boxes.length);
     const b = boxes[bi];
     const wx = b.x0 + Math.random() * (b.x1 - b.x0);
@@ -746,28 +1062,43 @@ function placeFarmland() {
       }
     }
     if (!ok) continue;
-    for (let i = 0; i < farmCount; i++) {
-      const f = farmData[i];
+    for (const f of placedAt) {
       const dx = f.x - wx;
       const dz = f.z - wz;
-      if (dx * dx + dz * dz < 1.6 * 1.6) { ok = false; break; }
+      if (dx * dx + dz * dz < minGap * minGap) { ok = false; break; }
     }
     if (!ok) continue;
     const y = Math.max(groundHeight(wx, wz), 0.05);
     _q.setFromAxisAngle(_up, Math.random() * Math.PI);
-    _s.set(1.5 + Math.random() * 2.5, 1, 1.0 + Math.random() * 1.5);
+    _s.set(size[0] + Math.random() * (size[1] - size[0]), 1, size[2] + Math.random() * (size[3] - size[2]));
     _v.set(wx, y + 0.02, wz);
     _m.compose(_v, _q, _s);
-    farmMesh.setMatrixAt(farmCount, _m);
-    _c.setHex(FARM_COLOURS[Math.floor(Math.random() * FARM_COLOURS.length)]);
-    farmMesh.setColorAt(farmCount, _c);
-    farmMesh.instanceColor.needsUpdate = true;
-    farmData[farmCount] = { x: wx, z: wz };
-    farmCount++;
+    mesh.setMatrixAt(placed, _m);
+    _c.setHex(colours[Math.floor(Math.random() * colours.length)]);
+    mesh.setColorAt(placed, _c);
+    mesh.instanceColor.needsUpdate = true;
+    placedAt.push({ x: wx, z: wz });
     placed++;
   }
-  farmMesh.instanceMatrix.needsUpdate = true;
-  sceneryCounts.farms = placed;
+  mesh.instanceMatrix.needsUpdate = true;
+  sceneryCounts.farmsByType[typeName] = placed;
+  sceneryCounts.farms += placed;
+  return placed;
+}
+
+function placeFarmland() {
+  const lowlandBoxes = [
+    { x0: -140, x1: -18, z0: -90, z1: 55 }, // Guangdong lowlands
+    { x0: -10, x1: 10, z0: -13, z1: -3 } // New Territories
+  ];
+  farmCount = placeFarmPatches(farmMesh, FARM_RECT_MAX, lowlandBoxes, 0.45,
+    FARM_COLOURS, [1.5, 4.0, 1.0, 2.5], 1.6, 'rect');
+  farmDiscCount = placeFarmPatches(farmDiscMesh, FARM_DISC_MAX, lowlandBoxes, 0.45,
+    FARM_COLOURS, [1.6, 2.8, 1.6, 2.8], 2.0, 'disc');
+  // Fish ponds hug the lowest ground around the Pearl River estuary.
+  pondCount = placeFarmPatches(pondMesh, POND_MAX,
+    [{ x0: -60, x1: -10, z0: -5, z1: 30 }], 0.30,
+    POND_COLOURS, [1.5, 3.0, 1.0, 2.0], 1.8, 'pond');
 }
 
 // ---------- harbour boats ----------
