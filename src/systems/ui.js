@@ -387,7 +387,15 @@ export function gameOver() {
 }
 
 export function winGame() {
-  if (state.phase === 'win') return;
+  // ROUND 10 — the old guard (`if (state.phase === 'win') return;`)
+  // silently swallowed the win: waves.js pre-set phase = 'win' before
+  // calling this, so the overlay/stat/sound never ran (round-9 live:
+  // "Victory in 1.0s" frozen, no victory screen). The pre-set is removed
+  // in waves.js, and the guard now only skips a REPEAT call when the
+  // overlay is already showing — if phase is 'win' but the overlay is
+  // still hidden, the win screen is (re)shown instead of dropped.
+  const overlay = document.getElementById('winoverlay');
+  if (state.phase === 'win' && overlay && !overlay.classList.contains('hidden')) return;
   state.phase = 'win';
   stopBGM();
   showOverlay('winoverlay');

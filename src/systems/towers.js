@@ -792,9 +792,68 @@ function towerStep(dt) {
   return Math.min(wdt * (state.timeScale || 1), 5.0); // throttled: recover real time
 }
 
+// Distance from a point (px, pz) to the segment (x1,z1)->(x2,z2).
+// ROUND 10 — same shape as enemies.js segDistToOrigin (which tests a
+// movement segment against the 12-unit HK circle), but against an
+// arbitrary tower position: used by acquireLaserTarget below.
+function segDistToPoint(x1, z1, x2, z2, px, pz) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const lenSq = dx * dx + dz * dz;
+  let t = lenSq === 0 ? 0 : ((px - x1) * dx + (pz - z1) * dz) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const cx = x1 + t * dx;
+  const cz = z1 + t * dz;
+  return Math.hypot(cx - px, cz - pz);
+}
+
 // Weakest storm in range — the round-6 targeting rule (see updateTowers).
 // Factored out so the round-7 catch-up burst can re-acquire after a
 // mid-burst kill instead of firing at a corpse.
+//
+// ROUND 10 — SEGMENT ACQUISITION (the round-9 "Laser kills 0" root
+// cause): the range test used to look ONLY at the storm's frame-end
+// position. In a throttled tab a storm moves ~108 world units per frame
+// (2 s/frame x 27 u/s x 2x) while the laser's range circle is 135 units
+// across, so a storm can jump clean over the circle between sampled
+// positions and the laser never acquires it at all — no shots, no kills,
+// even while beams visibly hit the storms that DID get sampled. The
+// round-9 live game (1 laser on the south sea, 9 min at 2x, Year 20)
+// is exactly this: the increment path (damageEnemy -> state.laserKills),
+// the catch-up burst (fireLaser per shot) and the HUD change-check were
+// all verified intact, and the faithful node sim (/tmp/r10-sim.mjs)
+// shows a 1-laser build SHOULD kill ~1-3 storms/year in years 1-5 at a
+// good south-sea / SE-lane spot — but at a bad south-sea spot (e.g.
+// SW (-100,110)) and ~3 s/frame the same sim gives 0 kills in all 5
+// seeds (only ~6 beams in the whole game: the laser almost never had a
+// sampled target in range). So the counter was faithful; the laser was
+// starved of engagements by point sampling. The fix tests the storm's
+// whole movement segment (prevX/prevZ -> x/z, written by updateEnemies
+// every frame) against the range circle, exactly like the round-7
+// throughHK segment guard tests a segment against HK. A storm counts as
+// in range if its segment came within range during the frame, even if
+// neither endpoint was sampled inside it. At full rate the segment is
+// ~0.45 units, so this is a no-op there (sim: full-rate kills unchanged,
+// e.g. SE lane 64 -> 62, south (0,60) 84 -> 85 over 5 seeds); in a
+// throttled tab it restores engagement — sim (/tmp/r10-sim-grid1.mjs):
+// SW (-100,110) at 3 s/frame goes 0 -> 8-13 kills/game with 2-4 kills
+// in years 1-3 every seed, and the SE lane (55,55) gives 3-8 kills in
+// years 1-3 at 2/3/4 s/frame. KNOWN COST, accepted: the burst loop is
+// untouched, so a segment-acquired storm can still eat the frame's full
+// catch-up/alpha burst (up to 10 shots) for a crossing that only
+// clipped the circle — throttled kills/year run above full-rate (SE
+// lane ~2.5/yr vs ~1.6/yr). A dwell-capped burst was tried and REJECTED:
+// it halves full-rate kills (SE 64 -> 21, south 84 -> 39), i.e. it
+// removes the shipped idle-backlog alpha burst the round-6/7 balance
+// validation rests on. The throttled game is already far easier than
+// full-rate for a separate reason (updateYears spawns at most 1 storm
+// per frame, so throttled years contain ~40% fewer storms — also why
+// round-9 HSI ballooned to ~20k and the game was won trivially); that
+// spawn under-count is out of scope for this round and is flagged for
+// the parent, not fixed here. fireLaser still aims at the storm's
+// CURRENT position, so a segment-acquired storm that has already left
+// the circle draws a longer-than-range beam for that frame — it was in
+// range during the frame, and the shot is owed.
 function acquireLaserTarget(t) {
   let best = null;
   let lowHp = Infinity;
@@ -803,7 +862,13 @@ function acquireLaserTarget(t) {
     if (!e.alive) continue;
     const dx = e.x - t.wx;
     const dz = e.z - t.wz;
-    if (dx * dx + dz * dz < rangeSq && e.hp < lowHp) {
+    let inRange = dx * dx + dz * dz < rangeSq;
+    if (!inRange) {
+      const px = e.prevX ?? e.x;
+      const pz = e.prevZ ?? e.z;
+      inRange = segDistToPoint(px, pz, e.x, e.z, t.wx, t.wz) < t.range;
+    }
+    if (inRange && e.hp < lowHp) {
       lowHp = e.hp;
       best = e;
     }

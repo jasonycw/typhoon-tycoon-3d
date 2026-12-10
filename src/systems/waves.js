@@ -95,7 +95,13 @@ export function updateYears(dt) {
   if (state.yearTimer <= 0) {
     // Win after surviving year WIN_YEAR (timer expires → current year is done)
     if (state.year >= WIN_YEAR) {
-      state.phase = 'win';
+      // ROUND 10 — do NOT set state.phase = 'win' here: winGame()
+      // guards on `state.phase === 'win'` and returns early, so the
+      // pre-set made winGame() a no-op — the overlay, the win stat and
+      // the win sound never ran, the phase froze at 'win', updateYears
+      // stopped being called, and the HUD countdown froze at its last
+      // displayed value ("Victory in 1.0s" in the round-9 live game).
+      // winGame() itself sets the phase; it is the only caller.
       winGame();
       return;
     }

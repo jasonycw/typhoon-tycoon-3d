@@ -782,6 +782,10 @@ export function spawnEnemy() {
     spawnScale: initScale, // full-HP group scale; updateEnemies shrinks toward 60% of this as HP falls
     hpBar: { group: hpBarGroup, bg: hpBg, fill: hpFill },
     x, z,
+    prevX: x, // ROUND 10: position before this frame's move (set in
+    prevZ: z, // updateEnemies below) — towers.js uses the prev->current
+    // segment for laser acquisition, so a storm that jumps over the
+    // range circle between throttled frames still counts as engaged.
     hp,
     maxHp: hp,
     speed: CONFIG.enemyBaseSpeed * 0.7 + state.gameTime / 80,
@@ -906,8 +910,14 @@ export function updateEnemies(dt) {
     }
 
     // ROUND 7: position before the move, for the segment throughHK guard below.
+    // ROUND 10: also stored on the enemy (prevX/prevZ) — towers.js
+    // acquireLaserTarget tests this same segment against the laser's
+    // range circle (see there), so the values must be written before
+    // the move, not just kept in locals.
     const prevX = e.x;
     const prevZ = e.z;
+    e.prevX = prevX;
+    e.prevZ = prevZ;
     e.mesh.position.x += moveX * spd;
     e.mesh.position.z += moveZ * spd;
     e.x = e.mesh.position.x;
