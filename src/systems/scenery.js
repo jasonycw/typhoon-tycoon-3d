@@ -10,8 +10,8 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // ==================== SCENERY: SKYLINE, TREES, HOUSES, FARMLAND, BOATS ====================
 // Hong Kong skyline: individual boxes sharing 3 window-textured materials
 // (lit windows glow at dusk via emissiveMap). Distant city skylines: one
-// InstancedMesh PER CITY, each with its own window texture, facade tint and
-// height distribution, so Shenzhen / Guangzhou / Zhuhai-Macau / Taipei each
+// InstancedMesh PER CITY, each with its own solid facade tint and height
+// distribution, so Shenzhen / Guangzhou / Zhuhai-Macau / Taipei each
 // read as a different skyline — plus one extra landmark type per city
 // (Shenzhen tapered towers, Guangzhou ribbon-window slabs, Zhuhai pale
 // villas). Trees: six distinct species (broadleaf round canopy, conifer
@@ -111,29 +111,21 @@ function percentile(sorted, f) {
   return sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))];
 }
 
-// ---------- window textures (canvas-generated, shared per city) ----------
-function makeWindowTexture({ litRatio = 0.45, warmRatio = 0.7, base = '#20262e', unlit = '#39424e', strip = false } = {}) {
+// ---------- window textures (canvas-generated, Hong Kong skyline only;
+// the distant cities use solid facades — see makeFacadeMaterial) ----------
+function makeWindowTexture({ litRatio = 0.45, warmRatio = 0.7, base = '#20262e', unlit = '#39424e' } = {}) {
   const cvs = document.createElement('canvas');
   cvs.width = 64;
   cvs.height = 128;
   const ctx = cvs.getContext('2d');
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, 64, 128);
-  if (strip) {
-    // Horizontal ribbon windows (Guangzhou slabs): continuous lit bands
-    // with dark gaps, instead of the grid of square windows.
-    for (let y = 8; y < 122; y += 14) {
-      const lit = Math.random() < litRatio + 0.2;
+  // Grid of square windows, ~45% lit (warm / cool mix).
+  for (let y = 6; y < 122; y += 10) {
+    for (let x = 6; x < 58; x += 10) {
+      const lit = Math.random() < litRatio;
       ctx.fillStyle = lit ? (Math.random() < warmRatio ? '#ffd98a' : '#bfe6ff') : unlit;
-      ctx.fillRect(4, y, 56, 5);
-    }
-  } else {
-    for (let y = 6; y < 122; y += 10) {
-      for (let x = 6; x < 58; x += 10) {
-        const lit = Math.random() < litRatio;
-        ctx.fillStyle = lit ? (Math.random() < warmRatio ? '#ffd98a' : '#bfe6ff') : unlit;
-        ctx.fillRect(x, y, 6, 6);
-      }
+      ctx.fillRect(x, y, 6, 6);
     }
   }
   const tex = new THREE.CanvasTexture(cvs);
@@ -148,6 +140,18 @@ function makeGlassMaterial(tex, color, roughness, metalness, emissiveIntensity) 
   });
 }
 
+// Distant-city facades: SOLID, no window texture, no emissive. At region
+// distance a 0.2-0.5-unit tower is 1-2 px, so the window texture is pure
+// noise — but the glass material's emissiveMap made the whole facade glow
+// (emissive up to 1.3 under the storm ramp) while metalness 0.5-0.6 with
+// no env map killed the diffuse, so the towers read as semi-transparent
+// glowing cubes (round-3 live report). Solid facades read as buildings;
+// night lighting comes from the city-lights points in seasons.js.
+// Metalness is capped at 0.3 for the same reason (no env map to reflect).
+function makeFacadeMaterial(color, roughness, metalness) {
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness: Math.min(metalness, 0.3) });
+}
+
 // Hong Kong harbour skyline keeps the original three facade materials.
 const windowTex = makeWindowTexture();
 const skylineMats = [
@@ -159,18 +163,23 @@ const boxGeom = new THREE.BoxGeometry(1, 1, 1);
 
 // ---------- trees (instanced, six distinct species) ----------
 // Broadleaf: round canopy sphere on a short trunk (lowland, most common).
-// Conifer: two stacked cones on a short trunk (hillsides, darker green).
-// Palm: tall slender trunk + wide flat frond cone (coastal lowland).
+// Conifer: two stacked squashed foliage spheres on a short trunk
+// (hillsides, darker green).
+// Palm: tall slender trunk + wide flat foliage sphere (coastal lowland).
 // Willow: tall trunk + wide drooping canopy (flattened ellipsoid hung low,
 // yellow-green — water margins, riverbanks, pond edges).
 // Umbrella: tall trunk + flat disc canopy (savanna flat-top acacia — dry
 // mid-elevation clearings, a silhouette no other tree here has).
 // Bamboo: one instanced clump of three thin tall stalks, slightly tilted
 // (moist valley bottoms; reads as a grove, not a single trunk).
-// Cones use 8 radial segments and squat proportions so they read as trees,
-// not pyramids, even at distance; conifers grow in forest clusters on
-// slopes, never as lone sentinels on bare summits (scatterTreesInBox keeps
-// trees off each box's highest crests).
+// Crowns are SPHERES / DISCS, never cones: a cone silhouettes as a
+// triangle, and its trunk is sub-pixel at play distance, so cone crowns
+// read as green triangles floating in the air (round-3 live report).
+// Squashed foliage spheres still read as a pine / palm crown from any
+// distance, and the willow / umbrella / broadleaf crowns were spheres or
+// discs already. Conifers grow in forest clusters on slopes, never as
+// lone sentinels on bare summits (scatterTreesInBox keeps trees off each
+// box's highest crests).
 const TREE_KINDS = {
   broadleaf: { cap: 250, sMin: 0.7, sMax: 1.4 },
   conifer: { cap: 130, sMin: 0.8, sMax: 1.3 },
@@ -180,7 +189,7 @@ const TREE_KINDS = {
   bamboo: { cap: 40, sMin: 0.8, sMax: 1.3 }
 };
 const TREE_MAX = Object.values(TREE_KINDS).reduce((s, k) => s + k.cap, 0); // 610
-const treeMeshes = {}; // kind -> { trunk, canopy|coneLow|coneHigh|fronds|disc|stalks }
+const treeMeshes = {}; // kind -> { trunk, canopy|foliageLow|foliageHigh|fronds|disc|stalks }
 const kindCount = { broadleaf: 0, conifer: 0, palm: 0, willow: 0, umbrella: 0, bamboo: 0 };
 const treeData = []; // { x, z, y, s, alive, growT, kind, kindIndex, rot }
 let treeCount = 0;
@@ -209,18 +218,25 @@ function makeTreeInstances() {
   const bCanopy = new THREE.InstancedMesh(
     new THREE.SphereGeometry(0.32, 8, 6),
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.broadleaf.cap);
-  // Conifer
+  // Conifer: two stacked squashed foliage spheres (see the note above —
+  // cones read as floating green triangles at play distance).
   const cTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 5), trunkMat, TREE_KINDS.conifer.cap);
+  const cLowGeom = new THREE.SphereGeometry(0.30, 8, 6);
+  cLowGeom.scale(1, 0.85, 1);
   const cLow = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(0.30, 0.62, 8),
+    cLowGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.conifer.cap);
+  const cHighGeom = new THREE.SphereGeometry(0.20, 8, 6);
+  cHighGeom.scale(1, 0.9, 1);
   const cHigh = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(0.20, 0.50, 8),
+    cHighGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.conifer.cap);
-  // Palm
+  // Palm: tall slender trunk + wide flat foliage sphere (not a cone).
   const pTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.045, 0.6, 5), trunkMat, TREE_KINDS.palm.cap);
+  const pFrondGeom = new THREE.SphereGeometry(0.42, 8, 6);
+  pFrondGeom.scale(1, 0.28, 1);
   const pFronds = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(0.42, 0.20, 8),
+    pFrondGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.palm.cap);
   // Willow: tall trunk + wide drooping canopy (sphere squashed flat, baked
   // into the geometry so the per-instance scale stays uniform).
@@ -250,7 +266,7 @@ function makeTreeInstances() {
     bambooGeom,
     new THREE.MeshStandardMaterial({ color: 0x558b2f, roughness: 0.85 }), TREE_KINDS.bamboo.cap);
   treeMeshes.broadleaf = { trunk: bTrunk, canopy: bCanopy };
-  treeMeshes.conifer = { trunk: cTrunk, coneLow: cLow, coneHigh: cHigh };
+  treeMeshes.conifer = { trunk: cTrunk, foliageLow: cLow, foliageHigh: cHigh };
   treeMeshes.palm = { trunk: pTrunk, fronds: pFronds };
   treeMeshes.willow = { trunk: wTrunk, canopy: wCanopy };
   treeMeshes.umbrella = { trunk: uTrunk, disc: uDisc };
@@ -285,13 +301,13 @@ function setTreeMatrix(i, scale) {
     meshes.trunk.setMatrixAt(t.kindIndex, _m);
     _v.set(t.x, t.y + 0.55 * scale, t.z);
     _m.compose(_v, _q, _s);
-    meshes.coneLow.setMatrixAt(t.kindIndex, _m);
+    meshes.foliageLow.setMatrixAt(t.kindIndex, _m);
     _v.set(t.x, t.y + 0.95 * scale, t.z);
     _m.compose(_v, _q, _s);
-    meshes.coneHigh.setMatrixAt(t.kindIndex, _m);
+    meshes.foliageHigh.setMatrixAt(t.kindIndex, _m);
     meshes.trunk.instanceMatrix.needsUpdate = true;
-    meshes.coneLow.instanceMatrix.needsUpdate = true;
-    meshes.coneHigh.instanceMatrix.needsUpdate = true;
+    meshes.foliageLow.instanceMatrix.needsUpdate = true;
+    meshes.foliageHigh.instanceMatrix.needsUpdate = true;
   } else if (t.kind === 'willow') {
     _v.set(t.x, t.y + 0.25 * scale, t.z);
     _m.compose(_v, _q, _s);
@@ -394,11 +410,11 @@ export function spawnTree(wx, wz, withGrowth, kindHint) {
     meshes.canopy.instanceColor.needsUpdate = true;
   } else if (kind === 'conifer') {
     _c.setHex(CONIFER_GREENS[Math.floor(Math.random() * CONIFER_GREENS.length)]);
-    meshes.coneLow.setColorAt(kindIndex, _c);
-    meshes.coneLow.instanceColor.needsUpdate = true;
+    meshes.foliageLow.setColorAt(kindIndex, _c);
+    meshes.foliageLow.instanceColor.needsUpdate = true;
     _c.setHex(CONIFER_GREENS[Math.floor(Math.random() * CONIFER_GREENS.length)]);
-    meshes.coneHigh.setColorAt(kindIndex, _c);
-    meshes.coneHigh.instanceColor.needsUpdate = true;
+    meshes.foliageHigh.setColorAt(kindIndex, _c);
+    meshes.foliageHigh.instanceColor.needsUpdate = true;
   } else if (kind === 'willow') {
     _c.setHex(WILLOW_GREENS[Math.floor(Math.random() * WILLOW_GREENS.length)]);
     meshes.canopy.setColorAt(kindIndex, _c);
@@ -509,31 +525,34 @@ function placeSkyline() {
 
 // ---------- distant skylines: one character per city ----------
 // High-rises in every visible region, at real map scale: tiny and numerous,
-// one InstancedMesh per city with its own window texture, facade tint and
-// height distribution. They are pure geography, not destructible scenery,
+// one InstancedMesh per city with its own solid facade tint and height
+// distribution. They are pure geography, not destructible scenery,
 // so they are NOT added to `scenery`.
 // City centres were picked off the original map's land (verified in the
 // build notes): Shenzhen just north of the border, Guangzhou north-west
 // up the Pearl River, Zhuhai/Macau on the estuary's west bank, Taipei on
 // Taiwan's north coast (with a tiered Taipei-101-like tower).
 const DISTANT_CITIES = [
-  // name, cx, cz, rx, rz, count, hMin, hMax, wMin, wMax, facade, tex opts
+  // name, cx, cz, rx, rz, count, hMin, hMax, wMin, wMax, facade, rough, metal
   { name: 'Shenzhen', cx: 0, cz: -12, rx: 12, rz: 6, count: 120, hMin: 0.20, hMax: 0.55, wMin: 0.20, wMax: 0.38,
-    color: 0x3d4c5e, rough: 0.3, metal: 0.6, tex: { litRatio: 0.55, warmRatio: 0.15 } }, // dense, tallest, cool blue glass
+    color: 0x3d4c5e, rough: 0.3, metal: 0.6 }, // dense, tallest, cool blue glass
   { name: 'Guangzhou', cx: -55, cz: -55, rx: 10, rz: 10, count: 80, hMin: 0.15, hMax: 0.42, wMin: 0.22, wMax: 0.42,
-    color: 0x54483c, rough: 0.5, metal: 0.35, tex: { litRatio: 0.4, warmRatio: 0.85 } }, // broader footprints, warm beige
+    color: 0x54483c, rough: 0.5, metal: 0.35 }, // broader footprints, warm beige
   { name: 'Zhuhai', cx: -31, cz: 2, rx: 9, rz: 7, count: 60, hMin: 0.12, hMax: 0.30, wMin: 0.20, wMax: 0.36,
-    color: 0x6a7076, rough: 0.45, metal: 0.45, tex: { litRatio: 0.35, warmRatio: 0.5, base: '#2a3138' } }, // low, pale resort white
+    color: 0x6a7076, rough: 0.45, metal: 0.45 }, // low, pale resort white
   { name: 'Taipei', cx: 257, cz: -70, rx: 5, rz: 14, count: 100, hMin: 0.15, hMax: 0.45, wMin: 0.20, wMax: 0.36,
-    color: 0x424e5c, rough: 0.4, metal: 0.5, tex: { litRatio: 0.5, warmRatio: 0.4 } } // mid-rise grey-blue, linear north-coast strip
+    color: 0x424e5c, rough: 0.4, metal: 0.5 } // mid-rise grey-blue, linear north-coast strip
 ];
-const cityMats = DISTANT_CITIES.map((c) => makeGlassMaterial(makeWindowTexture(c.tex), c.color, c.rough, c.metal, 0.5));
+const cityMats = DISTANT_CITIES.map((c) => makeFacadeMaterial(c.color, c.rough, c.metal));
 const taipeiMat = cityMats[3];
 // Extra landmark materials: Guangzhou ribbon-window slabs, Zhuhai pale villas.
-const slabMat = makeGlassMaterial(makeWindowTexture({ litRatio: 0.4, warmRatio: 0.85, strip: true }), 0x54483c, 0.5, 0.35, 0.5);
-const villaMat = makeGlassMaterial(makeWindowTexture({ litRatio: 0.15, warmRatio: 0.6, base: '#2a3138' }), 0x9aa5ad, 0.6, 0.2, 0.5);
-// Every glass material brightens as the sky darkens (storm mood 0..1).
-const glowMats = [...skylineMats, ...cityMats, slabMat, villaMat];
+// Solid facades like the city towers (see makeFacadeMaterial).
+const slabMat = makeFacadeMaterial(0x54483c, 0.5, 0.35);
+const villaMat = makeFacadeMaterial(0x9aa5ad, 0.6, 0.2);
+// Only the Hong Kong skyline glass brightens as the sky darkens (storm
+// mood 0..1). The distant cities are solid facades and stay out of the
+// storm ramp — that ramp is what made them glow.
+const glowMats = [...skylineMats];
 
 // Extra landmark types, one per city — genuinely different geometry, not a
 // recolour of the box towers: Shenzhen tapered 4-sided towers (taller than
@@ -1171,9 +1190,10 @@ export function updateScenery(dt) {
       growingTrees.splice(i, 1);
     }
   }
-  // Windows brighten as the sky darkens (storm mood 0..1), in Hong Kong and
-  // in every distant city.
-  const glow = 0.45 + state.stormMood * 0.85;
+  // Windows brighten as the sky darkens (storm mood 0..1), in Hong Kong.
+  // Capped at 0.75: the old 1.3 peak made the whole skyline blow out into
+  // glowing cubes in a storm.
+  const glow = Math.min(0.75, 0.45 + state.stormMood * 0.85);
   for (const m of glowMats) m.emissiveIntensity = glow;
 }
 
@@ -1257,10 +1277,14 @@ export function destroySceneryNear(wx, wz, radius) {
       const rec = treeData[s.treeIndex];
       if (rec) { rec.alive = false; setTreeMatrix(s.treeIndex, 0.01); }
       spawnLeafBurst(s.worldX, 0.6, s.worldZ);
-      // Flying trunk + crown debris (same 0.75x scale as the live trees)
+      // Flying trunk + crown debris (same 0.75x scale as the live trees).
+      // The crown piece is a small dark tumbling chunk, NOT a cone: the
+      // old bright-green cone read as a green triangle floating in the
+      // air (round-3 live report) — a cone silhouette IS a triangle, and
+      // at play distance that is all it is.
       for (let k = 0; k < 2; k++) {
-        const g = k === 0 ? new THREE.CylinderGeometry(0.04, 0.05, 0.34, 5) : new THREE.ConeGeometry(0.3, 0.68, 6);
-        const m = new THREE.MeshBasicMaterial({ color: k === 0 ? 0x5d4037 : 0x2f7d3a, transparent: true, opacity: 1 });
+        const g = k === 0 ? new THREE.CylinderGeometry(0.04, 0.05, 0.34, 5) : new THREE.SphereGeometry(0.09, 4, 3);
+        const m = new THREE.MeshBasicMaterial({ color: k === 0 ? 0x5d4037 : 0x1e4d24, transparent: true, opacity: 1 });
         const mesh = new THREE.Mesh(g, m);
         mesh.position.set(s.worldX, 0.6, s.worldZ);
         scene.add(mesh);

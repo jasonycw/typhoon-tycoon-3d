@@ -124,32 +124,53 @@ function smoothstep(a, b, x) {
 // green forested slopes, rocky grey summits. Sea keeps a near-white tint so
 // the texture's dark-blue sea shows through unchanged.
 //
-// ROUND-3 ROOT CAUSE (dark circular depressions, verified by node scan of
-// the live height+colour functions): the old ramp had its luminance MINIMUM
-// at h = 1.00 — the brown stop (0.55, 0.48, 0.36), sum 1.39, darker than
-// both neighbours — and ridged-noise valley floors cluster at exactly that
-// height (inland base 1.0 + amp x ~0.1-0.3). Every valley floor therefore
-// rendered as the darkest land on the map, in roughly circular ~13-unit
-// basins (the short noise wavelength), while sun-diffuse shading was
-// identical in valleys and on crests (~0.44 both) — so the colour ramp,
-// not slope shading or mesh aliasing, was the cause. This ramp fixes it by
-// keeping luminance rising from the valley-floor green (h ~1.5-3) through
-// the forested mid-slopes (gentlest dip, h ~5, a broad contour band — not
-// a pit) up to pale rock summits: valley floors are never the darkest
-// thing on the map any more, and high ground reads as grey rock, not mud.
+// ROUND-4 ROOT CAUSE (flat relief live, verified by node scan of the live
+// height+colour functions, /tmp/relief-check/analyze.mjs): the GEOMETRY
+// was fine — the distant mesh really does carry mainland mean 3.99 / max
+// 6.88 and Taiwan mean 7.36 / max 16.37 — but the relief never RENDERED,
+// for three compounding reasons:
+//   1. The old ramp's luminance was nearly FLAT across the whole relief
+//      range (h 1.5 -> 0.69, h 5 -> 0.59, h 8.5 -> 0.66): mainland heights
+//      (p10 2.5, p90 5.7) spanned only ~0.66 -> 0.58, and the mainland
+//      texture underneath is a uniform (84,114,99) sage green, so the
+//      height -> colour cue was ~10% before fog and tone mapping.
+//   2. Mainland slopes are GENTLE (median 5.9 deg, p90 12 deg on the
+//      1.5-unit mesh), and the noon sun sits at 65 deg elevation with
+//      hemi 0.85 + ambient 0.35 + fill 0.35 of non-directional light, so
+//      slope shading at noon varies only ~5% (p90-p10)/p50 across the
+//      mainland — the one cue that could have carried the relief is
+//      drowned by flat light for much of the 48 s day cycle.
+//   3. Fog mixes 25-31% fog colour into the terrain at the 550-unit
+//      Region camera (38-50% in Summer, fogFar 1300), desaturating
+//      whatever contrast survives 1+2.
+// This ramp fixes (1) by calibrating to the MEASURED height distribution
+// instead of round numbers: luminance falls steadily from bright sand
+// through mid-green valley floors (h ~1, lum 0.71) to a deep-forest band
+// (h ~4-5, lum 0.47), then climbs steeply through grey rock (h 7.5, 0.62)
+// to near-white summits (h 16, 0.92). Mainland p10->p90 now spans
+// 0.61 -> 0.48 (a ~20% darkening plus a green->dark-green hue shift),
+// and Taiwan (mean 7.4, p90 14.7) reads pale rock — unmistakably the
+// tallest land. The luminance MINIMUM sits at h ~5, a broad mid-slope
+// contour band: valley floors (h ~1) are BRIGHTER than the mid-slopes,
+// so the round-3 dark-pit bug (valley floors the darkest thing on the
+// map) cannot come back. buildGridGeometry also bakes a local-relief
+// shade into the vertex colours (valleys darker, crests lighter), which
+// is sun- and fog-independent and restores the ridge/valley pattern the
+// noon light cannot show.
 const COLOR_STOPS = [
   [-0.60, 0.82, 0.88, 0.94],
   [0.00, 0.92, 0.95, 0.98],
-  [0.06, 0.98, 0.90, 0.68],
-  [0.15, 0.80, 0.95, 0.62],
-  [0.60, 0.62, 0.84, 0.48],
-  [1.50, 0.55, 0.76, 0.44],
-  [3.00, 0.50, 0.70, 0.42],
-  [5.00, 0.48, 0.64, 0.40],
-  [6.00, 0.55, 0.57, 0.52],
-  [8.50, 0.66, 0.66, 0.68],
-  [12.00, 0.78, 0.78, 0.80],
-  [16.00, 0.86, 0.86, 0.88]
+  [0.06, 0.95, 0.88, 0.62],
+  [0.30, 0.66, 0.84, 0.48],
+  [1.00, 0.58, 0.78, 0.42],
+  [2.50, 0.48, 0.68, 0.36],
+  [4.00, 0.38, 0.56, 0.30],
+  [5.00, 0.36, 0.52, 0.30],
+  [6.00, 0.48, 0.50, 0.48],
+  [7.50, 0.62, 0.62, 0.64],
+  [9.00, 0.72, 0.72, 0.74],
+  [12.00, 0.82, 0.82, 0.84],
+  [16.00, 0.92, 0.92, 0.94]
 ];
 
 /** Write the vertex colour for height h into out[0..2]. */
@@ -312,12 +333,16 @@ const CITY_FLATS = [
 ];
 
 /** Height from the regional map alone. Land reads as LAND, not sea: the beach
- *  bench sits at +0.25 (clear of the region-wide ocean, whose waves crest
- *  at +0.32 offshore and ~+0.11 near the coast), the coastal plain rises to
- *  ridged relief above adds height inland — mainland crests ~8 units
- *  (mean ~4.7), Taiwan roughly double (crests ~17, mean ~9.5). Seabed stays
- *  below the waterline. Relief lives ONLY here; do not add a second relief
- *  pass.
+ *  bench sits at +0.25 once ~1.8 units inland (clear of the region-wide
+ *  ocean, whose waves crest at +0.32 offshore and ~+0.11 near the coast),
+ *  but the bench is gated on distance-to-sea so a lone 1-2-cell mask speck
+ *  in open water sits at/below the waterline instead of poking up as a
+ *  single-vertex cone spike on the coarse distant mesh (and no tree can
+ *  spawn on it — isSeaAt follows this same height field). The coastal
+ *  plain rises to ridged relief above adds height inland — mainland crests
+ *  ~8 units (mean ~4.7), Taiwan roughly double (crests ~17, mean ~9.5).
+ *  Seabed stays below the waterline. Relief lives ONLY here; do not add a
+ *  second relief pass.
  *
  *  WHY THESE AMPLITUDES (readability from the Region camera): the Region
  *  preset sits 480 units out at polar 0.62 rad (35.5 deg from vertical), so
@@ -354,7 +379,11 @@ function maskHeight(x, z) {
       cityKeep = Math.min(cityKeep, c[3] + (1 - c[3]) * f);
     }
     const amp = (7.5 + 9.5 * taiwan) * inland * farFade * cityKeep;
-    return 0.25 + 0.75 * smoothstep(0, 8, dSea) + amp * ridgedRelief(x, z);
+    // Beach bench gated on distance-to-sea (see the doc comment above):
+    // full +0.25 only once 1.8 units inland, so 1-2-cell mask specks in
+    // open water (dSea < ~1) sit at/below the waterline.
+    const bench = 0.25 * smoothstep(0.9, 1.8, dSea);
+    return bench + 0.75 * smoothstep(0, 8, dSea) + amp * ridgedRelief(x, z);
   }
   const dLand = sampleBilinear(distToLand, x, z) * MASK_CELL;
   return -0.60 + 0.45 * smoothstep(0, 2, dLand);
@@ -477,9 +506,26 @@ function buildGridGeometry(xs, zs) {
       positions[p++] = Math.max(h, -0.6);
       positions[p++] = z;
       terrainColor(h, col);
-      colors[p - 3] = col[0];
-      colors[p - 2] = col[1];
-      colors[p - 1] = col[2];
+      // Baked local relief (round 4): the noon sun is near-vertical and
+      // the non-directional light is strong, so real slope shading only
+      // varies ~5% across the mainland — the ridge/valley pattern has to
+      // be carried by the vertex colours themselves. Each vertex is
+      // shaded against its own height 6 units away in each direction
+      // (a pure function of x/z, so the local patch and the distant
+      // strips agree exactly on shared edge vertices): crests up to 30%
+      // lighter, valley floors up to 30% darker. Sun- and fog-independent.
+      // 6 units (not 3): the relief wavelengths are ~13 / ~40 units, so a
+      // 3-unit baseline barely sees the ridges (mainland h-rMean sd 0.08)
+      // while 6 units does (sd 0.25; Taiwan sd 2.43, so it saturates the
+      // clamp there — appropriate for the tallest land). Gain 0.35 puts
+      // the mainland texture at ~9% and saturates Taiwan at the clamp.
+      // Cost: 4 extra terrainHeight calls per vertex, ~0.2 s at load.
+      const rMean = (terrainHeight(x + 6, z) + terrainHeight(x - 6, z)
+        + terrainHeight(x, z + 6) + terrainHeight(x, z - 6)) * 0.25;
+      const shade = 1 + Math.max(-0.30, Math.min(0.30, (h - rMean) * 0.35));
+      colors[p - 3] = col[0] * shade;
+      colors[p - 2] = col[1] * shade;
+      colors[p - 1] = col[2] * shade;
       uvs[u++] = Math.max(0, Math.min(1, (MAP_PX + x / MAP_SCALE) / 960));
       uvs[u++] = Math.max(0, Math.min(1, 1 - (MAP_PY + z / MAP_SCALE) / 600));
     }
