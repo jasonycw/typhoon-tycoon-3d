@@ -1,0 +1,425 @@
+import * as THREE from 'three';
+import { scene, camera, renderer } from '../core/three-setup.js';
+import { CONFIG } from '../core/config.js';
+import { state, getStructConfig, meetsRequirements, isStructureUnlocked } from '../core/state.js';
+import { gridCells, isOnMap, isSeaAt, halfCells, groundHeight, getTerrainMesh } from '../world/map.js';
+import { removeSceneryAt } from './scenery.js';
+import { towers, buildings, createTowerMesh, createBuildingMesh, updatePower } from './towers.js';
+import { spawnEffect } from './effects.js';
+import { setStatus, updateUI } from './ui.js';
+import { playBuildSound } from './audio.js';
+
+// ==================== INPUT HANDLING ====================
+// Click vs drag: OrbitControls owns left-drag orbit, so a placement click is
+// a pointerdown/up pair that barely moved and was quick. Works for mouse,
+// touch tap, and pen alike.
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+let downPos = null;
+let downTime = 0;
+
+export function getGridCell(worldX, worldZ) {
+  const cx = Math.round(worldX / CONFIG.cellSize);
+  const cz = Math.round(worldZ / CONFIG.cellSize);
+  if (Math.abs(cx) > halfCells || Math.abs(cz) > halfCells) return null;
+  const cols = halfCells * 2 + 1;
+  return gridCells[(cx + halfCells) * cols + (cz + halfCells)] || null;
+}
+
+function getPointerWorld(event) {
+  mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+  mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const terrain = getTerrainMesh();
+  if (terrain) {
+    const hits = raycaster.intersectObject(terrain, false);
+    if (hits.length > 0) return hits[0].point;
+  }
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const point = new THREE.Vector3();
+  raycaster.ray.intersectPlane(plane, point);
+  return point;
+}
+
+// ==================== COLLISION / OVERLAP CHECK ====================
+export function checkPlacementOverlap(wx, wz, type) {
+  const cfg = getStructConfig(type);
+  if (!cfg || !cfg.radius) return false;
+  for (const s of [...towers, ...buildings]) {
+    const otherCfg = getStructConfig(s.type);
+    if (!otherCfg || !otherCfg.radius) continue;
+    const dist = Math.hypot(s.wx - wx, s.wz - wz);
+    if (dist < cfg.radius + otherCfg.radius) return true;
+  }
+  return false;
+}
+
+export function isPlacementValid(wx, wz, type) {
+  const cfg = getStructConfig(type);
+  if (!cfg) return false;
+  if (state.hsi < cfg.cost) return false;
+  if (!meetsRequirements(type)) return false;
+  if (!isOnMap(wx, wz)) return false;
+  const onLand = cfg.builtOn === 'land';
+  const isSea = isSeaAt(wx, wz);
+  if (onLand && isSea) return false;
+  if (!onLand && !isSea) return false;
+  const cell = getGridCell(wx, wz);
+  if (cell?.occupied) return false;
+  if (checkPlacementOverlap(wx, wz, type)) return false;
+  return true;
+}
+
+// ==================== STRUCTURE PLACEMENT ====================
+export function placeStructure(wx, wz, type, opts = {}) {
+  const cfg = getStructConfig(type);
+  if (!cfg) return false;
+
+  if (!opts.free && !isPlacementValid(wx, wz, type)) {
+    if (state.hsi < cfg.cost) {
+      setStatus(`Not enough HSI! Need ${cfg.cost}`, '#ff5252');
+    } else if (!meetsRequirements(type)) {
+      setStatus(`Requires: ${cfg.req}`, '#ff5252');
+    } else if (!isOnMap(wx, wz)) {
+      setStatus('Cannot build outside the map area!', '#ff5252');
+    } else {
+      const onLand = cfg.builtOn === 'land';
+      const isSea = isSeaAt(wx, wz);
+      if (onLand && isSea) setStatus('Buildings must be built on land!', '#ff5252');
+      else if (!onLand && !isSea) setStatus('Towers must be built on the sea!', '#ff5252');
+      else setStatus('Too close to another structure!', '#ff5252');
+    }
+    return false;
+  }
+
+  const isTower = cfg.builtOn === 'sea';
+  const yPos = isTower ? 0.05 : Math.max(groundHeight(wx, wz), 0.05);
+
+  removeSceneryAt(wx, wz);
+  if (!opts.free) state.hsi -= cfg.cost;
+
+  const mesh = isTower ? createTowerMesh(type) : createBuildingMesh(type);
+  mesh.position.set(wx, yPos, wz);
+  mesh.scale.setScalar(0.01); // start tiny for construction animation
+  scene.add(mesh);
+
+  if (cfg.power > 0) state.powerQuota += cfg.power;
+  else state.powerUsed += cfg.power;
+
+  const cell = getGridCell(wx, wz);
+  const structure = {
+    type,
+    mesh,
+    wx,
+    wz,
+    online: false, // set true after construction completes
+    cooldown: 0,
+    target: null,
+    cell,
+    constructing: true,
+    constructStartTime: state.gameTime,
+    ...(isTower ? { range: cfg.range + (type === 'RepelTower' && state.hasCheungKong ? 1.5 : 0) } : {})
+  };
+  if (cell) cell.occupied = structure;
+
+  if (isTower) {
+    towers.push(structure);
+  } else {
+    buildings.push(structure);
+    if (type === 'University') {
+      state.hasUniversity = true;
+      state.universityCount++;
+      unlockStructure('FreezeTower');
+      unlockStructure('ResearchCenter');
+      setStatus('University built! Freeze Tower unlocked!', '#69f0ae');
+    }
+    if (type === 'ResearchCenter') {
+      state.hasResearchCenter = true;
+      state.researchCenterCount++;
+      unlockStructure('RepelTower');
+      unlockStructure('NuclearPlant');
+      unlockStructure('CheungKong');
+      setStatus('Research Center built! Repel Tower & Nuclear Plant unlocked!', '#69f0ae');
+    }
+    if (type === 'CheungKong') {
+      state.hasCheungKong = true;
+      for (const t of towers) {
+        if (t.type === 'RepelTower') t.range += 1.5;
+      }
+      setStatus('CheungKong HQ built! Repel Tower upgraded, HSI income doubled!', '#69f0ae');
+    }
+  }
+
+  spawnEffect(wx, yPos + 0.4, wz, cfg.color || 0xffffff, 0.5);
+  updatePower();
+  playBuildSound();
+  updateUI();
+  return true;
+}
+
+function unlockStructure(type) {
+  const btn = document.querySelector(`.build-btn[data-type="${type}"]`);
+  if (btn) btn.classList.remove('disabled');
+}
+
+/** Starter building: one free Power Plant on the home island at game start. */
+export function placeDefaultBuildings() {
+  const homeCells = gridCells.filter(c => c.isLand);
+  homeCells.sort((a, b) => (a.wx * a.wx + a.wz * a.wz) - (b.wx * b.wx + b.wz * b.wz));
+  for (const cell of homeCells) {
+    if (placeStructure(cell.wx, cell.wz, 'PowerPlant', { free: true })) return;
+  }
+}
+
+// ==================== PREVIEW GHOST + RANGE RING ====================
+let previewGhost = null;
+let previewValid = false;
+let previewLastType = null;
+let rangeRing = null;
+let rangeRingTimer = 0;
+
+function buildPreviewGhost(type) {
+  const cfg = getStructConfig(type);
+  if (!cfg) return null;
+  const group = new THREE.Group();
+  const isTower = cfg.builtOn === 'sea';
+  const r = cfg.radius || 0.8;
+
+  const footprint = new THREE.Mesh(
+    isTower
+      ? new THREE.CylinderGeometry(r * 0.8, r * 0.8, 0.06, 16)
+      : new THREE.BoxGeometry(r * 1.2, 0.06, r * 1.2),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false })
+  );
+  footprint.position.y = 0.03;
+  group.add(footprint);
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(r - 0.04, r + 0.04, 32),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.15, side: THREE.DoubleSide, depthWrite: false })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.05;
+  group.add(ring);
+
+  // Range ring for towers — shows exactly what the tower will cover
+  if (isTower && cfg.range) {
+    const rr = new THREE.Mesh(
+      new THREE.RingGeometry(cfg.range - 0.06, cfg.range + 0.06, 64),
+      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
+    );
+    rr.rotation.x = -Math.PI / 2;
+    rr.position.y = 0.06;
+    group.add(rr);
+  }
+
+  group.visible = false;
+  scene.add(group);
+  return group;
+}
+
+function disposePreviewGhost() {
+  if (!previewGhost) return;
+  scene.remove(previewGhost);
+  previewGhost.traverse(child => {
+    if (child.material) {
+      if (Array.isArray(child.material)) child.material.forEach(m => { m.dispose(); });
+      else child.material.dispose();
+    }
+    if (child.geometry) child.geometry.dispose();
+  });
+  previewGhost = null;
+}
+
+export function clearPreviewGhost() {
+  disposePreviewGhost();
+  previewLastType = null;
+  previewValid = false;
+}
+
+function updatePreview(event) {
+  if (!state.selectedType || state.phase !== 'playing') {
+    if (previewGhost) previewGhost.visible = false;
+    return;
+  }
+  if (previewLastType !== state.selectedType) {
+    disposePreviewGhost();
+    previewGhost = buildPreviewGhost(state.selectedType);
+    previewLastType = state.selectedType;
+  }
+  if (!previewGhost) return;
+  const world = getPointerWorld(event);
+  const cfg = getStructConfig(state.selectedType);
+  if (!cfg) { previewGhost.visible = false; return; }
+  const yPos = cfg.builtOn === 'land' ? Math.max(groundHeight(world.x, world.z), 0.05) : 0.05;
+  previewGhost.position.set(world.x, yPos + 0.05, world.z);
+  previewGhost.visible = true;
+  const valid = isPlacementValid(world.x, world.z, state.selectedType);
+  const tintColor = valid ? 0x69f0ae : 0xff1744;
+  previewGhost.children.forEach(child => {
+    if (child.isMesh && child.material) {
+      child.material.color.setHex(tintColor);
+      child.material.opacity = valid ? 0.4 : 0.2;
+    }
+  });
+  previewValid = valid;
+}
+
+/** Show a tower's range ring for a few seconds (when inspecting a tower). */
+export function showRangeRing(wx, wz, range) {
+  hideRangeRing();
+  rangeRing = new THREE.Mesh(
+    new THREE.RingGeometry(range - 0.07, range + 0.07, 64),
+    new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
+  );
+  rangeRing.rotation.x = -Math.PI / 2;
+  rangeRing.position.set(wx, 0.12, wz);
+  scene.add(rangeRing);
+  rangeRingTimer = 3;
+}
+
+function hideRangeRing() {
+  if (!rangeRing) return;
+  scene.remove(rangeRing);
+  rangeRing.material.dispose();
+  rangeRing.geometry.dispose();
+  rangeRing = null;
+  rangeRingTimer = 0;
+}
+
+export function updatePlacement(dt) {
+  if (rangeRingTimer > 0) {
+    rangeRingTimer -= dt;
+    if (rangeRingTimer <= 0) hideRangeRing();
+  }
+}
+
+function handleMapClick(event) {
+  if (state.phase !== 'playing') return;
+  const world = getPointerWorld(event);
+  if (state.selectedType) {
+    const placedType = state.selectedType;
+    if (placeStructure(world.x, world.z, placedType)) {
+      setStatus(`${getStructConfig(placedType).title} built!`, '#69f0ae');
+      selectStructure(null);
+    }
+    return;
+  }
+  // No selection: tapping a tower inspects it (range ring + stats)
+  let best = null;
+  let bestDist = 1.6;
+  for (const t of towers) {
+    const d = Math.hypot(t.wx - world.x, t.wz - world.z);
+    if (d < bestDist) { bestDist = d; best = t; }
+  }
+  if (best) {
+    const cfg = getStructConfig(best.type);
+    showRangeRing(best.wx, best.wz, best.range);
+    setStatus(`${cfg.title} — Range ${best.range} · ${best.online ? 'Online' : 'Offline'}`, '#8ff4ff');
+  }
+}
+
+// ==================== STRUCTURE SELECTION ====================
+export function selectStructure(type) {
+  document.querySelectorAll('.build-btn').forEach(b => { b.classList.remove('selected'); });
+
+  if (!type) {
+    state.selectedType = null;
+    document.getElementById('cancelBtn').classList.add('hidden');
+    clearPreviewGhost();
+    return;
+  }
+
+  const cfg = getStructConfig(type);
+  if (!cfg) return;
+
+  if (!isStructureUnlocked(type)) {
+    state.selectedType = null;
+    clearPreviewGhost();
+    setStatus(`${cfg.title} is locked! Build required tech first.`, '#ff5252');
+    return;
+  }
+
+  state.selectedType = type;
+  document.getElementById('cancelBtn').classList.remove('hidden');
+  const btn = document.querySelector(`.build-btn[data-type="${type}"]`);
+  if (btn) btn.classList.add('selected');
+
+  const area = cfg.builtOn === 'land' ? 'land (island)' : 'sea (water)';
+  setStatus(
+    `Placing ${cfg.title} (Cost: ${cfg.cost} HSI, Power: ${cfg.power > 0 ? '+' : ''}${cfg.power}) on ${area}`,
+    '#8ff4ff'
+  );
+}
+
+// ==================== DOM LISTENERS ====================
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downPos = { x: e.clientX, y: e.clientY };
+  downTime = performance.now();
+  updatePreview(e);
+});
+renderer.domElement.addEventListener('pointermove', updatePreview);
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downPos) return;
+  const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+  const elapsed = performance.now() - downTime;
+  downPos = null;
+  if (moved < 7 && elapsed < 400) handleMapClick(e);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (state.phase === 'menu' && e.key === 'Enter') {
+    import('./game.js').then(m => m.startGame()).catch(() => {});
+    return;
+  }
+  if (state.phase !== 'playing') return;
+  const keyMap = {
+    '1': 'PowerPlant', '2': 'LaserTower', '3': 'FreezeTower', '4': 'RepelTower',
+    'q': 'NuclearPlant', 'Q': 'NuclearPlant',
+    'w': 'University', 'W': 'University',
+    'e': 'ResearchCenter', 'E': 'ResearchCenter',
+    'r': 'CheungKong', 'R': 'CheungKong',
+    'Escape': null
+  };
+  const type = keyMap[e.key];
+  if (type !== undefined) {
+    selectStructure(type);
+    e.preventDefault();
+  }
+});
+
+function positionTooltip(cx, cy) {
+  const tip = document.getElementById('tooltip');
+  const offsetX = 16;
+  const rect = tip.getBoundingClientRect();
+  let left = Math.min(cx + offsetX, window.innerWidth - rect.width - 8);
+  left = Math.max(8, left);
+  let top = cy - rect.height - 8;
+  if (top < 8) top = cy + 24;
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+}
+
+document.querySelectorAll('.build-btn[data-type]').forEach(btn => {
+  btn.addEventListener('click', () => selectStructure(btn.dataset.type));
+  btn.addEventListener('mouseenter', (e) => {
+    const tip = document.getElementById('tooltip');
+    const type = btn.dataset.type;
+    const cfg = getStructConfig(type);
+    if (!cfg) return;
+    document.getElementById('tooltip-title').textContent = cfg.title;
+    document.getElementById('tooltip-desc').textContent = btn.dataset.desc || '';
+    const powerStr = cfg.power > 0
+      ? `<span class="power-pos">+${cfg.power} Power</span>`
+      : `<span class="power-neg">${cfg.power} Power</span>`;
+    const costStr = `<span class="cost">${cfg.cost} HSI</span>`;
+    const reqStr = cfg.req ? ` <span class="req">Requires: ${cfg.req}</span>` : '';
+    document.getElementById('tooltip-stats').innerHTML = `${costStr} · ${powerStr}${reqStr}`;
+    tip.classList.remove('hidden');
+    positionTooltip(e.clientX, e.clientY);
+  });
+  btn.addEventListener('mousemove', (e) => positionTooltip(e.clientX, e.clientY));
+  btn.addEventListener('mouseleave', () => document.getElementById('tooltip').classList.add('hidden'));
+});
+
+document.getElementById('cancelBtn').addEventListener('click', () => selectStructure(null));
