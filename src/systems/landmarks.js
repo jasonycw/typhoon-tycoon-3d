@@ -156,9 +156,20 @@ const M = {
   // full-bright at night, when the white hull goes dark under night
   // lighting. Red port / green starboard (forward +X, up +Y, so right =
   // forward x up = +Z), white tail strobe.
-  navRed: new THREE.MeshBasicMaterial({ color: 0xff2a2a }),
-  navGreen: new THREE.MeshBasicMaterial({ color: 0x2aff5a }),
-  navWhite: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  // ROUND 10 — bigger AND brighter: at r 0.12/0.10 the lights were
+  // 2.6/2.2 px nominal at the 121-unit default camera, and the round-9
+  // night check could not clearly see them — a 2.5 px disc rasterizes to
+  // a ~1 px bright core, and ACES tone mapping (exposure 1.15) pulls a
+  // 1.0-valued red down to ~0.8 while red's low luminance (~0.21 of
+  // white) makes it fainter still. Colours are now x2 (values > 1 are
+  // legal THREE.Color floats; ACES maps 2.0 to ~0.93 output, so the dots
+  // stay saturated AND bright), and the radii are 0.19/0.16: 4.1/3.4 px
+  // nominal at 121 u (3.8-4.2 / 3.2-3.5 px across the 117-130 u orbit),
+  // so the bright core reads as a ~2-3 px dot. Plane scale and orbit
+  // are untouched (scale 1.0, 2.05 u / ~22 px at the default camera).
+  navRed: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a2a).multiplyScalar(2) }),
+  navGreen: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x2aff5a).multiplyScalar(2) }),
+  navWhite: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(2) }),
   // Round 4: airline livery (Cathay Pacific green — the HK carrier, reads
   // as "airline" from the default camera, not a white blob), reclamation
   // sand rim (artificial islands read as islands, not flat slabs), tunnel
@@ -774,17 +785,20 @@ function makePlane(mat, scale = 1) {
   const fin = new THREE.Mesh(finGeom, M.liveryGreen);
   fin.position.set(-0.78, 0.05, 0);
   g.add(fin);
-  // Navigation lights (round 9): red port / green starboard at the
-  // wingtips + a white tail strobe. Unlit, so they stay full-bright at
-  // night — the round-8 live check could not see the plane from the
-  // default camera at Night 22:00, when the white hull goes dark. At
-  // scale 1.0 each light is 0.24 u across (~2.5 px at the 121-unit
-  // default camera), three coloured dots spread over a ~22 px fuselage
-  // that read as an airliner after dark. They scale with the plane, so
-  // the parked plane (0.22) gets sub-pixel lights — harmless.
+  // Navigation lights (round 9, sizes/brightness round 10): red port /
+  // green starboard at the wingtips + a white tail strobe. Unlit, so they
+  // stay full-bright at night — the round-8 live check could not see the
+  // plane from the default camera at Night 22:00, when the white hull
+  // goes dark. Round 10: r 0.19/0.16 (was 0.12/0.10) and colours x2 (see
+  // M.navRed/navGreen/navWhite) — at scale 1.0 each wingtip light is
+  // 0.38 u across (4.1 px nominal at the 121-unit default camera, bright
+  // core ~2-3 px after rasterization/tonemapping), the strobe 0.32 u
+  // (3.4 px); three coloured dots spread over a ~22 px fuselage that
+  // read as an airliner after dark. They scale with the plane, so the
+  // parked plane (0.22) gets sub-pixel lights — harmless.
   for (const [mat, x, y, z, r] of [
-    [M.navRed, -0.35, 0.10, -1.0, 0.12], [M.navGreen, -0.35, 0.10, 1.0, 0.12],
-    [M.navWhite, -1.05, 0.05, 0, 0.10]
+    [M.navRed, -0.35, 0.10, -1.0, 0.19], [M.navGreen, -0.35, 0.10, 1.0, 0.19],
+    [M.navWhite, -1.05, 0.05, 0, 0.16]
   ]) {
     const light = new THREE.Mesh(G.sphere, mat);
     light.scale.setScalar(r);

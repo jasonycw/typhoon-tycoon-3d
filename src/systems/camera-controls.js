@@ -37,8 +37,23 @@ export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
 // 10-600), polar 31.1 deg (limit 83 deg), min terrain clearance 0.89,
 // nothing occludes (verified in /tmp/r6-airport/check.mjs). Strips
 // read ~225x55 px with ~112 px separation at 1920x1080.
-export const AIRPORT_POS = new THREE.Vector3(-9.6, 18, 8);
-export const AIRPORT_TGT = new THREE.Vector3(-9.6, 0.6, -2.5);
+// ROUND 10 — pose nudged so the bridge approach is fully in frame: the
+// round-9 live check found the approach cut by a bridge tower in the
+// lower-left corner. Verified numerically (/tmp/r10-workerc): at the
+// round-6/9 pose the first cable-stayed pylon's top sat at NDC x -0.85
+// (15% from the left edge, 1.14 — OFF frame — at 4:3) and the main deck
+// dived out the lower-left corner (deck centreline to NDC (-0.64,-0.66)
+// at t=0.4). The new pose pans the target 1.65 u west and pulls the
+// camera 1.4 u back/up: distance 21.5, polar 30.9 deg. Framing at 16:9 —
+// runways max|NDC| 0.25, east approach (stub deck + HKBCF + portals)
+// 0.44, west approach (western island + deck to t=0.4 + pylon 1) 0.65,
+// pylon-1 top at NDC (-0.61, 0.25), deck centreline to (-0.50,-0.56);
+// at 4:3 the west approach is 0.81, still in frame. The flying plane's
+// round-9 orbit (centre (-12,-11), rx 9 / rz 6, alt 12±2) is still 0/1440
+// in frame, and the parked plane still has 0/2116 samples on either
+// strip. The runways, bridge and plane orbit are untouched — camera only.
+export const AIRPORT_POS = new THREE.Vector3(-10.5, 19, 8.5);
+export const AIRPORT_TGT = new THREE.Vector3(-11.25, 0.6, -2.5);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the
