@@ -227,9 +227,34 @@ export function placeDefaultBuildings() {
 let previewGhost = null;
 let previewValid = false;
 let previewLastType = null;
+let previewGhostRadius = 0; // cfg.radius of the ghost's structure (for min-screen-size scaling)
+let previewRangeRing = null; // the ghost's true-scale tower range ring (never rescaled)
 let rangeRing = null;
 let rangeRingTimer = 0;
 let rangeRingBaseOpacity = 0.55;
+
+/** ROUND 7 — minimum screen size for the ghost: at Region (~550 units
+ *  out) a true-scale Power Plant footprint is ~6 px and invisible under
+ *  the cursor, even though placement itself works. Scale ONLY the
+ *  footprint core (footprint + outline ring) up so its on-screen
+ *  diameter is at least GHOST_MIN_PX; the tower range ring is true
+ *  scale by definition (it shows real coverage) and is never scaled.
+ *  Scale is >= 1 (never shrinks a close-up ghost) and capped at 8x.
+ *  Called from updatePreview (on pointer move) and from updatePlacement
+ *  every frame (so zooming without moving the pointer stays correct). */
+const GHOST_MIN_PX = 36;
+function rescalePreviewGhost() {
+  if (!previewGhost || !previewGhost.visible || previewGhostRadius <= 0) return;
+  const dist = camera.position.distanceTo(previewGhost.position);
+  if (dist <= 0) return;
+  const pxPerUnit = window.innerHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  // Visual extent of the core: the outline ring's outer diameter (2r + 0.2).
+  const corePx = (2 * previewGhostRadius + 0.2) * pxPerUnit;
+  const s = Math.min(8, Math.max(1, GHOST_MIN_PX / corePx));
+  previewGhost.children.forEach(child => {
+    if (child !== previewRangeRing) child.scale.setScalar(s);
+  });
+}
 
 function buildPreviewGhost(type) {
   const cfg = getStructConfig(type);
@@ -265,10 +290,12 @@ function buildPreviewGhost(type) {
     rr.rotation.x = -Math.PI / 2;
     rr.position.y = 0.08;
     group.add(rr);
+    previewRangeRing = rr; // true scale — rescalePreviewGhost() skips it
   }
 
   group.visible = false;
   scene.add(group);
+  previewGhostRadius = r;
   return group;
 }
 
@@ -283,6 +310,8 @@ function disposePreviewGhost() {
     if (child.geometry) child.geometry.dispose();
   });
   previewGhost = null;
+  previewRangeRing = null;
+  previewGhostRadius = 0;
 }
 
 export function clearPreviewGhost() {
@@ -310,6 +339,7 @@ function updatePreview(event) {
   const yPos = cfg.builtOn === 'land' ? Math.max(groundHeight(world.x, world.z), 0.05) : 0;
   previewGhost.position.set(world.x, yPos, world.z);
   previewGhost.visible = true;
+  rescalePreviewGhost(); // minimum screen size (see above)
   const valid = isPlacementValid(world.x, world.z, state.selectedType);
   const tintColor = valid ? 0x69f0ae : 0xff1744;
   previewGhost.children.forEach(child => {
@@ -347,6 +377,9 @@ function hideRangeRing() {
 }
 
 export function updatePlacement(dt) {
+  // Keep the ghost at minimum screen size while the camera moves
+  // (zooming without moving the pointer does not fire pointermove).
+  rescalePreviewGhost();
   if (rangeRingTimer > 0) {
     rangeRingTimer -= dt;
     // Pulse the ring opacity (no per-frame allocations)

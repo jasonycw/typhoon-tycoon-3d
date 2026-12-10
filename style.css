@@ -80,12 +80,17 @@ canvas { display: block; }
  * slow imperceptible fade (opacity 1 -> 0.38 spread over 20 s: still
  * 0.83 at 2 s, 0.64 at 5 s), so a live check watching a storm cover HK
  * saw a persistent red edge and no "flash then settle". The envelope
- * below is a STEP, not a fade: the full-strength flash holds ~0.75 s,
- * then drops to a 0.22 settled level by ~1.75 s and stays there — a
- * ~4.5x intensity step that is visible in a single glance. The tint
- * shadow itself is stronger (0.50) so the flash reads, while the settled
- * state (0.22 overlay x 0.50 shadow x 0.5-0.85 pulse = 0.06-0.09
- * effective) is a subdued warning shimmer, not a red haze.
+ * below is a STEP, not a fade: the full-strength flash holds ~2 s,
+ * then drops to a 0.22 settled level by ~2.5 s and stays there — a
+ * ~4.5x intensity step that is visible in a single glance. ROUND 7:
+ * the round-6 hold was only 0.75 s (15% of the 5 s animation), far
+ * shorter than the live check's screenshot interval (seconds) in a
+ * throttled browser, so no strong red edge was ever captured — only
+ * the settled shimmer / natural dusk darkening. The hold is now 40%
+ * of the animation (2.0 s), the step-down complete at 50% (2.5 s).
+ * The tint shadow itself is stronger (0.50) so the flash reads, while
+ * the settled state (0.22 overlay x 0.50 shadow x 0.5-0.85 pulse =
+ * 0.06-0.09 effective) is a subdued warning shimmer, not a red haze.
  * The envelope restarts on every fresh showing: the trigger hides the
  * element (display:none) when no storm covers HK, and re-showing an
  * element restarts its CSS animation from 0%. It does NOT restart
@@ -97,7 +102,7 @@ canvas { display: block; }
  * dwell fix, another worker). */
 #dangerOverlay { position: fixed; inset: 0; z-index: 20; pointer-events: none; animation: dangerSettle 5s linear forwards; }
 #dangerOverlay.hidden { display: none; }
-@keyframes dangerSettle { 0% { opacity: 1; } 15% { opacity: 1; } 35% { opacity: 0.22; } 100% { opacity: 0.22; } }
+@keyframes dangerSettle { 0% { opacity: 1; } 40% { opacity: 1; } 50% { opacity: 0.22; } 100% { opacity: 0.22; } }
 #dangerTint { position: absolute; inset: 0; box-shadow: inset 0 0 70px 16px rgba(255, 23, 68, 0.50); animation: dangerPulse 1.1s ease-in-out infinite; }
 #dangerOverlay.critical #dangerTint { box-shadow: inset 0 0 90px 26px rgba(255, 0, 40, 0.65); animation-duration: 0.8s; }
 @keyframes dangerPulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 0.85; } }

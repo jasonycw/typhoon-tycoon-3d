@@ -47,7 +47,7 @@ import { groundHeight } from '../world/map.js';
 //                 apart (real ~1.15 u; 2.0 keeps the terminal + parked
 //                 plane clear of the strips and reads as TWO strips at the
 //                 121-unit default camera — readability exaggeration,
-//                 like the 0.95 u strip width vs the real 0.05 u),
+//                 like the 1.15 u strip width vs the real 0.05 u),
 //                 terminal between them + control tower + apron.
 //                 (Real HKIA has had a third runway since Nov 2024; the
 //                 game keeps the classic two-runway layout.)
@@ -69,12 +69,14 @@ import { groundHeight } from '../world/map.js';
 //   Boats         harbour loop z 1.2..2.2, x -5..5; estuary loop
 //                 x -19..-15, z 0..4 (passes under the bridge deck).
 //   Plane         holding circle around the airport, radius 9, altitude
-//                 2.5 (north leg) .. 7 (south leg). Airliner rebuilt
+//                 4 (north leg) .. 8 (south leg). Airliner rebuilt
 //                 round 4: tapered nose/tail, swept tapered wings with
 //                 dihedral, tailplane, fin, under-wing engines, Cathay
-//                 green livery — overall 4.3 u long, 4.1 u span at flying
-//                 scale 2.0 (~40 px at the 121-unit default camera;
-//                 a true-scale 747 would be 0.06 u = sub-pixel).
+//                 green livery — overall 3.2 u long, 3.0 u span at flying
+//                 scale 1.5 (~30 px at the 121-unit default camera;
+//                 a true-scale 747 would be 0.06 u = sub-pixel). Round 7:
+//                 was scale 2.0 / 2.5..7 u — it crossed the ?shot=airport
+//                 sightline as a ~336 px white slab.
 
 export let landmarksGroup = null;
 
@@ -429,76 +431,81 @@ const RUNWAY_SEP = 2.0; // was 1.5: the two strips read as TWO at the 121-unit d
  *  ~5x the z-fight threshold); no two visible horizontal faces share a
  *  height. (Undersides that coincide — e.g. the hall base inside the
  *  apron slab — face down and are never seen from above the horizon.)
- *  ROUND 6 — why round 5 STILL showed no runways live (verified with
- *  real three.js projection, /tmp/r6-airport/check.mjs): the position is
- *  still right (terrainHeight at all 8 strip corners sea; the satellite
- *  texture's pale streak ~2-4 u north is a diagonal shoal/warp smear with
- *  no runway pattern, and it is submerged under the opaque ocean anyway
- *  — terrainHeight -0.25 there — so it cannot be the cause, and there is
- *  no better texture reference to move to). The causes are size and
- *  clutter: (1) at the default camera each strip is only 33 x 3.7 px and
- *  the white markings are 0.3-0.5 px — sub-pixel, so the strips read as
- *  two thin dark scratches, not runways; (2) from ?shot=hk the runways
- *  are seen nearly end-on (axis 19 deg off the view direction, length
- *  foreshortened x0.33) AND the east tunnel portal frame (1.65 wide x
- *  2.25 tall, at (-7.1,-2.0), 0.11 u from the harbour-camera sightline)
- *  projects to 118 x 149 px overlapping 58% of the north strip's bbox
- *  and 74% of the south strip's, with the west portal (on the platform)
- *  and the terminal hall covering more — the strips are shredded into
- *  fragments between vertical elements (the bridge itself is NOT moved:
- *  verified good, and the portals are part of it). Fix: strips 3.6 x
- *  0.95 (default camera ~38 x 6 px), separation 2.0 (~14 px), markings
- *  widened past 1 px at the default camera (centreline 0.20, edge lines
- *  0.16), platform widened to 3.4 so the strips fit with margin. Heights
- *  unchanged (strip top 0.645, platform top 0.55, still above the 0.52
- *  storm crest); the terminal, tower and parked plane still fit between
- *  the widened strips (inner edges now +-0.525; hall half-depth 0.35,
- *  parked wingspan half 0.45). */
+ *  ROUND 7 — why round 6 STILL read inverted live (verified with real
+ *  three.js projection + a replication of the three.js Lambert/ACES
+ *  path, /tmp/r7-workerc/check.mjs): the strip MATERIAL was never the
+ *  problem — 0x20262b asphalt under the game's golden-hour sun/hemi/
+ *  ambient/fill renders RGB(11,13,17), near-black, and the strip mesh
+ *  does use M.asphalt. The defect was white COVERAGE: centreline
+ *  0.20 + edge lines 0.16 + threshold bars 0.16x0.24 covered 56% of
+ *  each strip, so at any distance the rasterizer averaged the strip to
+ *  ~RGB(218) — white/grey — and the dark asphalt bands between the
+ *  white lines read as "black markings" on it, exactly the round-6
+ *  live report. The pale platform (renders ~RGB(149)) dominating the
+ *  island reinforced the misread. Fix: strips 3.6 x 1.15 (default
+ *  camera ~39 x 8 px, Top ~119 x 38 px, airport ~223 x 74 px),
+ *  markings thinned to a real runway's proportion — centreline 0.12,
+ *  edge lines 0.08, threshold bars 0.12x0.20, white now ~23% of the
+ *  strip — so the strip averages dark at distance and reads as black
+ *  asphalt with thin white lines up close. Heights unchanged (strip
+ *  top 0.645, platform top 0.55, still above the 0.52 storm crest);
+ *  the terminal, tower and parked plane still fit between the widened
+ *  strips (inner edges now +-0.425; hall half-depth 0.35, parked
+ *  wingspan half 0.30 at the new 0.30 scale). The flying plane is
+ *  also smaller/higher (scale 1.5, 4..8 u) — at scale 2.0 it crossed
+ *  the ?shot=airport sightline ~16 units out as a ~336 px white
+ *  slab, the "GIANT white plane" in the round-6 report. */
 function buildRunway(cx, cz) {
   const g = new THREE.Group();
   g.position.set(cx, 0, cz);
   g.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(g);
   const strip = new THREE.Mesh(G.box, M.asphalt);
-  strip.scale.set(RUNWAY_LEN, 0.10, 0.95);
+  strip.scale.set(RUNWAY_LEN, 0.10, 1.15);
   strip.position.y = 0.595; // spans 0.545..0.645: bottom embedded 0.005
   // into the platform (no coplanar face), top 0.095 proud of it
   g.add(strip);
   // Threshold bars at both ends (4 bars each, inside the strip width:
-  // span +-0.45 vs strip half-width 0.475)
+  // span +-0.43 vs strip half-width 0.575)
   for (const end of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
       const bar = new THREE.Mesh(G.box, M.runwayMark);
-      bar.scale.set(0.16, 0.03, 0.24);
+      bar.scale.set(0.12, 0.03, 0.20);
       bar.position.set(end * (RUNWAY_LEN / 2 - 0.3), 0.67, -0.33 + i * 0.22);
       g.add(bar);
     }
   }
-  // Centreline dashes (0.01 clear of the strip top 0.645; 0.20 wide so
-  // they are ~1.3 px, not sub-pixel, at the 121-unit default camera)
+  // Centreline dashes (0.01 clear of the strip top 0.645; 0.12 wide so
+  // they are ~4 px at Top, ~8 px at ?shot=airport — thin white lines on
+  // black asphalt, not a white field. ROUND 7: the old 0.20-wide dashes
+  // + 0.16 edge lines + 0.16x0.24 bars covered 56% of the strip, so at
+  // any distance the rasterizer averaged the strip to mid-grey/white
+  // and the dark bands read as "black markings" — exactly the round-6
+  // live report. White is now ~23% of the strip.)
   for (let i = 0; i < 5; i++) {
     const dash = new THREE.Mesh(G.box, M.runwayMark);
-    dash.scale.set(0.5, 0.03, 0.20);
+    dash.scale.set(0.35, 0.03, 0.12);
     dash.position.set(-1.2 + i * 0.6, 0.67, 0);
     g.add(dash);
   }
-  // Edge lines: long white strips along both runway edges — the outline
-  // that makes the strip read as a runway at 100+ units. 0.16 wide
-  // (~1 px at the default camera); spans z 0.28..0.44, inside the 0.475
-  // half-width.
+  // Edge lines: thin white strips along both runway edges — the outline
+  // that makes the strip read as a runway at 100+ units. 0.08 wide
+  // (~2.6 px at Top, ~5 px at ?shot=airport); spans z 0.42..0.50,
+  // inside the 0.575 half-width.
   for (const side of [-1, 1]) {
     const edge = new THREE.Mesh(G.box, M.runwayMark);
-    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.16);
-    edge.position.set(0, 0.67, side * 0.36);
+    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.08);
+    edge.position.set(0, 0.67, side * 0.46);
     g.add(edge);
   }
-  // Edge lights (on the strip now, z +-0.42 inside the 0.475 half-width,
-  // sitting on the edge lines as real runway edge lights do)
+  // Edge lights (just outside the edge lines, still on the strip:
+  // z +-0.52 inside the 0.575 half-width, sitting on the asphalt as
+  // real runway edge lights do)
   for (let i = 0; i < 8; i++) {
     for (const side of [-1, 1]) {
       const lamp = new THREE.Mesh(G.sphere, M.lamp);
       lamp.scale.setScalar(0.06);
-      lamp.position.set(-1.4 + i * 0.4, 0.67, side * 0.42);
+      lamp.position.set(-1.4 + i * 0.4, 0.67, side * 0.52);
       g.add(lamp);
     }
   }
@@ -513,8 +520,8 @@ function buildAirport() {
   // a dark reclaimed platform against the sea. Both sit clear of the
   // seabed at -0.19..-0.30 underneath; the rim's bottom (-0.05) is below
   // the waterline, so no floating gap. ROUND 6: widened from 2.8/2.4 to
-  // 3.6/3.4 so the 0.95-wide strips at 2.0 separation fit with margin
-  // (strip outer edges +-1.475 vs platform half-width 1.7); length kept
+  // 3.6/3.4 so the strips at 2.0 separation fit with margin
+  // (round-7 strip outer edges +-1.575 vs platform half-width 1.7); length kept
   // at 4.8/4.4 so the platform's NE corner stays clear of the HKBCF
   // island (west edge x -6.7) and the stub deck still lands just off the
   // platform's east edge, as in round 5. Whole enlarged footprint is
@@ -531,9 +538,9 @@ function buildAirport() {
   const plat = box(4.4, 0.3, 3.4, M.concrete, cx, 0.40, cz);
   plat.rotation.y = RUNWAY_ANGLE;
   // Apron slab under the terminal, between the runways (0.56..0.62, 0.01
-  // clear of the platform top 0.55; narrowed to 0.9 so it does not
-  // overlap the widened 0.95 runway strips — inner strip edges +-0.525).
-  const apron = box(2.2, 0.06, 0.9, M.asphalt, cx, 0.59, cz);
+  // clear of the platform top 0.55; narrowed to 0.8 so it does not
+  // overlap the widened 1.15 runway strips — inner strip edges +-0.425).
+  const apron = box(2.2, 0.06, 0.8, M.asphalt, cx, 0.59, cz);
   apron.rotation.y = RUNWAY_ANGLE;
   // Two parallel runways, offset perpendicular to the runway axis.
   // Axis u = (cos19, -sin19) = (0.946, -0.326); south perpendicular
@@ -571,8 +578,13 @@ function buildAirport() {
   towerLamp.position.set(tx, 2.98, tz);
   landmarksGroup.add(towerLamp);
   // Parked plane at the terminal's west end, between the runways.
-  const parked = makePlane(M.hullWhite, 0.45);
-  parked.position.set(cx - 1.6 * 0.946, 0.58, cz + 1.6 * 0.326);
+  // ROUND 7: scale 0.45 -> 0.30 and moved 0.3 u toward the terminal
+  // (along-axis -1.6 -> -1.3): at 0.45 its 0.9 u span nearly touched
+  // the inner strip edges and it sat over the strips' west ends on the
+  // ?shot=airport sightline; at 0.30 it is ~40 px at the airport
+  // camera, wingspan half 0.30 clear of the inner strip edges +-0.425.
+  const parked = makePlane(M.hullWhite, 0.30);
+  parked.position.set(cx - 1.3 * 0.946, 0.58, cz + 1.3 * 0.326);
   parked.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(parked);
 }
@@ -739,9 +751,14 @@ export function initLandmarks() {
   addBoat(M.hullWhite, 1.0, [[2, 5.5], [6, 4.5], [6, 7], [2, 7]], 0.9, 0.1);
 
   // Airliner on a holding / approach pattern around the airport.
-  // Scale 2.0: fuselage 4.1 u, wingspan 4.1 u — ~40 px at the 121-unit
-  // default camera, so the silhouette + green livery read as a plane.
-  plane = makePlane(M.hullWhite, 2.0);
+  // Scale 1.5: fuselage 3.1 u, wingspan 3.0 u — ~30 px at the 121-unit
+  // default camera, so the silhouette + green livery still read as a
+  // plane. ROUND 7: was 2.0 (4.1 u, ~40 px at default) — on the south
+  // leg it crossed the ?shot=airport sightline ~16 units out as a
+  // ~336 px white slab, the "GIANT white plane" blocking the runways
+  // in the round-6 live report. 1.5 keeps the read at default while
+  // the crossing is a modest plane, not a wall of white.
+  plane = makePlane(M.hullWhite, 1.5);
   plane.rotation.order = 'YXZ'; // yaw, then bank into the turn
   const lamp = new THREE.Mesh(G.sphere, M.lamp);
   lamp.scale.setScalar(0.12);
@@ -774,15 +791,18 @@ export function updateLandmarks(dt) {
     b.mesh.rotation.z = Math.sin(clock * 1.8 + nz) * 0.02;
   }
 
-  // Plane: elliptical holding circle, low (2.5) on the north leg,
-  // climbing to 7 on the south leg, banked into the turn
+  // Plane: elliptical holding circle, low (4) on the north leg,
+  // climbing to 8 on the south leg, banked into the turn. ROUND 7:
+  // was 2.5..7 — the 2.5 south leg put the plane right on the
+  // ?shot=airport sightline at close range; 4..8 keeps it above the
+  // runway view while it still reads as low traffic at default.
   if (plane) {
     planeAngle += dt * 0.11;
     const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
     const rx = 9, rz = 7;
     const px = cx + Math.cos(planeAngle) * rx;
     const pz = cz + Math.sin(planeAngle) * rz;
-    const h = 4.75 + Math.sin(planeAngle) * 2.25; // 2.5 south .. 7.0 north
+    const h = 6.0 + Math.sin(planeAngle) * 2.0; // 4.0 south .. 8.0 north
     plane.position.set(px, h, pz);
     // Forward is +X: yaw = atan2(-vz, vx) of the velocity (-sin·rx, cos·rz)
     const heading = Math.atan2(-Math.cos(planeAngle) * rz, -Math.sin(planeAngle) * rx);
