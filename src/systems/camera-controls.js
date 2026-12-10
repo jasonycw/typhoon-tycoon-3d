@@ -52,8 +52,47 @@ export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
 // round-9 orbit (centre (-12,-11), rx 9 / rz 6, alt 12±2) is still 0/1440
 // in frame, and the parked plane still has 0/2116 samples on either
 // strip. The runways, bridge and plane orbit are untouched — camera only.
-export const AIRPORT_POS = new THREE.Vector3(-10.5, 19, 8.5);
-export const AIRPORT_TGT = new THREE.Vector3(-11.25, 0.6, -2.5);
+// ROUND 11 — the round-10 framing was scoped wrong, not just short: it
+// verified only pylon-1 and the deck to t=0.4. Re-derived from the REAL
+// geometry (/tmp/r11-workerb/check.mjs, FOV 45, extremal points — pylon
+// column tops AND bases, runway corners, deck edges every t=0.02):
+// pylon-1 IS in frame at every aspect (cap top NDC (-0.59..-0.29, 0.25)
+// at 1920x959) — it was never the cropped tower. The cropped tower is
+// PYLON-2 (t=0.55): its top sits at NDC x -1.02..-1.06, OFF the left edge
+// at ALL three aspects (2.002, 16:9, 4:3), its base at (-0.56,-0.93)
+// hard against the bottom edge, and the deck dives out the lower-left
+// corner at t≈0.60 (edge NDC (-0.68,-1.01)); pylon-3 (t=0.8) is at
+// x -1.84..-0.89, y -1.45..-1.07 and the terminus island at
+// (-1.57..-1.14, -2.18..-1.52) — entirely out of frame. The wider
+// 1920x959 viewport (aspect 2.0) could not save pylon-2: it is a full
+// frame-width outside the horizontal FOV, not a marginal crop.
+// The fix is a NEW pose, not a nudge: a full-azimuth grid search
+// (/tmp/r11-workerb/search2.mjs + refine.mjs, target/phi/polar/distance,
+// required = ALL pylon extremals + both runway corners + portals +
+// islands + terminus + whole deck t=0..1 inside |NDC|<=0.85 at 4:3,
+// the binding aspect) proves no pose within 8 u of the round-10 camera
+// fits with margin (best max|NDC| 0.928, i.e. on the frame edge). The
+// feasible family is steep (polar 25-30 deg) and south of the bridge
+// centroid at D≈28-33. Chosen pose — due south, target on the ground at
+// the bridge centroid (-17, 0, 6), D=31, polar 25 deg (limits 10-600 /
+// 0-83 deg — no clamping; snapToPreset lands exactly here):
+// framing at 4:3 (worst aspect; NDC y is aspect-independent) — pylon-1
+// cap top (0.01..0.12, 0.78), pylon-2 (x -0.27..-0.13, y 0.00..0.50),
+// pylon-3 (x -0.59..-0.36, y -0.25..0.19), runways x 0.27..0.52,
+// y 0.45..0.68, terminus x -0.73..-0.49, y -0.52..-0.27, whole deck
+// x -0.64..0.32, y -0.44..0.63 — max|NDC| 0.78, everything in frame with
+// margin at 2.002 / 16:9 / 4:3 (full tables in /tmp/r11-workerb/
+// verify.mjs). Flying plane still OUT of frame: min NDC y 1.582 over
+// 1440 orbit samples x 18 extremal points (exact YXZ rotation), parked
+// plane 0 samples on either strip, at all three aspects. TRADE-OFF,
+// stated plainly: this is now a WIDE establishing shot (airport +
+// whole bridge), not the round-6/10 close-up — the runways read
+// 118x35 px at 1920x959 (was 196x58). That is the price of fitting a
+// 20 u bridge at 4:3; the close-up framing and the all-pylons framing
+// cannot both hold. The runways, bridge and plane orbit are untouched —
+// camera only.
+export const AIRPORT_POS = new THREE.Vector3(-17, 28.1, 19.1);
+export const AIRPORT_TGT = new THREE.Vector3(-17, 0, 6);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the

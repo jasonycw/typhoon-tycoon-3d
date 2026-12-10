@@ -167,9 +167,25 @@ const M = {
   // nominal at 121 u (3.8-4.2 / 3.2-3.5 px across the 117-130 u orbit),
   // so the bright core reads as a ~2-3 px dot. Plane scale and orbit
   // are untouched (scale 1.0, 2.05 u / ~22 px at the default camera).
-  navRed: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a2a).multiplyScalar(2) }),
-  navGreen: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x2aff5a).multiplyScalar(2) }),
-  navWhite: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(2) }),
+  // ROUND 11 — still marginal at the default camera at night: 3.6/3.1 px
+  // nominal at the live 1920x959 viewport (9.57 px/u at 121 u), bright
+  // core ~2 px after rasterization — not clearly identifiable as red /
+  // green dots on a ~20 px plane. Modest boost only, per the round-11
+  // brief: radii 0.19 -> 0.26 / 0.16 -> 0.22 (+37%) and colours x2 ->
+  // x3 (ACES maps 3.0 to ~0.97, still saturated). New nominal sizes at
+  // the default camera: wingtip 4.97 px / strobe 4.21 px at 1920x959
+  // (5.60 / 4.74 px at 1920x1080), 4.79-5.14 / 4.05-4.35 px across the
+  // 117.2-125.7 u orbit — bright core ~3-4 px. Close-range check: at Top
+  // (39.6 u) the wingtip is 15.2 px on a 60 px plane — a clearly visible
+  // dot, not a blob (the old 11.1 px already read well there); at the
+  // airport camera the flying plane is out of frame anyway, and the
+  // parked plane (0.22 scale) gets sub-pixel lights. Stopped here
+  // deliberately: a bigger radius would start to blob at Top. Plane
+  // scale and orbit are untouched (scale 1.0, 2.05 u / ~20 px at the
+  // default camera, 1920x959).
+  navRed: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a2a).multiplyScalar(3) }),
+  navGreen: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x2aff5a).multiplyScalar(3) }),
+  navWhite: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(3) }),
   // Round 4: airline livery (Cathay Pacific green — the HK carrier, reads
   // as "airline" from the default camera, not a white blob), reclamation
   // sand rim (artificial islands read as islands, not flat slabs), tunnel
@@ -796,9 +812,15 @@ function makePlane(mat, scale = 1) {
   // (3.4 px); three coloured dots spread over a ~22 px fuselage that
   // read as an airliner after dark. They scale with the plane, so the
   // parked plane (0.22) gets sub-pixel lights — harmless.
+  // Round 11: r 0.26/0.22, colours x3 (see M.navRed/navGreen/navWhite)
+  // — wingtip 0.52 u across (4.97 px nominal at 121 u / 1920x959,
+  // 5.60 px at 1920x1080; 4.79-5.14 px across the 117.2-125.7 u orbit),
+  // strobe 0.44 u (4.21 / 4.74 px), bright core ~3-4 px. At Top (39.6 u)
+  // the wingtip is 15.2 px on a 60 px plane — a visible dot, not a blob.
+  // Plane scale and orbit untouched (scale 1.0).
   for (const [mat, x, y, z, r] of [
-    [M.navRed, -0.35, 0.10, -1.0, 0.19], [M.navGreen, -0.35, 0.10, 1.0, 0.19],
-    [M.navWhite, -1.05, 0.05, 0, 0.16]
+    [M.navRed, -0.35, 0.10, -1.0, 0.26], [M.navGreen, -0.35, 0.10, 1.0, 0.26],
+    [M.navWhite, -1.05, 0.05, 0, 0.22]
   ]) {
     const light = new THREE.Mesh(G.sphere, mat);
     light.scale.setScalar(r);
