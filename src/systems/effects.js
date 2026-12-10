@@ -363,15 +363,38 @@ export function clearSmokeParticles() {
 }
 
 export function updateEffects(dt) {
+  // ROUND 7 — VISUAL DT CLAMP + SPAWN-FRAME GUARANTEE: game.js calls
+  // updateEffects with the game dt, capped at 1.0 s/frame — at the
+  // verification browser's ~2 s/frame a 0.45 s beam (0.35 s muzzle /
+  // impact flashes, 0.7 s fireball) spawned in updateTowers was aged a
+  // full 1.0 s by the updateEffects call later in the SAME frame and
+  // culled before any render — beams were spawned and died unseen
+  // (worker B proved the damage works; only the visuals never
+  // survived to a frame). Two changes, both visual-only (no gameplay
+  // state lives here):
+  // (1) age/motion run on at most 0.25 s per frame — the same visual-dt
+  // cap game.js already uses for boats/clouds/planes (rawDt) — so a
+  // long frame can never skip an effect past its whole life;
+  // (2) an effect is never aged on the frame it spawned (its _seen
+  // flag is set instead), so every effect is rendered at least once at
+  // full strength, however short its life. A 0.45 s beam now renders
+  // in 2 frames at 2 s/frame (spawn frame + one more); at full rate
+  // the clamp never engages and the skip adds at most one ~16 ms frame.
+  // dt == 0 (paused/menu) still freezes everything, as before.
+  dt = Math.min(dt, 0.25);
   for (let i = effects.length - 1; i >= 0; i--) {
     const e = effects[i];
-    e.life -= dt;
-    if (e.life <= 0) {
-      scene.remove(e.mesh);
-      e.mat.dispose();
-      if (e.geom && !_sharedGeoms.has(e.geom)) e.geom.dispose();
-      effects.splice(i, 1);
-      continue;
+    if (!e._seen) {
+      e._seen = true; // spawn frame: render at full strength, age from next frame
+    } else {
+      e.life -= dt;
+      if (e.life <= 0) {
+        scene.remove(e.mesh);
+        e.mat.dispose();
+        if (e.geom && !_sharedGeoms.has(e.geom)) e.geom.dispose();
+        effects.splice(i, 1);
+        continue;
+      }
     }
     const ratio = e.life / e.maxLife;
     e.mat.opacity = (e._baseOpacity ?? 1) * ratio;

@@ -14,7 +14,7 @@ import { placeDefaultBuildings, updatePlacement, clearPreviewGhost } from './pla
 import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
 import { setStormMood, updateSky, updateLightning } from '../world/sky.js';
-import { initSeasons, updateSeasons, resetSeasons } from './seasons.js';
+import { initSeasons, updateSeasons, resetSeasons, getPlayingWallSeconds } from './seasons.js';
 import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, endIntro } from './camera-controls.js';
 import { createMap } from '../world/map.js';
 import { createSky } from '../world/sky.js';
@@ -32,6 +32,40 @@ initUIControls();
 
 // ==================== HSI UPDATE ====================
 const hsiDisplayEl = document.getElementById('hsiDisplay');
+
+// ROUND 7 — WALL-CLOCK STEP FOR HSI (same shape as enemies.js gameStep /
+// towers.js towerStep, but on the SHARED playing-wall heartbeat from
+// seasons.js instead of a private performance.now() anchor): gameLoop dt
+// is capped at 1.0 s, so at the verification browser's ~2 s/frame
+// updateHSI ran at half wall pace — passive income (+150/s) halved
+// (hurts the player) while the proximity drain halved too (helps), and
+// both desynced from the years/enemies/towers, which all run on wall
+// time. hsiStep returns the heartbeat seconds since the last updateHSI
+// call, x timeScale (2x must accrue twice as fast per real second, as
+// the years do), capped at 5.0 s like B's helpers. At full rate
+// (step <= 0.06 s) it returns the game's dt exactly, so slow-mo and
+// full-rate play are bit-identical. The heartbeat only advances while
+// phase is 'playing' (seasons.js gates it), so paused time banks 0 —
+// a private anchor would bank short pauses (< 5 s) instead. NO
+// DOUBLE-COUNTING: updateYears reads the same heartbeat through its
+// own anchor (two systems reading one clock, not one step spent
+// twice), enemies/towers use their own private anchors for their own
+// systems, and updateHSI is the only consumer of hsiStep. The game
+// dt cap stays 1.0 s for everything else (construction, earthquakes,
+// buildings); only HSI moves to wall pace. Verified by arithmetic
+// model /tmp/r7-workerc/followup.mjs: 20 wall-s at 2 s/frame gives
+// +2850 HSI (truth +3000; the 150 is the one-time first-frame anchor)
+// vs +1500 before; full-rate 20 s is +3000 before and after; a 3 s
+// pause mid-game banks 0.
+let _lastHsiWall = -1; // getPlayingWallSeconds() at the last updateHSI call
+function hsiStep(dt) {
+  const nowWall = getPlayingWallSeconds();
+  let step = 0;
+  if (_lastHsiWall >= 0 && nowWall >= _lastHsiWall) step = nowWall - _lastHsiWall;
+  _lastHsiWall = nowWall;
+  if (step <= 0.06) return dt; // full-rate / first frame: use the game's dt
+  return Math.min(step * (state.timeScale || 1), 5.0); // throttled: wall pace
+}
 
 function updateHSI(dt) {
   if (state.phase !== 'playing') return;
@@ -182,6 +216,7 @@ function watchCombat(rawDt) {
 // ==================== GAME LOOP ====================
 function gameLoop() {
   requestAnimationFrame(gameLoop);
+  const rawElapsed = clock.getDelta(); // uncapped real seconds since last frame
   // AUTO-PAUSE BACKSTOP (round 7): the visibilitychange handler below is
   // the primary trigger, but the round-6 live check showed the game
   // advancing ~1 year while hidden before pausing — the event did not
@@ -196,7 +231,21 @@ function gameLoop() {
   // because updateSeasons only accumulates the playing-wall heartbeat
   // while phase is 'playing' and updateYears only runs while playing.
   // No auto-resume: the game stays paused until the player resumes.
-  if (document.hidden && state.phase === 'playing') togglePause();
+  // GAP HOLE (round-7 follow-up, verified by arithmetic model
+  // /tmp/r7-workerc/followup.mjs): the hidden check above only fires
+  // on a frame where document.hidden is true — but if rAF is fully
+  // stopped while hidden AND the event never fired, the first frame
+  // after return sees a VISIBLE document with a 30 s+ gap, and
+  // updateSeasons banks the whole gap into the heartbeat before
+  // updateYears consumes it (a full year jump on return). So the guard
+  // also fires on any single frame gap over 5 s — the same threshold
+  // B's wall-step helpers use to re-anchor instead of banking — which
+  // pauses BEFORE updateSeasons runs, so the gap contributes zero
+  // everywhere (enemies/towers also re-anchor past 5 s; updateYears'
+  // step is 0 because the heartbeat never advanced). At the
+  // verification browser's ~2 s/frame the threshold never false-fires;
+  // it only ever trips on a genuine freeze / hidden interval.
+  if (state.phase === 'playing' && (document.hidden || rawElapsed > 5)) togglePause();
   // WALL-CLOCK DT (round 6): the old `Math.min(0.05, clock.getDelta())`
   // silently discarded real time whenever a frame took longer than
   // 50 ms, so under a throttled / occluded tab (~1 fps, as the
@@ -216,15 +265,14 @@ function gameLoop() {
   // the HSI drain runs at full wall pace. 1.0 s keeps every game-loop
   // consumer in step with the enemy/tower helpers (all linear in dt;
   // updateYears deliberately ignores dt, updateBuildings only spins
-  // dishes and smoke timers). Longer gaps are the visibilitychange
-  // auto-pause below, not the clamp. Paused (or menu / end screens):
+  // dishes and smoke timers). Longer gaps are the auto-pause guard
+  // above, not the clamp. Paused (or menu / end screens):
   // game dt is 0 — frozen, like the pause button. The visual dt stays
   // clamped at 0.25 s (boats, clouds and planes must not teleport
   // after a restore). The year timer and day clock are untouched:
   // updateYears() and updateSeasons() run on their own wall anchors and
   // ignore this dt, so the kill slow-mo still slows combat without
   // slowing the years, exactly as round 5 arranged.
-  const rawElapsed = clock.getDelta(); // uncapped real seconds since last frame
   const rawDt = Math.min(0.25, rawElapsed); // visual dt (boats, clouds, planes…)
   // Slow-mo dips the effective time scale to ~0.35 for 0.6s real time after
   // a kill, then restores the player's own 1x/2x setting untouched.
@@ -261,7 +309,7 @@ function gameLoop() {
     updateTowers(dt);
     updateBuildings(dt);
     watchCombat(rawDt);
-    updateHSI(dt);
+    updateHSI(hsiStep(dt)); // wall-clock step (see hsiStep above), not the 1.0 s-capped dt
     if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
     updateEffects(dt);
     updatePlacement(dt);
