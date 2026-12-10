@@ -14,8 +14,21 @@ import { setEnvironment } from '../world/sky.js';
 // change speed as the game progresses. A fixed 48 s cycle is steady and
 // readable: dawn ~4 s, day ~16 s, dusk ~4 s, night ~24 s, ~10 full days
 // across the 20-year game, and the player sees the sky change within
-// seconds of starting. The cycle runs on real time (rawDt) so slow-mo
-// kills and the 2x speed toggle do not warp it; it freezes while paused.
+// seconds of starting.
+//
+// WALL CLOCK, NOT FRAME DELTA (round-4 fix): the cycle used to advance by
+// the frame delta passed in from game.js — rawDt = min(0.05,
+// clock.getDelta()). That silently discards time whenever a frame takes
+// longer than 50 ms, so under a throttled / occluded tab the clock ran far
+// slower than real time: at ~0.67 fps each 1.5 s frame contributed 0.05 s,
+// i.e. 1/30 real time — exactly the round-3 live finding (60 s real = 1
+// game-hour, a full day = 24 min). updateSeasons() now advances dayTime
+// from performance.now() instead, so the cycle is a true 48 s of wall time
+// however slow the frames are (one step is capped at 5 s so a backgrounded
+// tab returns without teleporting the sun), and it is unaffected by the 1x
+// / 2x speed toggle and the kill slow-mo, which only scale the gameplay dt.
+// It still freezes while paused (by design — the pause flag resets the
+// wall-clock anchor on resume, so no time is banked while paused).
 //
 // SEASON MAPPING (year -> season, (year - 1) % 4; year 0 / menu = Spring):
 //   years 1, 5, 9, 13, 17  -> Spring   (fresh green)
@@ -27,6 +40,15 @@ import { setEnvironment } from '../world/sky.js';
 // (the terrain material multiplies its map texture by .color, so tinting
 // it re-colours the whole region without touching map.js). Season colours
 // blend over ~3 s at a year change instead of snapping.
+//
+// TERRAIN TINT STRENGTH (round 4): the round-3 tints were all pale and
+// close together (spring 0xc2e6ae vs winter 0xc9d6e8 differ by ~0.05 per
+// channel), so over the already strongly coloured map texture the seasons
+// barely read — the HUD rotated but the land did not. The round-4 tints
+// are hue-separated (green -> gold -> rust -> cold blue-grey) while every
+// channel stays >= 0.35 and luminance stays >= ~0.65, so the incoming
+// satellite imagery keeps its structure and hue and only shifts
+// seasonally; nothing is crushed to black or bleached to white.
 //
 // NIGHT READABILITY: at night the sun light becomes pale moonlight
 // (intensity 0.15, never below 0.12 even in a storm), hemisphere 0.30 and
@@ -42,10 +64,10 @@ import { setEnvironment } from '../world/sky.js';
 export const DAY_LENGTH = 48; // seconds per full day/night cycle
 
 export const SEASONS = [
-  { name: 'Spring', icon: '🌸', terrain: 0xc2e6ae, skyTop: 0x4a90d8, skyHor: 0xc4e6f2, sun: 0xffe9b8, fog: 0xa8c8d8, hemiSky: 0xcfe0ff, sunI: 1.0, fogNear: 80, fogFar: 2000 },
-  { name: 'Summer', icon: '🌻', terrain: 0xffe9b0, skyTop: 0x3a7cc8, skyHor: 0xd8e8e8, sun: 0xfff2cc, fog: 0xb8c8c0, hemiSky: 0xd8e8ff, sunI: 1.05, fogNear: 55, fogFar: 1300 },
-  { name: 'Autumn', icon: '🍂', terrain: 0xe2a860, skyTop: 0x4a7ab8, skyHor: 0xf2c890, sun: 0xffd28a, fog: 0xc8b098, hemiSky: 0xffe0b8, sunI: 0.95, fogNear: 70, fogFar: 1700 },
-  { name: 'Winter', icon: '❄️', terrain: 0xc9d6e8, skyTop: 0x5a7fb8, skyHor: 0xd0dce8, sun: 0xe8f0ff, fog: 0xb8c8d8, hemiSky: 0xd8e0f0, sunI: 0.85, fogNear: 110, fogFar: 2400 }
+  { name: 'Spring', icon: '🌸', terrain: 0x9ee08c, skyTop: 0x4a90d8, skyHor: 0xc4e6f2, sun: 0xffe9b8, fog: 0xa8c8d8, hemiSky: 0xcfe0ff, sunI: 1.0, fogNear: 80, fogFar: 2000 },
+  { name: 'Summer', icon: '🌻', terrain: 0xffd98c, skyTop: 0x3a7cc8, skyHor: 0xd8e8e8, sun: 0xfff2cc, fog: 0xb8c8c0, hemiSky: 0xd8e8ff, sunI: 1.05, fogNear: 55, fogFar: 1300 },
+  { name: 'Autumn', icon: '🍂', terrain: 0xe69959, skyTop: 0x4a7ab8, skyHor: 0xf2c890, sun: 0xffd28a, fog: 0xc8b098, hemiSky: 0xffe0b8, sunI: 0.95, fogNear: 70, fogFar: 1700 },
+  { name: 'Winter', icon: '❄️', terrain: 0xb8cceb, skyTop: 0x5a7fb8, skyHor: 0xd0dce8, sun: 0xe8f0ff, fog: 0xb8c8d8, hemiSky: 0xd8e0f0, sunI: 0.85, fogNear: 110, fogFar: 2400 }
 ];
 
 // Night palette (shared by all seasons; the season tint fades out at night).
@@ -71,11 +93,12 @@ export function seasonForYear(year) {
 
 // ---------- runtime state (module temps: zero per-frame allocation) ----------
 let dayTime = 0; // seconds into the day/night cycle (0 = 06:00 sunrise)
+let _lastWall = -1; // performance.now() of the last updateSeasons call (-1 = unknown; reset on pause / restart so no time is banked)
 let _seasonIdx = 0;
 // Smoothed season palette: lerps toward the target season so a year
 // change blends over ~3 s instead of snapping.
 const _cur = {
-  terrain: new THREE.Color(0xc2e6ae), skyTop: new THREE.Color(0x4a90d8),
+  terrain: new THREE.Color(0x9ee08c), skyTop: new THREE.Color(0x4a90d8),
   skyHor: new THREE.Color(0xc4e6f2), sun: new THREE.Color(0xffe9b8),
   fog: new THREE.Color(0xa8c8d8), hemiSky: new THREE.Color(0xcfe0ff),
   sunI: 1.0, fogNear: 80, fogFar: 2000
@@ -189,6 +212,7 @@ export function initSeasons(scene) {
 /** Restart: back to dawn on a spring morning. Called from startGame(). */
 export function resetSeasons() {
   dayTime = 0;
+  _lastWall = -1; // re-anchor the wall clock: no time banked across the restart
   _seasonIdx = seasonForYear(state.year);
   const s = SEASONS[_seasonIdx];
   _cur.terrain.setHex(s.terrain);
@@ -202,16 +226,30 @@ export function resetSeasons() {
   _cur.fogFar = s.fogFar;
 }
 
-/** Per-frame tick: advance the cycle, blend the season, push env to sky.js. */
+/** Per-frame tick: advance the cycle, blend the season, push env to sky.js.
+ * The `dt` argument (game.js's clamped frame delta) is deliberately NOT
+ * used for the clock: see the TIMING note at the top of this file. The
+ * cycle advances from the wall clock, so it is a true 48 s of real time
+ * at any frame rate, at 1x or 2x speed, and through kill slow-mo. */
 export function updateSeasons(dt) {
-  if (state.phase === 'paused') return;
-  dayTime += dt;
+  if (state.phase === 'paused') { _lastWall = -1; return; }
+  // Wall-clock step (seconds of real time since the last tick). Capped at
+  // 5 s so a backgrounded tab returning after minutes does not teleport
+  // the sun across the sky; at any frame interval up to 5 s the cycle
+  // still advances in exact real time.
+  const now = performance.now();
+  if (_lastWall < 0) _lastWall = now;
+  let step = (now - _lastWall) / 1000;
+  _lastWall = now;
+  if (step < 0) step = 0;
+  if (step > 5) step = 5;
+  dayTime += step;
 
   // --- season: target palette + slow blend toward it ---
   const targetIdx = seasonForYear(state.year);
   if (targetIdx !== _seasonIdx) _seasonIdx = targetIdx;
   const s = SEASONS[targetIdx];
-  const k = Math.min(1, dt * 0.6); // ~3 s to mostly arrive
+  const k = Math.min(1, step * 0.6); // ~3 s to mostly arrive
   _cur.terrain.lerp(_c1.setHex(s.terrain), k);
   _cur.skyTop.lerp(_c1.setHex(s.skyTop), k);
   _cur.skyHor.lerp(_c1.setHex(s.skyHor), k);

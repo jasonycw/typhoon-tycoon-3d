@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { scene, sunLight, hemiLight, ambientLight } from '../core/three-setup.js';
-import { terrainHeight, WORLD_MIN_X, WORLD_MIN_Z } from './map.js';
+import { scene, sunLight, hemiLight, ambientLight, renderer } from '../core/three-setup.js';
+import { terrainHeight, WORLD_MIN_X, WORLD_MIN_Z, MAP_OFFSET_X, MAP_OFFSET_Z } from './map.js';
 // Read-only live typhoon list (each enemy exposes .x/.z). This import is
 // circular (enemies.js imports lightningFlash from here) but safe: sky.js
 // never touches `enemies` at module top level, only inside updateSky, by
@@ -12,6 +12,7 @@ import { enemies } from '../systems/enemies.js';
 let skyMat = null;
 let waterMat = null;
 let waterMesh = null;
+let skirtMat = null; // sea skirt to the horizon (no high-frequency terms)
 let cloudMat = null;
 const clouds = [];
 const cloudGroup = new THREE.Group();
@@ -131,7 +132,18 @@ function buildCoastTexture() {
   }
   const tex = new THREE.DataTexture(data, COAST_W, COAST_H);
   tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
+  // Mipmaps + anisotropy (round-4 ocean fix): WITHOUT them the distance
+  // field minifies badly. A texel is 0.9 world units; at the Region camera
+  // a pixel already spans ~0.6 u at the frame centre and several texels
+  // toward the horizon, so a 4-tap linear sample of the wrong mip level
+  // returns near-random dLand values and the foam / shallow bands flicker
+  // as light-blue checkerboard patches near every shore. Mipmaps make each
+  // sample an area average of the field; anisotropy 8 covers the grazing
+  // -angle stretch along the view direction. (WebGL2: NPOT mipmaps are
+  // legal; three 0.165 targets WebGL2.)
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
@@ -227,6 +239,9 @@ export function createSky(sceneRef) {
   waterMat = new THREE.ShaderMaterial({
     transparent: false,
     fog: true,
+    // fwidth() in the fragment shader needs standard derivatives: core in
+    // WebGL2, and this flag enables the extension on a WebGL1 fallback.
+    extensions: { derivatives: true },
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
       {
@@ -351,7 +366,25 @@ export function createSky(sceneRef) {
         vec4 coast = texture2D(uCoast, vUv);
         float dLand = coast.r * 24.0;
         float storm = vStorm;
-        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm));
+        // --- Anti-aliasing by measured pixel footprint (round-4 ocean fix) ---
+        // fwidth(vPos) is the world distance spanned by one screen pixel:
+        // default camera ~0.15 u/px at Hong Kong, growing past 2 u/px toward
+        // the horizon; Region camera ~0.6 u/px at the frame centre, worse at
+        // the edges. The detail waves (1.9 / 3.1 / 5.5 u), the glitter spark
+        // (a product of perpendicular sines — a literal checkerboard lattice
+        // at ~2 u) and the whitecap noise (~3 u) all sit at or below Nyquist
+        // for those far pixels, so leaving them in made the whole sea
+        // shimmer as diagonal white checkerboard / halftone bands — the
+        // round-3 artefact, which no constant tweak can fix because the
+        // aliasing depends on camera distance, not on the term itself.
+        // Each term is therefore faded out as the footprint grows past the
+        // wavelength it can still resolve, leaving only the smooth vertex
+        // swell + fresnel + fog at distance. Near the camera (fw < 0.5 u)
+        // nothing changes: the chop, sparkle and caps still read as waves.
+        float fw = max(fwidth(vPos.x), fwidth(vPos.z));
+        float aa = smoothstep(0.5, 2.0, fw);    // 0 near, 1 once detail is unresolvable
+        float aaFar = smoothstep(3.0, 7.0, fw); // for the 14-unit wind streaks
+        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aa));
         vec3 N = normalize(vNormalW + vec3(-dg.x, 0.0, -dg.y));
         // Depth colour: turquoise shallows within ~9 units of a coast,
         // deep blue offshore. Storm darkening: local (near a typhoon) plus
@@ -370,30 +403,45 @@ export function createSky(sceneRef) {
         float spec = pow(rv, 120.0);
         float spark = sin(vPos.x * 3.1 + uTime * 2.2) * sin(vPos.z * 2.7 - uTime * 1.9)
                     * sin((vPos.x + vPos.z) * 1.3 + uTime * 1.4);
-        float glitter = pow(rv, 600.0) * (0.5 + 0.5 * spark);
+        // Glitter is the sharpest term in the shader (pow 600 of a normal
+        // that already carries the detail waves): at distance it collapses
+        // to binary speckle, so it fades out with the footprint (aa).
+        float glitter = pow(rv, 600.0) * (0.5 + 0.5 * spark) * (1.0 - aa);
         // Wind streaks: long bands along the prevailing wind (SE -> NW),
-        // ~14 units apart, slowly drifting.
+        // ~14 units apart, slowly drifting. They survive much farther than
+        // the chop (28 px/cycle at the Region centre) and only fade once
+        // the footprint approaches their own wavelength (aaFar).
         vec2 windDir = vec2(-0.55, -0.83);
         vec2 windPerp = vec2(0.83, -0.55);
         float streakCoord = dot(vPos.xz, windPerp) * 0.45
           + sin(dot(vPos.xz, windDir) * 0.06 + uTime * 0.10) * 1.6
           + sin(dot(vPos.xz, windDir) * 0.11 - uTime * 0.18) * 1.2;
         float streak = 0.5 + 0.5 * sin(streakCoord);
+        streak = mix(streak, 0.5, aaFar);
         col += vec3(1.0, 0.95, 0.8) * spec * (0.55 + 0.75 * streak);
         col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
         col *= 1.0 + (streak - 0.5) * 0.10;
         // Whitecaps on crests — the threshold drops near typhoons and as the
-        // storm mood rises, so rough seas spread with the storm.
+        // storm mood rises, so rough seas spread with the storm. capNoise is
+        // another perpendicular-sine product (~3 u lattice), so its
+        // deviation from its own mean is faded out with the footprint: at
+        // distance caps depend only on the smooth vertex crest (vCrest),
+        // never on an aliased lattice.
         float capNoise = 0.5 + 0.5 * sin(vPos.x * 1.9 + uTime * 1.7) * sin(vPos.z * 2.3 - uTime * 1.3);
+        capNoise = mix(capNoise, 0.5, aa);
         float cap = smoothstep(0.60, 0.88, vCrest * (0.72 + 0.45 * capNoise) + storm * 0.30 + uStorm * 0.12);
         col = mix(col, uFoam, cap * 0.85);
         // Coast foam: ~1.8-unit band hugging every shoreline (harbour and
         // Pearl River estuary included, via the coastline texture), animated
-        // edge, stronger in storms.
-        float foamWob = sin(dot(vPos.xz, vec2(0.8, 0.6)) * 1.1 + uTime * 1.1) * 0.5
-                      + sin(vPos.x * 0.5 - uTime * 0.7) * 0.35;
+        // edge, stronger in storms. The band itself comes from the mipmapped
+        // distance field, so it stays smooth at any distance; only the
+        // wobble and the along-shore pulse (7-10 u) fade with the footprint.
+        float foamWob = (sin(dot(vPos.xz, vec2(0.8, 0.6)) * 1.1 + uTime * 1.1) * 0.5
+                      + sin(vPos.x * 0.5 - uTime * 0.7) * 0.35) * (1.0 - aa);
         float foamBand = 1.0 - smoothstep(0.3, 1.8, dLand + foamWob * 0.45);
-        float foamAmt = foamBand * (0.45 + 0.55 * (0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6)));
+        float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
+        foamPulse = mix(foamPulse, 0.75, aa);
+        float foamAmt = foamBand * (0.45 + 0.55 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.7);
         gl_FragColor = vec4(col, 1.0);
@@ -405,34 +453,102 @@ export function createSky(sceneRef) {
   waterMesh.name = 'ocean';
   sceneRef.add(waterMesh);
 
+  // --- Sea skirt to the horizon (round 4: floating slab fix) ---
+  // The region ocean ends exactly at the region bounds, so from any
+  // pulled-back camera the 432x270 slab floated in a grey-blue void (the
+  // sky dome's flat below-horizon colour) and clouds drifted over nothing.
+  // A 1200-unit disc at y = -0.45 extends the sea to the horizon: it sits
+  // below the deepest wave trough (about -0.33 even in a storm, and the
+  // floor clamp keeps the ocean above it everywhere), is hidden under the
+  // region ocean inside the bounds, and carries no high-frequency terms at
+  // all — a flat disc cannot alias — just the same deep/sky water colours,
+  // fogged exactly like the ocean, then blended to the dome's horizon
+  // colour by camera distance so the sea meets the sky with no line.
+  // Uniforms are driven in applyLighting() beside the ocean's.
+  const skirtGeom = new THREE.CircleGeometry(1200, 64);
+  skirtGeom.rotateX(-Math.PI / 2);
+  skirtMat = new THREE.ShaderMaterial({
+    fog: true,
+    uniforms: THREE.UniformsUtils.merge([
+      THREE.UniformsLib.fog,
+      {
+        uDeep: { value: new THREE.Color(0x0d3b52) },
+        uSky: { value: new THREE.Color(0x9dc8e0) },
+        uHorizon: { value: new THREE.Color(0xbfe0f2) }
+      }
+    ]),
+    vertexShader: /* glsl */`
+      #include <fog_pars_vertex>
+      varying vec3 vPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vPos = wp.xyz;
+        vec4 mvPosition = viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: /* glsl */`
+      #include <fog_pars_fragment>
+      uniform vec3 uDeep;
+      uniform vec3 uSky;
+      uniform vec3 uHorizon;
+      varying vec3 vPos;
+      void main() {
+        // Grazing view = sky reflection, looking down = deep water.
+        vec3 V = normalize(cameraPosition - vPos);
+        float fres = pow(1.0 - max(V.y, 0.0), 3.0);
+        vec3 col = mix(uDeep, uSky, fres * 0.5);
+        gl_FragColor = vec4(col, 1.0);
+        #include <fog_fragment>
+        // Sea meets sky: past ~600 units the disc dissolves into the
+        // dome's horizon colour, so there is no line where the skirt ends
+        // and no step against the fogged ocean at the region edge (the fog
+        // chunk above already matches the ocean's fog at the same range).
+        float dist = distance(cameraPosition, vPos);
+        float hf = smoothstep(600.0, 1400.0, dist);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uHorizon, hf);
+      }`
+  });
+  const skirt = new THREE.Mesh(skirtGeom, skirtMat);
+  skirt.position.set(MAP_OFFSET_X, -0.45, MAP_OFFSET_Z);
+  skirt.name = 'seaSkirt';
+  sceneRef.add(skirt);
+
   // --- Drifting clouds ---
-  // The old puffs read as grey low-poly rocks: MeshLambertMaterial with no
-  // emissive left every shaded side dark grey, and 12x8 spheres showed
-  // facets. Fix: a white emissive lift (clouds are sunlit, not shaded
-  // grey), smoother 20x14 spheres, more puffs per cloud (4-7) in a wider
-  // size range (2.5-10 units) and flatter (y 0.32-0.45), plus a gentle
-  // vertical bob so they feel alive rather than pasted on.
+  // Round 3 had 24 clouds of 4-7 puffs at scale 2.5-10, y 26-48, opacity
+  // 0.85, orbiting the ORIGIN — i.e. orbiting Hong Kong itself at radius
+  // 25-250 — so huge opaque white ellipsoids regularly sat between the
+  // default camera and HK and blocked the island for long stretches.
+  // Round 4: 14 clouds, smaller (puff scale 1.5-4.5, 3-5 puffs, ~10 units
+  // across instead of ~25), higher (y 85-130, above the default camera's
+  // sightline to HK), half-transparent (opacity 0.5 — you can see the
+  // game through them), and orbiting the REGION centre at radius 130-280.
+  // The region centre is ~55 units from HK, so the closest any cloud ever
+  // comes to HK is 130 - 55 = ~75 units: no cloud ever crosses the harbour
+  // view. With the sea skirt they drift over water wherever they go.
   cloudMat = new THREE.MeshLambertMaterial({
-    color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.38,
-    transparent: true, opacity: 0.85
+    color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.25,
+    transparent: true, opacity: 0.5
   });
   const puffGeom = new THREE.SphereGeometry(1, 20, 14);
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 14; i++) {
     const cloud = new THREE.Group();
-    const puffs = 4 + Math.floor(Math.random() * 4);
+    const puffs = 3 + Math.floor(Math.random() * 3);
     for (let j = 0; j < puffs; j++) {
       const puff = new THREE.Mesh(puffGeom, cloudMat);
-      puff.position.set((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 9);
-      const s = 2.5 + Math.random() * 7.5;
-      puff.scale.set(s, s * (0.32 + Math.random() * 0.13), s * (0.7 + Math.random() * 0.25));
+      puff.position.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 6);
+      const s = 1.5 + Math.random() * 3.0;
+      puff.scale.set(s, s * (0.28 + Math.random() * 0.12), s * (0.7 + Math.random() * 0.25));
       cloud.add(puff);
     }
     const angle = Math.random() * Math.PI * 2;
-    const radius = 25 + Math.random() * 225;
-    cloud.position.set(Math.cos(angle) * radius, 26 + Math.random() * 22, Math.sin(angle) * radius);
+    const radius = 130 + Math.random() * 150;
+    cloud.position.set(MAP_OFFSET_X + Math.cos(angle) * radius, 85 + Math.random() * 45, MAP_OFFSET_Z + Math.sin(angle) * radius);
     cloud.userData.speed = 0.25 + Math.random() * 0.45;
     cloud.userData.radius = radius;
     cloud.userData.angle = angle;
+    cloud.userData.cx = MAP_OFFSET_X;
+    cloud.userData.cz = MAP_OFFSET_Z;
     cloud.userData.baseY = cloud.position.y;
     cloud.userData.bobPhase = Math.random() * Math.PI * 2;
     cloudGroup.add(cloud);
@@ -462,8 +578,8 @@ export function updateSky(dt, time) {
   }
   for (const c of clouds) {
     c.userData.angle += (c.userData.speed * dt) / c.userData.radius;
-    c.position.x = Math.cos(c.userData.angle) * c.userData.radius;
-    c.position.z = Math.sin(c.userData.angle) * c.userData.radius;
+    c.position.x = c.userData.cx + Math.cos(c.userData.angle) * c.userData.radius;
+    c.position.z = c.userData.cz + Math.sin(c.userData.angle) * c.userData.radius;
     c.position.y = c.userData.baseY + Math.sin(time * 0.12 + c.userData.bobPhase) * 1.2;
   }
 }
@@ -564,14 +680,22 @@ function applyLighting() {
       .lerp(WATER_STORM.foam, t);
   }
 
+  // --- sea skirt: same water colours as the ocean, same horizon as the dome ---
+  if (skirtMat && waterMat && skyMat) {
+    const u = skirtMat.uniforms;
+    u.uDeep.value.copy(waterMat.uniforms.uDeep.value);
+    u.uSky.value.copy(waterMat.uniforms.uSky.value);
+    u.uHorizon.value.copy(skyMat.uniforms.horizonColor.value);
+  }
+
   // --- clouds: darken + lower emissive in storms and at night ---
   if (cloudMat) {
     cloudMat.color.copy(_tmpColor.setHex(0xffffff).lerp(CLOUD_STORM, t * 0.85))
       .lerp(CLOUD_NIGHT, nightF * 0.75);
     cloudMat.emissive.copy(_tmpColor.setHex(0xffffff).lerp(CLOUD_STORM_EMISSIVE, t))
       .lerp(CLOUD_NIGHT, nightF * 0.8);
-    cloudMat.emissiveIntensity = (0.38 - t * 0.26) * (1 - nightF * 0.7);
-    cloudMat.opacity = 0.85 - t * 0.15 - nightF * 0.15;
+    cloudMat.emissiveIntensity = (0.25 - t * 0.15) * (1 - nightF * 0.7);
+    cloudMat.opacity = 0.5 - t * 0.1 - nightF * 0.1;
   }
 
   // --- stars: night only, hidden by storms ---
