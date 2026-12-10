@@ -429,8 +429,32 @@ export function createSky(sceneRef) {
         // the chop, sparkle and caps still read as waves. The smooth
         // terms — vertex swell, fresnel, depth colour, coast foam band,
         // storm darkening — are never faded.
+        //
+        // Round 6 — the spec term needed its OWN fade after all, keyed
+        // to the SHARPENED signal, not the lattice. The pow-120 lobe is
+        // only ~6 deg wide, so the ~0.35 rad detail tilt chops the sheen
+        // into bright spots ~0.2 units wide (measured on transects
+        // through the midnight-moon glitter point: FWHM 0.14-0.35 u,
+        // peak 0.8-0.9, 3-7% coverage, spaced 0.8-3.5 u along the
+        // diagonal wave directions). At the Region camera that is
+        // 0.4 px/spot in a ~2-7 px lattice: diagonal rows of white dots.
+        // At the default centre it is 1.3 px/spot: the dense night
+        // sparkle. Fading the DETAIL NORMAL does not fix this — it makes
+        // it slightly worse: a smaller tilt spends more time near
+        // alignment, so at the Region effective amplitude the spots are
+        // WIDER (0.35 u) and MORE numerous (7.4% coverage) than at full
+        // amplitude. So the detail spec now fades to a BROAD sheen
+        // computed from the smooth vertex normal only (aaSpec, below):
+        // the sheen is ~30 units wide around the glitter point and never
+        // fades; only the dot field goes. The glitter term had the same
+        // error one order down: its window was matched to the 1.11 u
+        // spark CELLS, but its pow-600 glints are ~0.08 u (0.15 px at
+        // Region), so the old [0.18, 0.53] window left ~34% of it
+        // active on the nearest Region water (fw 0.39) as random white
+        // speckles; it now completes at 0.35.
         float fw = max(fwidth(vPos.x), fwidth(vPos.z));
-        float aaSpark = smoothstep(0.18, 0.53, fw);  // 1.06 u spark lattice
+        float aaSpark = smoothstep(0.18, 0.35, fw);  // 1.11 u spark cells, ~0.08 u glints
+        float aaSpec = smoothstep(0.10, 0.30, fw);   // ~0.2 u spec bright spots: 2 px -> sub-pixel
         float aaDetail = smoothstep(0.32, 0.95, fw); // 1.91 u detail waves
         float aaCap = smoothstep(0.35, 1.05, fw);    // 2.11 u cap noise
         float aaFoam = smoothstep(0.95, 3.0, fw);    // 5.7-6.3 u foam wobble/pulse
@@ -451,7 +475,21 @@ export function createSky(sceneRef) {
         // the wind streaks.
         vec3 R = reflect(-normalize(uSunDir), N);
         float rv = max(dot(R, V), 0.0);
-        float spec = pow(rv, 120.0);
+        // Broad sheen from the SMOOTH vertex normal only (round 6): the
+        // moon/sun glitter path itself, ~30 units wide around the point
+        // where the reflected disc aligns with the camera, and it never
+        // fades — it is what Region must keep. The detail-modulated spec
+        // is a field of ~0.2-unit bright spots (see aaSpec above) that
+        // are sub-pixel at the Region camera and ~1 px at the default
+        // centre, so it fades to the broad sheen over fw 0.10..0.30:
+        // the close-up chop keeps its sparkle, Region keeps only the
+        // smooth sheen. (Fading the detail normal instead cannot work:
+        // a smaller tilt aligns MORE often, so the spots get wider and
+        // more numerous — measured 0.35 u / 7.4% at Region amplitude
+        // vs 0.26 u / 5.3% at full amplitude.)
+        vec3 R0 = reflect(-normalize(uSunDir), normalize(vNormalW));
+        float specBroad = pow(max(dot(R0, V), 0.0), 120.0);
+        float spec = mix(pow(rv, 120.0), specBroad, aaSpec);
         // Glitter is the sharpest term in the shader (pow 600 of a normal
         // that already carries the detail waves). Its old spark was a
         // product of three perpendicular sines — a regular lattice whose
@@ -462,6 +500,12 @@ export function createSky(sceneRef) {
         // there is no lattice to alias and no regular dot grid up close.
         // The glitter fades out with its own window (aaSpark): the broad
         // spec sheen above survives at distance, the sparkle does not.
+        // Round 6: the window's completion moved from 0.53 to 0.35 —
+        // the pow-600 glints inside the cells are only ~0.08 units
+        // (0.15 px at Region), so the old window left ~34% of the
+        // glitter active on the nearest Region water (fw 0.39) as
+        // random white speckles. The start (0.18, cells at 6 px) is
+        // unchanged, so the default close-up keeps its full sparkle.
         float hSpark = hash21(floor(vPos.xz * 0.9));
         float twinkle = 0.5 + 0.5 * sin(uTime * 2.2 + hSpark * 39.0);
         float spark = step(0.55, hSpark) * twinkle;
