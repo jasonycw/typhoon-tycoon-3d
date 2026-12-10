@@ -108,7 +108,15 @@ export function updateYears(dt) {
 
     state.year++;
     state.enemiesSpawnedInYear = 0;
-    state.enemiesPerYear = Math.min(3 + Math.max(0, state.year - 1) * 2, 30);
+    // ROUND 11 — storm-count cap 30 -> 24 (paired with
+    // enemyHpGrowthPerSec 2 -> 1.5 in config.js): the late flood (30
+    // storms/year from year 14) is what kills every full-rate laser
+    // build even after the HP retune — sim (/tmp/r11-sim.mjs, 5 seeds,
+    // spawn catch-up + segment drain): 4L FULL dies Y16-17 at cap 30
+    // and wins at cap 24, 2L FULL Y13 -> Y15, while 0-tower still
+    // loses Y8-10 at both rates. Total intended storms over 20 years:
+    // 404 -> 359. Costs / power / HSI / kill reward are untouched.
+    state.enemiesPerYear = Math.min(3 + Math.max(0, state.year - 1) * 2, 24);
     state.spawnTimer = 0;
     state.yearTimer = getYearDuration(state.year, state.enemiesPerYear);
 
@@ -145,13 +153,35 @@ export function updateYears(dt) {
   // Don't spawn enemies before first year starts
   if (state.year === 0) return;
 
-  // Spawn enemies during year — keep spawning until all enemies are out
+  // Spawn enemies during year — keep spawning until all enemies are out.
+  // ROUND 11 — SPAWN CATCH-UP: the old code spawned at most ONE storm
+  // per frame, so a throttled tab (2 s/frame at 2x = 4 game-s/frame vs
+  // a ~0.7-1.3 s spawn interval) spawned ~148 storms in 20 years
+  // instead of the intended 404, and passive income outpaced the
+  // drain — the round-10 zero-tower win (HSI 5,664 -> 12,537) and
+  // every throttled 5/5 win in the node sim (/tmp/r11-sim.mjs). The
+  // timer now spends its whole step: while it is <= 0, spawn and add
+  // one fresh interval per spawn, so the count matches the intended
+  // cadence at any frame rate. Bounded at 12 spawns/frame — the most
+  // ever owed in normal throttled play (3 s/frame at 2x = 6 game-s /
+  // 0.5 s minimum interval); if a longer gap ever owes more, the timer
+  // stays <= 0 and the backlog drains over the following frames
+  // instead of bursting. A multi-minute gap cannot burst at all: the
+  // tab auto-pause (game.js, > 5 s frame gap) freezes the heartbeat,
+  // so the catch-up only ever covers normal throttled frames. At full
+  // rate gstep (1/60 s) is far below the interval, so this fires
+  // exactly one spawn per interval, identical to before. Performance:
+  // 12 spawns is the same per-game-second rate as full rate (2/s);
+  // the sim's max live-storm count at THR2 rises from ~7 to ~18-24,
+  // the same population full rate already sustains (16-20).
   if (state.enemiesSpawnedInYear < state.enemiesPerYear) {
     state.spawnTimer -= gstep;
-    if (state.spawnTimer <= 0) {
+    let spawnsThisFrame = 0;
+    while (state.spawnTimer <= 0 && state.enemiesSpawnedInYear < state.enemiesPerYear && spawnsThisFrame < 12) {
       spawnEnemy();
       state.enemiesSpawnedInYear++;
-      state.spawnTimer = getSpawnInterval(state.year);
+      state.spawnTimer += getSpawnInterval(state.year);
+      spawnsThisFrame++;
     }
   }
 

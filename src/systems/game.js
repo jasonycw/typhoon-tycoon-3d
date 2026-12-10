@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clock, renderer, scene, camera, controls } from '../core/three-setup.js';
 import { CONFIG } from '../core/config.js';
 import { state, getStructConfig } from '../core/state.js';
-import { enemies, updateEnemies, sharedEnemyMats, sharedEnemyGeoms } from './enemies.js';
+import { enemies, updateEnemies, sharedEnemyMats, sharedEnemyGeoms, segCircleTimeIn } from './enemies.js';
 import { towers, buildings, updateTowers, removeTowerBeam, updatePower, updateBuildings, sharedTowerGeoms } from './towers.js';
 import { effects, updateEffects, clearEffects, spawnImpactRing } from './effects.js';
 import { updateScenery, updateTreeRegrowth, resetScenery } from './scenery.js';
@@ -90,12 +90,24 @@ function updateHSI(dt) {
   // Random fluctuation
   change += (Math.random() * (CONFIG.hsiRandomMax - CONFIG.hsiRandomMin) + CONFIG.hsiRandomMin) * dt;
 
-  // HSI loss from nearby typhoons
+  // HSI loss from nearby typhoons — ROUND 11 SEGMENT proximity drain
+  // (see segCircleTimeIn in enemies.js, and the cover drain there):
+  // the old code charged 150/s * (1 - dist/45) whenever the storm's
+  // frame-END position was inside the 45-unit circle. At 2 s/frame a
+  // storm jumps ~108 units between samples while the circle is 90
+  // across, so it could jump clean over it and drain nothing for the
+  // crossing — sim: only 34% of throttled storms ever sampled inside
+  // it (100% at full rate). The charge is now the time the movement
+  // segment (prevX/prevZ -> x/z, written by updateEnemies earlier
+  // this frame — updateHSI runs after updateEnemies in gameLoop)
+  // spent inside the circle, at the mean (1 - r/45) factor along the
+  // inside portion: a crossing storm drains for its crossing time, a
+  // clip drains for the clip. At full rate the segment is ~0.45 units
+  // so this is a no-op (sim: full-rate outcomes identical on/off).
   for (const e of enemies) {
-    const dist = Math.sqrt(e.x * e.x + e.z * e.z);
-    if (dist < CONFIG.hsiTyphoonEffectRadius) {
-      const dmg = CONFIG.hsiDamagePerTyphoon * dt * (1 - dist / CONFIG.hsiTyphoonEffectRadius);
-      change -= dmg;
+    const prox = segCircleTimeIn(e.prevX ?? e.x, e.prevZ ?? e.z, e.x, e.z, CONFIG.hsiTyphoonEffectRadius);
+    if (prox.frac > 0) {
+      change -= CONFIG.hsiDamagePerTyphoon * dt * prox.frac * prox.meanProx;
     }
   }
 

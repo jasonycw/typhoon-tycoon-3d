@@ -113,6 +113,51 @@ function segDistToOrigin(x1, z1, x2, z2) {
   return Math.hypot(cx, cz);
 }
 
+// ROUND 11 — time a movement segment spends inside a circle around the
+// origin, for the segment drain (cover drain in updateEnemies below,
+// proximity drain in game.js updateHSI). Returns { frac, meanProx }:
+// frac is the fraction of the segment inside the circle of radius R
+// (0..1), meanProx is the mean of max(0, 1 - r/R) over the inside
+// portion (5-point sample). The two drains need different halves of
+// this: the cover drain is flat per second in the zone, so it charges
+// hp * rate * sdt * frac; the proximity drain falls off with distance,
+// so it charges rate * dt * frac * meanProx. At full rate the segment
+// is ~0.45 units, frac is 0/1 and meanProx is the endpoint factor, so
+// both drains are unchanged there. Exported for game.js.
+export function segCircleTimeIn(x1, z1, x2, z2, R) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const a = dx * dx + dz * dz;
+  const r1sq = x1 * x1 + z1 * z1;
+  if (a === 0) {
+    if (r1sq >= R * R) return { frac: 0, meanProx: 0 };
+    return { frac: 1, meanProx: Math.max(0, 1 - Math.sqrt(r1sq) / R) };
+  }
+  const b = 2 * (x1 * dx + z1 * dz);
+  const c = r1sq - R * R;
+  const disc = b * b - 4 * a * c;
+  let u0;
+  let u1;
+  if (disc < 0) {
+    // The segment never crosses the boundary: wholly inside or outside.
+    if (r1sq >= R * R) return { frac: 0, meanProx: 0 };
+    u0 = 0;
+    u1 = 1;
+  } else {
+    const sq = Math.sqrt(disc);
+    u0 = Math.max(0, (-b - sq) / (2 * a));
+    u1 = Math.min(1, (-b + sq) / (2 * a));
+    if (u0 > u1) return { frac: 0, meanProx: 0 };
+  }
+  let sum = 0;
+  const N = 5;
+  for (let k = 0; k < N; k++) {
+    const u = u0 + (u1 - u0) * ((k + 0.5) / N);
+    sum += Math.max(0, 1 - Math.hypot(x1 + u * dx, z1 + u * dz) / R);
+  }
+  return { frac: u1 - u0, meanProx: sum / N };
+}
+
 // ==================== SHARED TYPHOON RESOURCES ====================
 const textureLoader = new THREE.TextureLoader();
 const typhoonSpriteTexture = textureLoader.load('assets/typhoon.png');
@@ -996,7 +1041,26 @@ export function updateEnemies(dt) {
     // radius PLUS the storm's own hit radius: a 14-unit storm starts
     // draining HSI when its leading edge reaches the HK zone, not only
     // when its centre arrives. (hitRadius was just rescaled with HP above.)
-    if (distToCenter < CONFIG.islandRadius + e.mesh.userData.hitRadius) {
+    // ROUND 11 — SEGMENT cover drain (the same throttled-sampling
+    // artefact as the round-10 laser fix, same pattern): the old code
+    // charged hp * rate * sdt whenever the frame-END position was in
+    // the zone. In a throttled tab a storm jumps ~108 units/frame, so
+    // it could cross most of the zone between sampled positions and
+    // drain for only 1 frame instead of ~6 s — and the 45-unit
+    // proximity drain in game.js could be jumped over entirely (sim:
+    // only 34% of throttled storms ever sampled inside it, vs 100% at
+    // full rate; per-storm drain ~255 vs ~350). The charge is now the
+    // time the movement segment (prevX/prevZ -> x/z, recorded above)
+    // actually spent inside the zone: frac * sdt. A storm that only
+    // clips the edge drains for the clip; one that jumps the whole
+    // zone still drains for its crossing. At full rate the segment is
+    // ~0.45 units, frac is 0/1, so this is a no-op there (sim: full-rate
+    // outcomes identical with the segment drain on or off). passedHK
+    // is set on segment touch; clearedHK when the frame-end position
+    // has left the zone, as before.
+    const zoneR = CONFIG.islandRadius + e.mesh.userData.hitRadius;
+    const zoneIn = segCircleTimeIn(prevX, prevZ, e.x, e.z, zoneR);
+    if (zoneIn.frac > 0) {
       if (!e.passedHK) {
         e.passedHK = true;
         if (!e.sirenPlayed) {
@@ -1005,14 +1069,15 @@ export function updateEnemies(dt) {
         }
       }
       if (!e.clearedHK && e.passedHK) {
-        const hsiDrain = e.hp * CONFIG.hsiDrainPerHp * sdt;
+        const hsiDrain = e.hp * CONFIG.hsiDrainPerHp * sdt * zoneIn.frac;
         state.hsi -= hsiDrain;
         if (state.hsi <= 0) {
           state.hsi = 0;
           gameOver();
         }
       }
-    } else if (e.passedHK && !e.clearedHK) {
+    }
+    if (distToCenter >= zoneR && e.passedHK && !e.clearedHK) {
       e.clearedHK = true;
     }
 

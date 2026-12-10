@@ -60,7 +60,20 @@ export const CONFIG = {
   // while undefended storms still drain hard: 0-laser game over is year
   // 9 (was 8), and even a 4-laser build alone loses by year 14-15 —
   // the threat is preserved, the tower-defence loop works.
-  enemyHpGrowthPerSec: 2,
+  // ROUND 11: HP growth +2/s -> +1.5/s (paired with the enemiesPerYear
+  // cap 30 -> 24 in waves.js, the spawn catch-up there, and the
+  // segment drain in enemies.js / game.js). At +2/s the late storms
+  // (year-15 base HP ~300 + 2*~330 = ~960, year-20 ~1450) out-regen
+  // and outlast two lasers: sim (/tmp/r11-sim.mjs, 5 seeds, catch-up
+  // + segment drain) has 2L FULL dying Y13, 4L FULL Y16-17, FULL-build
+  // Y17-19, while the same sim at +1.5/s (year-15 base ~800, year-20
+  // ~1110) has 4L FULL winning 3.6-8.5k HSI, the full tech tree
+  // winning 13.7-22.7k, and 0-tower still losing Y8-10 at both rates.
+  // The 2-laser full-rate win is still open (2L FULL dies Y15) — no
+  // HP/drain/spawn parameter closes it without flipping 1-laser
+  // throttled to a win; see the round-11 report. Costs / power / HSI
+  // / kill reward are untouched.
+  enemyHpGrowthPerSec: 1.5,
   // In-game speed = enemyBaseSpeed*0.7 + gameTime/80 (enemies.js). Base 27 u/s
   // (2D: 60 px/s; initSpeed 1+t/2000 px/frame -> 27+0.0135t u/s) needs
   // enemyBaseSpeed = 27/0.7 = 38.6; the /80 growth (0.0125t) tracks the 2D
