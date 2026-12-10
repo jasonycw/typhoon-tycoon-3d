@@ -67,6 +67,20 @@ function hsiStep(dt) {
   return Math.min(step * (state.timeScale || 1), 5.0); // throttled: wall pace
 }
 
+// ROUND 7 (coordinator): same wall-pace treatment for earthquakes.
+// Worker C flagged that quake countdowns/spawn timer still ran on the
+// 1.0 s-capped dt, so quakes fired late in a throttled tab. Same pattern
+// as hsiStep above, own anchor (updateEarthquakes is the only consumer).
+let _lastQuakeWall = -1; // getPlayingWallSeconds() at the last updateEarthquakes call
+function quakeStep(dt) {
+  const nowWall = getPlayingWallSeconds();
+  let step = 0;
+  if (_lastQuakeWall >= 0 && nowWall >= _lastQuakeWall) step = nowWall - _lastQuakeWall;
+  _lastQuakeWall = nowWall;
+  if (step <= 0.06) return dt; // full-rate / first frame: use the game's dt
+  return Math.min(step * (state.timeScale || 1), 5.0); // throttled: wall pace
+}
+
 function updateHSI(dt) {
   if (state.phase !== 'playing') return;
 
@@ -301,7 +315,7 @@ function gameLoop() {
 
     updateYears(dt);
     if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
-    updateEarthquakes(dt);
+    updateEarthquakes(quakeStep(dt));
     updatePower();
     updateConstruction();
     updateEnemies(dt);
