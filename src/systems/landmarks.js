@@ -68,15 +68,20 @@ import { groundHeight } from '../world/map.js';
 //                 terminus); nothing added round 5.
 //   Boats         harbour loop z 1.2..2.2, x -5..5; estuary loop
 //                 x -19..-15, z 0..4 (passes under the bridge deck).
-//   Plane         holding circle around the airport, radius 9, altitude
-//                 4 (north leg) .. 8 (south leg). Airliner rebuilt
-//                 round 4: tapered nose/tail, swept tapered wings with
-//                 dihedral, tailplane, fin, under-wing engines, Cathay
-//                 green livery — overall 3.2 u long, 3.0 u span at flying
-//                 scale 1.5 (~30 px at the 121-unit default camera;
-//                 a true-scale 747 would be 0.06 u = sub-pixel). Round 7:
-//                 was scale 2.0 / 2.5..7 u — it crossed the ?shot=airport
-//                 sightline as a ~336 px white slab.
+//   Plane         holding ellipse centred (-11, -7), radius 10/8,
+//                 altitude 9 (north leg) .. 13 (south leg). Airliner
+//                 rebuilt round 4: tapered nose/tail, swept tapered
+//                 wings with dihedral, tailplane, fin, under-wing
+//                 engines, Cathay green livery — overall 2.05 u long,
+//                 2.0 u span at flying scale 1.0 (~22 px at the
+//                 121-unit default camera; a true-scale 747 would be
+//                 0.06 u = sub-pixel). Round 8: was scale 1.5 centred
+//                 on the airport at 4..8 u — its south leg passed
+//                 10.4 u from the ?shot=airport camera as a 622 px
+//                 white slab, the "GIANT white plane" in the round-7
+//                 live report. The new circle sits above that
+//                 camera's frame (0% of the orbit in frame, verified
+//                 numerically, /tmp/r8-workerc/check.mjs).
 
 export let landmarksGroup = null;
 
@@ -451,7 +456,7 @@ const RUNWAY_SEP = 2.0; // was 1.5: the two strips read as TWO at the 121-unit d
  *  top 0.645, platform top 0.55, still above the 0.52 storm crest);
  *  the terminal, tower and parked plane still fit between the widened
  *  strips (inner edges now +-0.425; hall half-depth 0.35, parked
- *  wingspan half 0.30 at the new 0.30 scale). The flying plane is
+ *  wingspan half 0.22 at the round-8 0.22 scale). The flying plane is
  *  also smaller/higher (scale 1.5, 4..8 u) — at scale 2.0 it crossed
  *  the ?shot=airport sightline ~16 units out as a ~336 px white
  *  slab, the "GIANT white plane" in the round-6 report. */
@@ -578,13 +583,27 @@ function buildAirport() {
   towerLamp.position.set(tx, 2.98, tz);
   landmarksGroup.add(towerLamp);
   // Parked plane at the terminal's west end, between the runways.
-  // ROUND 7: scale 0.45 -> 0.30 and moved 0.3 u toward the terminal
-  // (along-axis -1.6 -> -1.3): at 0.45 its 0.9 u span nearly touched
-  // the inner strip edges and it sat over the strips' west ends on the
-  // ?shot=airport sightline; at 0.30 it is ~40 px at the airport
-  // camera, wingspan half 0.30 clear of the inner strip edges +-0.425.
-  const parked = makePlane(M.hullWhite, 0.30);
-  parked.position.set(cx - 1.3 * 0.946, 0.58, cz + 1.3 * 0.326);
+  // ROUND 8: scale 0.30 -> 0.22 and moved 0.1 u toward the terminal
+  // (along-axis -1.3 -> -1.2). Verified numerically against the real
+  // three.js projection from AIRPORT_POS (-9.6, 18, 8), 45 deg FOV,
+  // 1920x1080 (/tmp/r8-workerc/check.mjs + check2.mjs): at 0.30 the
+  // plane was 50x48 px and its projected wingtips/fin grazed BOTH
+  // runway strips on screen (4.2% of its bbox samples on the north
+  // strip, 2.1% on the south — the strips are diagonal bands, so the
+  // AABB overlap understates it but the quad test confirms real
+  // coverage). At 0.22 it is 37x35 px with ZERO samples on either
+  // strip. Nose at along-axis -0.97 (0.07 clear of the hall's west
+  // edge -0.90), tail -1.43, wingtips perp +-0.22 (0.20 clear of the
+  // inner strip edges +-0.425), still on the platform (|along| 1.43
+  // < 2.2 half-length) and nose-in to the terminal (heading = runway
+  // heading, as before). NOTE: the parked plane was never the giant
+  // white plane in the round-7 live report — that was the FLYING
+  // plane (see updateLandmarks): at its south leg it passed 10.4 u
+  // from the airport camera as a 622 px slab. The parked plane is a
+  // 50 px plane sitting in the inter-strip gap; this shrink just
+  // stops its wingtips touching the strips on screen.
+  const parked = makePlane(M.hullWhite, 0.22);
+  parked.position.set(cx - 1.2 * 0.946, 0.58, cz + 1.2 * 0.326);
   parked.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(parked);
 }
@@ -621,9 +640,9 @@ function makeBoat(mat, len = 1.2) {
 // under the wings, dark windshield, green cheatline.
 // Proportions at scale 1 (per the brief): fuselage length 2.05 ≈ 3x the
 // 0.67 root chord; wingspan 2.0 ≈ fuselage length. The flying plane uses
-// scale 2.0 (length 4.1, span 4.0, ~40 px at the 121-unit default
+// scale 1.0 (length 2.05, span 2.0, ~22 px at the 121-unit default
 // camera — a true-scale 747 would be 0.06 u, sub-pixel); the parked
-// plane keeps scale 0.45. Forward is +X, as updateLandmarks assumes.
+// plane keeps scale 0.22. Forward is +X, as updateLandmarks assumes.
 /** Swept tapered wing planform, extruded thin. (x = chordwise, +fwd;
  *  y = spanwise out, sign picks the side.) Root chord 0.67, tip 0.34. */
 function makeWingGeometry(halfSpan, rootLE, rootTE, tipLE, tipTE, sign, thickness) {
@@ -751,14 +770,24 @@ export function initLandmarks() {
   addBoat(M.hullWhite, 1.0, [[2, 5.5], [6, 4.5], [6, 7], [2, 7]], 0.9, 0.1);
 
   // Airliner on a holding / approach pattern around the airport.
-  // Scale 1.5: fuselage 3.1 u, wingspan 3.0 u — ~30 px at the 121-unit
-  // default camera, so the silhouette + green livery still read as a
-  // plane. ROUND 7: was 2.0 (4.1 u, ~40 px at default) — on the south
-  // leg it crossed the ?shot=airport sightline ~16 units out as a
-  // ~336 px white slab, the "GIANT white plane" blocking the runways
-  // in the round-6 live report. 1.5 keeps the read at default while
-  // the crossing is a modest plane, not a wall of white.
-  plane = makePlane(M.hullWhite, 1.5);
+  // Scale 1.0: fuselage 2.05 u, wingspan 2.0 u — ~22 px at the
+  // 121-unit default camera, so the silhouette + green livery still
+  // read as a plane. ROUND 8: was 1.5 (3.1 u, ~33 px at default) —
+  // the round-7 live report's "GIANT white plane" was THIS plane, not
+  // the parked one: verified with the real projection from AIRPORT_POS
+  // (/tmp/r8-workerc/check.mjs), at its south leg (angle ~88 deg) it
+  // passed 10.4 u from the airport camera as a ~622 px white slab
+  // (58% of frame height) at screen (1009, 812), 12 deg off the
+  // sightline, overlapping a runway strip 13% of its orbit and the
+  // bridge approach 28%. The holding circle is now centred NW of the
+  // airport at (-11, -7) with radius 10/8 and altitude 9..13 (see
+  // updateLandmarks): sampled over 720 orbit angles it is in the
+  // airport-camera frame 0% of the time (the whole circle sits above
+  // the frame's top edge — the camera looks 59 deg down, so a plane
+  // at 9..13 u altitude never enters it), overlapping the runways /
+  // bridge 0%, while the default-camera read is kept (~22 px).
+  // Closest approach to any bridge pylon top is 3.8 u (no collision).
+  plane = makePlane(M.hullWhite, 1.0);
   plane.rotation.order = 'YXZ'; // yaw, then bank into the turn
   const lamp = new THREE.Mesh(G.sphere, M.lamp);
   lamp.scale.setScalar(0.12);
@@ -791,18 +820,24 @@ export function updateLandmarks(dt) {
     b.mesh.rotation.z = Math.sin(clock * 1.8 + nz) * 0.02;
   }
 
-  // Plane: elliptical holding circle, low (4) on the north leg,
-  // climbing to 8 on the south leg, banked into the turn. ROUND 7:
-  // was 2.5..7 — the 2.5 south leg put the plane right on the
-  // ?shot=airport sightline at close range; 4..8 keeps it above the
-  // runway view while it still reads as low traffic at default.
+  // Plane: elliptical holding circle, centred NW of the airport at
+  // (-11, -7) so the whole circle stays above the ?shot=airport
+  // frame (see initLandmarks), high (9) on the north leg, climbing
+  // to 13 on the south leg, banked into the turn. ROUND 8: was
+  // centred on the airport (-9.6, -2.5), radius 9/7, altitude 4..8
+  // — the south leg passed 10.4 u from the airport camera as a
+  // 622 px slab. The new centre keeps the airport inside the ellipse
+  // (airport is 7.0 u from the centre, inside rx 10) so it still
+  // reads as circling the airport from the default camera, and the
+  // 9..13 u altitude clears the bridge pylons (tops ~9.45) by 3.8 u
+  // at the closest point.
   if (plane) {
     planeAngle += dt * 0.11;
-    const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
-    const rx = 9, rz = 7;
+    const cx = -11, cz = -7;
+    const rx = 10, rz = 8;
     const px = cx + Math.cos(planeAngle) * rx;
     const pz = cz + Math.sin(planeAngle) * rz;
-    const h = 6.0 + Math.sin(planeAngle) * 2.0; // 4.0 south .. 8.0 north
+    const h = 11.0 + Math.sin(planeAngle) * 2.0; // 9.0 north .. 13.0 south
     plane.position.set(px, h, pz);
     // Forward is +X: yaw = atan2(-vz, vx) of the velocity (-sin·rx, cos·rz)
     const heading = Math.atan2(-Math.cos(planeAngle) * rz, -Math.sin(planeAngle) * rx);

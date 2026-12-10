@@ -233,24 +233,37 @@ let rangeRing = null;
 let rangeRingTimer = 0;
 let rangeRingBaseOpacity = 0.55;
 
-/** ROUND 7 — minimum screen size for the ghost: at Region (~550 units
+/** ROUND 8 — minimum screen size for the ghost: at Region (~550 units
  *  out) a true-scale Power Plant footprint is ~6 px and invisible under
  *  the cursor, even though placement itself works. Scale ONLY the
  *  footprint core (footprint + outline ring) up so its on-screen
  *  diameter is at least GHOST_MIN_PX; the tower range ring is true
  *  scale by definition (it shows real coverage) and is never scaled.
- *  Scale is >= 1 (never shrinks a close-up ghost) and capped at 8x.
+ *  Scale is >= 1 (never shrinks a close-up ghost) and capped at 12x.
  *  Called from updatePreview (on pointer move) and from updatePlacement
- *  every frame (so zooming without moving the pointer stays correct). */
-const GHOST_MIN_PX = 36;
+ *  every frame (so zooming without moving the pointer stays correct).
+ *  Round 8: was 36 px / cap 8x — live at Region the ghost was "very
+ *  small and pale": a Laser Tower (r 0.8, core 1.8 u = 4.3 px at
+ *  Region) hit the 8x cap and only reached 34 px, and every child was
+ *  flattened to 0.4 opacity by updatePreview, so the outline ring
+ *  (built at 0.15) never read as an outline. Now 48 px / cap 12x,
+ *  per-child base opacities (footprint 0.65, ring 0.9, range ring 0.6),
+ *  a 0.35-wide ring band, and the ghost floats 0.12-0.18 above the
+ *  surface instead of 0.04-0.08 (at 550 u the old 0.04-0.08 offsets
+ *  are below depth-buffer resolution, so the ghost z-fought the
+ *  terrain — part of the "pale"). At the default camera (121 u) the
+ *  ghost is 48 px for every structure type — visible but a
+ *  translucent cursor, not a wall: footprint opacity 0.65 green/red. */
+const GHOST_MIN_PX = 48;
+const GHOST_MAX_SCALE = 12;
 function rescalePreviewGhost() {
   if (!previewGhost || !previewGhost.visible || previewGhostRadius <= 0) return;
   const dist = camera.position.distanceTo(previewGhost.position);
   if (dist <= 0) return;
   const pxPerUnit = window.innerHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-  // Visual extent of the core: the outline ring's outer diameter (2r + 0.2).
-  const corePx = (2 * previewGhostRadius + 0.2) * pxPerUnit;
-  const s = Math.min(8, Math.max(1, GHOST_MIN_PX / corePx));
+  // Visual extent of the core: the outline ring's outer diameter (2r + 0.35).
+  const corePx = (2 * previewGhostRadius + 0.35) * pxPerUnit;
+  const s = Math.min(GHOST_MAX_SCALE, Math.max(1, GHOST_MIN_PX / corePx));
   previewGhost.children.forEach(child => {
     if (child !== previewRangeRing) child.scale.setScalar(s);
   });
@@ -267,28 +280,34 @@ function buildPreviewGhost(type) {
     isTower
       ? new THREE.CylinderGeometry(r * 0.8, r * 0.8, 0.06, 16)
       : new THREE.BoxGeometry(r * 1.2, 0.06, r * 1.2),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false })
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, depthWrite: false })
   );
-  footprint.position.y = 0.04;
+  footprint.position.y = 0.12; // round 8: 0.04 -> 0.12 (depth separation at Region distance)
+  footprint.userData.baseOpacity = 0.65;
   group.add(footprint);
 
-  // Thick footprint ring (band ~0.2 wide) sitting on the surface
+  // Thick footprint ring (band 0.35 wide — round 8: was 0.2) sitting on
+  // the surface. Its base opacity (0.9) is stored per child: the old
+  // updatePreview flattened every child to the same 0.4/0.2, so the
+  // ring never read as an outline.
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 0.1, r + 0.1, 32),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.15, side: THREE.DoubleSide, depthWrite: false })
+    new THREE.RingGeometry(r - 0.175, r + 0.175, 32),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.08;
+  ring.position.y = 0.18; // round 8: 0.08 -> 0.18 (depth separation at Region distance)
+  ring.userData.baseOpacity = 0.9;
   group.add(ring);
 
   // Range ring for towers — thick band (~0.24 wide) showing exactly what the tower will cover
   if (isTower && cfg.range) {
     const rr = new THREE.Mesh(
       new THREE.RingGeometry(cfg.range - 0.12, cfg.range + 0.12, 64),
-      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false })
     );
     rr.rotation.x = -Math.PI / 2;
-    rr.position.y = 0.08;
+    rr.position.y = 0.18; // round 8: 0.08 -> 0.18 (depth separation at Region distance)
+    rr.userData.baseOpacity = 0.6;
     group.add(rr);
     previewRangeRing = rr; // true scale — rescalePreviewGhost() skips it
   }
@@ -345,7 +364,11 @@ function updatePreview(event) {
   previewGhost.children.forEach(child => {
     if (child.isMesh && child.material) {
       child.material.color.setHex(tintColor);
-      child.material.opacity = valid ? 0.4 : 0.2;
+      // Round 8: per-child base opacity (stored in userData at build),
+      // halved when invalid — the old flat 0.4/0.2 wiped out the
+      // ring's outline opacity and the range ring's own opacity.
+      const base = child.userData.baseOpacity ?? 0.4;
+      child.material.opacity = valid ? base : base * 0.5;
     }
   });
   previewValid = valid;
