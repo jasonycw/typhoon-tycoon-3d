@@ -451,7 +451,7 @@ export function updateSky(dt, time) {
   if (waterMat) {
     waterMat.uniforms.uTime.value = time;
     // Sync the storm zones with the live typhoons (radius 30 units — the
-    // typhoon's rough-sea footprint, far wider than its ~2.4-unit visual).
+    // typhoon's rough-sea footprint, ~2x its ~14-unit max visual radius).
     // Only the first 4 live typhoons get a zone; unused slots get strength 0.
     const storms = waterMat.uniforms.uStorms.value;
     for (let i = 0; i < 4; i++) {

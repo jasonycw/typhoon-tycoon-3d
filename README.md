@@ -6,13 +6,14 @@ A **true-3D** tower-defence remake of [Typhoon Tycoon](https://github.com/jasony
 
 ## What is new in 3D
 
-- **Real 3D Hong Kong — and the whole region around it** — the entire original 2D map as a 432 × 270-unit terrain: Hong Kong at the centre (Hong Kong Island, Kowloon, New Territories, Lantau and the outlying islands, with elevation, beaches, peaks — Victoria Peak, Tai Mo Shan, Lion Rock — and a flattened city core), mainland China to the north and west with real ridged relief (hills 1–3 units), the Pearl River estuary to the west, and Taiwan ~250 units east with mountains to ~4.6. The ground texture and land/sea mask are the original map itself; height-based vertex colours tint sand, lowland green, hillside brown and grey summits. A skyline of ~85 towers with lit windows glows brighter as storms darken the sky.
-- **Animated Victoria Harbour** — a custom water shader with waves, fresnel sky reflection and sun glints.
-- **Volumetric typhoons** — five stacked spiral cloud decks with differential rotation, a vortex funnel down to the sea, a dark eye with a bright pulsing eyewall, asymmetric spiral rainbands, a swirling rain curtain, lightning flashes and distance-delayed thunder. Storms shrink and dim as they lose HP.
+- **Real 3D Hong Kong — and the whole region around it** — the entire original 2D map as a 432 × 270-unit terrain: Hong Kong at the centre (Hong Kong Island, Kowloon, New Territories, Lantau and the outlying islands, with the real coastline, Victoria Harbour as a proper channel, and real peaks — Victoria Peak, Tai Mo Shan, Lantau Peak, Lion Rock — at ×4 vertical exaggeration), mainland China to the north and west with real ridged relief (mainland crests to ~7.7, Taiwan's Central Range to ~16.2, clearly the tallest in the region), the Pearl River estuary to the west, and Taiwan ~250 units east. The ground texture and land/sea mask are the original map itself; height-based vertex colours tint sand, lowland green, forested slopes, grey rock and pale summits. Chek Lap Kok airport sits on its real reclaimed island north of Lantau with two parallel 3,800 m runways, and the Hong Kong–Zhuhai–Macau Bridge runs its real route (tunnel + three cable-stayed spans) to the shared Zhuhai/Macau terminus. A skyline of ~85 towers with lit windows glows brighter as storms darken the sky.
+- **One continuous region-wide ocean** — a single shader ocean covers the whole 432 × 270 map (no harbour-plane seam): long swell readable from the region camera, medium waves, whitecaps, foam on every shoreline, wind streaks, sun glitter, shallow turquoise near coasts and deep blue offshore; the sea darkens and roughens around live typhoons.
+- **Typhoons at real satellite scale** — storms dwarf Hong Kong: visual diameter up to ~28 units (Hong Kong Island is ~11 long), a 1024 px spiral texture with thick high-contrast arms, a tall cloud wall, bright eyewall and dark eye, a dark storm shadow on the sea, a full-height rain curtain, lightning flashes and distance-delayed thunder. Storms visibly collapse as they lose HP and drain HSI from the moment their leading edge reaches the Hong Kong zone.
+- **Seasons and day/night** — the 20-year game cycles through spring, summer, autumn and winter (one season per year, distinct palettes and light), and a 48 s day/night cycle runs through dawn, day, dusk and night with a moon, stars and 540 city lights; lighting floors keep towers, typhoons and range rings readable at night.
 - **Day-to-storm mood** — sun, sky, fog and clouds darken as typhoons approach or multiply.
 - **Procedural 3D structures** — all 8 structures are real models: laser towers on floating pontoons with aiming, recoiling twin barrels; spinning ice-crystal freeze towers; dish-tracking repel towers; smoking power plants; lathed nuclear cooling towers; a university with clock tower; a research centre with a scanning radio dish; and a stepped, lit-window CheungKong HQ.
 - **Combat VFX** — laser beams from the barrel muzzle, freeze beams with fading afterimages, expanding repel rings, kill explosions with smoke and screen shake, building/tree destruction debris, HK-hit red warning pulse, earthquake shockwaves.
-- **Orbit camera** — drag to orbit, scroll / pinch to zoom, right-drag to pan across the region, with damping, zoom limits, a cinematic intro sweep and preset buttons (Cinematic / Top / Low / Region). Top is true top-down; Region frames the whole 432-wide map from ~480 out.
+- **Orbit camera** — drag to orbit, scroll / pinch to zoom, right-drag to pan across the region, with damping, zoom limits, a cinematic intro that starts close over the harbour and zooms out to reveal the whole region before settling into the pulled-back default view (~121 units out, showing ~28% of the region), and preset buttons (Cinematic / Top / Low / Region). Top is true top-down; Region frames the whole 432-wide map from ~550 out.
 - **Audio** — all SFX synthesised with WebAudio (laser, freeze, repel, explosions, build, power, earthquake, thunder, siren); the original BGM track is reused, with separate BGM / SFX mute toggles.
 - **Modern glass HUD** — year countdown, HSI, typhoon count, power battery, 8-button toolbar with costs / power / tooltips and locked states, pause, 1×/2× speed, HD/SD quality toggle, help panel, and a radar minimap (bottom right) showing the whole region with live typhoon, tower and building dots. Touch friendly: tap to place, drag to orbit, pinch to zoom.
 
@@ -42,27 +43,39 @@ power, 20 years, kill reward) is unchanged:
 | Earthquake target area | HK ±300 px | any land cell in the region |
 
 Balance, verified by simulation (travel times, laser DPS vs HP, HSI drain,
-year lengths, repel displacement):
+year lengths, repel displacement) — round-3 numbers, with the typhoon
+rebuilt at satellite scale (visual diameter up to ~28 units, base HP 300,
+land decay cut so storms reach Hong Kong instead of dissolving en route):
 
-- Travel edge→HK: east 9.7 s, south 6.1 s, west 6.3 s at base speed.
-- One laser (50 DPS) does 250 damage per diametric pass at t=0 — it kills
-  an average typhoon outright. At t=600 it does ~196/pass against ~2500 HP,
-  so late kills need overlapping towers, Freeze slow and university upgrades.
-- A leaked typhoon drains ~260 HSI early / ~410 late (HP drain 0.02 per HP
-  per second inside the HK radius, plus the 45-unit effect drain) against
-  +150/s passive income.
+- Travel edge→HK: east 9.8 s, south 6.3 s, west 7.3 s at base speed; the
+  storm's leading edge enters the HK drain zone at 6.5 / 3.1 / 4.0 s.
+- One laser (50 DPS) needs 6.5 s to kill a 300 HP typhoon at t=0 — about
+  1.7 lasers for a one-pass kill; 4.3 lasers at t=100, 16.8 at t=500
+  (sea regen out-heals a lone laser after ~t=350, so late kills need
+  overlapping towers, Freeze slow and university upgrades).
+- A leaked typhoon drains ~325 HSI early / ~580–675 late (HP drain 0.04
+  per HP per second while it covers HK, plus the 45-unit effect drain)
+  against +150/s passive income.
 - Repel force 40 u/s: a typhoon is turned around and pushed out of the
   45-unit zone in ~3.5 s, denying ~150 units (~5.6 s) of progress; it stays
   above the fastest late-game speed (34.5 u/s) for all 20 years.
 - A year lasts its spawn duration + 10 s travel, so its typhoons mostly
   arrive inside the year; the 20-year game runs ~497 s (~8.3 min).
+- Campaign simulation (strong build: 2 lasers growing to 8 + university +
+  research, perfect focus fire): 306 killed / 98 leaked, final HSI ~58,274.
+  A weak build (3 lasers + university, then nothing) goes bankrupt
+  (−76,088); no towers at all loses (−123,445). Passivity is punished;
+  a real defence wins — but note passive income still dominates the final
+  total, so late-game HSI stays high even while storms leak.
 
 Terrain relief (real numbers, verified in node): the beach bench sits at
-+0.25, clear of the harbour water (crest +0.08); mainland hills run 1–3
-units (mean ~1.7); Taiwan's Central Mountain Range peaks at ~4.6. The old
-smooth hill blobs rendered as grey pyramids, so relief is ridged
-multi-octave noise instead — sharp crests and varied valleys, never a
-smooth cone.
++0.25; mainland hills run to ~7.7 units (mean ~3.9); Taiwan's Central
+Mountain Range peaks at ~16.2 (mean ~6.7). The old smooth hill blobs
+rendered as grey pyramids, so relief is ridged multi-octave noise instead
+— sharp crests and varied valleys, never a smooth cone. The dark circular
+depressions seen in round 2 were the old vertex-colour ramp's brown stop
+sitting exactly on valley floors; the ramp now bottoms out on a broad
+forest band instead.
 
 Minimap: the HUD radar (bottom right) draws the whole region from the
 land/sea mask with Hong Kong marked, live typhoon blips (red), towers
@@ -124,10 +137,11 @@ land/sea mask with Hong Kong marked, live typhoon blips (red), towers
 index.html            — page shell + glass HUD + import map
 style.css             — HUD / overlay styling
 src/
-  core/               — config.js (gameplay numbers), state.js, three-setup.js
-  world/              — map.js (procedural terrain + land/sea), sky.js (sky, water, clouds, storm mood)
+  core/               — config.js (gameplay numbers), state.js, three-setup.js,
+                        version.js (build hash shown on the start screen)
+  world/              — map.js (procedural terrain + land/sea), sky.js (sky, ocean, clouds, storm mood)
   systems/            — audio, camera-controls, earthquake, effects, enemies,
-                        game, placement, scenery, towers, ui, waves
+                        game, landmarks, placement, scenery, seasons, towers, ui, waves
   main.js             — entry point
 assets/
   bgm.mp3             — reused BGM (see Credits)

@@ -312,8 +312,8 @@ const CITY_FLATS = [
 ];
 
 /** Height from the regional map alone. Land reads as LAND, not sea: the beach
- *  bench sits at +0.25 (clear of the harbour water plane, whose waves crest
- *  at +0.11), the coastal plain rises to ~+1.0 a few units inland, and the
+ *  bench sits at +0.25 (clear of the region-wide ocean, whose waves crest
+ *  at +0.32 offshore and ~+0.11 near the coast), the coastal plain rises to
  *  ridged relief above adds height inland — mainland crests ~8 units
  *  (mean ~4.7), Taiwan roughly double (crests ~17, mean ~9.5). Seabed stays
  *  below the waterline. Relief lives ONLY here; do not add a second relief
