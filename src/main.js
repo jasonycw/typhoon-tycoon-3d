@@ -2,8 +2,9 @@
 // The game loop, world init and start/restart wiring all live in
 // systems/game.js (imported here for its side effects). This module only
 // re-exports the debug handle and confirms the boot.
-import './systems/game.js';
-import { playIntro } from './systems/camera-controls.js';
+import { startGame } from './systems/game.js';
+import { playIntro, snapToPreset } from './systems/camera-controls.js';
+import { getTerrainMesh } from './world/map.js';
 import { BUILD_HASH, BUILD_LABEL } from './core/version.js';
 
 // Build marker: window.__BUILD for debugging, plus a small version string
@@ -13,5 +14,73 @@ window.__BUILD = BUILD_HASH;
 const buildEl = document.getElementById('buildVersion');
 if (buildEl) buildEl.textContent = BUILD_LABEL;
 
-// Cinematic intro sweep behind the start menu.
-playIntro();
+// ---------- satellite texture status (round 5) ----------
+// Worker A (map.js) exports getSatelliteTextureStatus() returning
+// { state: 'loading'|'loaded'|'failed', width, height } and sets
+// window.__TEXSTATUS — but this module must not hard-depend on it:
+// a static named import of an export that does not exist yet is a module
+// link error that would kill the whole boot. So the status is read
+// defensively: window.__TEXSTATUS first, then a dynamic import of the
+// export (typeof-guarded), then — as a last resort — the terrain mesh's
+// own material, which map.js already exposes via getTerrainMesh()
+// (map present => loaded with image size; no map + fallback colour
+// 0x5a6b62 => failed; otherwise still loading). The texture loads
+// asynchronously, so the status is refreshed on boot and again after
+// 2 s and 5 s. If none of the sources exists yet the line stays on
+// "loading…" instead of breaking anything.
+const TEX_FAIL_COLOR = 0x5a6b62; // map.js fallback colour on texture error
+function texStatusText(s) {
+  if (!s) return 'satellite texture: loading…';
+  if (s.state === 'loaded') return `satellite texture: loaded ${s.width}×${s.height}`;
+  if (s.state === 'failed') return 'satellite texture: FAILED — fallback colour';
+  return 'satellite texture: loading…';
+}
+function texStatusFromMesh() {
+  try {
+    const mesh = getTerrainMesh();
+    const mat = mesh?.material;
+    if (!mat) return null;
+    if (mat.map?.image) {
+      return { state: 'loaded', width: mat.map.image.width, height: mat.map.image.height };
+    }
+    if (mat.color && mat.color.getHex() === TEX_FAIL_COLOR) return { state: 'failed', width: 0, height: 0 };
+  } catch { /* mesh not built yet — stay on "loading…" */ }
+  return null;
+}
+function refreshTexStatus() {
+  const el = document.getElementById('texStatus');
+  if (!el) return;
+  if (window.__TEXSTATUS) {
+    el.textContent = texStatusText(window.__TEXSTATUS);
+    return;
+  }
+  import('./world/map.js').then((m) => {
+    if (typeof m.getSatelliteTextureStatus === 'function') {
+      el.textContent = texStatusText(m.getSatelliteTextureStatus());
+    } else {
+      el.textContent = texStatusText(texStatusFromMesh());
+    }
+  }).catch(() => {
+    el.textContent = texStatusText(texStatusFromMesh());
+  });
+}
+refreshTexStatus();
+setTimeout(refreshTexStatus, 2000);
+setTimeout(refreshTexStatus, 5000);
+
+// ---------- ?shot= debug hook (round 5) ----------
+// ?shot=region|top|hk|default autostarts the game (skips the intro and
+// the start panel) and places the camera at the named preset, so live
+// checks can capture an exact view deterministically instead of
+// screenshotting mid-flight. 'hk' is the low cinematic harbour pose
+// (12, 4.5, 1) looking down the channel. Anything else is ignored and
+// the game boots normally. No gameplay change: startGame() is the same
+// entry the Start button calls, and snapToPreset() only moves the camera.
+const shot = new URLSearchParams(location.search).get('shot');
+if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default') {
+  startGame();
+  snapToPreset(shot);
+} else {
+  // Cinematic intro sweep behind the start menu.
+  playIntro();
+}

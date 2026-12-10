@@ -168,6 +168,13 @@ python3 -m http.server 8080
 # open http://localhost:8080/
 ```
 
+Debug views: `?shot=region|top|hk|default` autostarts the game (skips the
+intro and the start panel) and places the camera at the named preset —
+`region` is the whole-region overview, `top` is true top-down over Hong
+Kong, `hk` is the low cinematic harbour view, `default` is the normal
+play view — so a screenshot captures that exact view deterministically.
+Any other value is ignored and the game boots normally.
+
 ## Credits
 
 - **Original game:** [Typhoon Tycoon](https://github.com/jasonycw/TyphoonTycoon) by @ericksli, @jasonycw, @shinypichu88, and @vicksonzero (Alexander Cheung, Dickson Chui, Eric Li, Jason Yu).
