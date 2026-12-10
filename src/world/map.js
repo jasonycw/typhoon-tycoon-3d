@@ -10,12 +10,19 @@ import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 //
 // How it is used:
 //  * assets/map.png         — verbatim copy of the original map (see README)
-//  * assets/map-texture.png — the map with the Hong Kong harbour and channels
-//    repainted sea-blue where the analytic HK height field says water, so the
-//    ground texture agrees with the playable height field
+//  * assets/map-satellite.jpg — ROUND 4: the ground texture is REAL satellite
+//    imagery (Esri World Imagery, 345 z9 tiles stitched and thin-plate-spline
+//    warped into this 960x600 map-px space so the satellite coastline matches
+//    the gameplay mask coastline; the original map.png distorts reality —
+//    Pearl River estuary compressed ~2.3x, Taiwan a sliver — so a naive
+//    lon/lat mapping does not work. See /tmp/sat-report.md for the alignment
+//    report: named anchors mean 0.05 km, coastline median 2.2 map px.
+//    The sea in the texture is covered by the 3D ocean shader in-game.
 //  * assets/map-mask.js     — 480x300 land/sea bitmask derived from the map;
 //    terrainHeight() samples it, so gameplay (land vs sea, grid cells,
 //    placement) follows exactly the coastline the mesh shows.
+//  * assets/map-texture.png — superseded painted texture (round 1-3); kept
+//    in the repo for reference, no longer loaded by the game.
 //
 // World mapping (uniform scale, yellow-patch centroid -> world origin):
 //   0.45 world units per map pixel; patch centroid (376.9, 233.9) is (0, 0).
@@ -157,20 +164,32 @@ function smoothstep(a, b, x) {
 // shade into the vertex colours (valleys darker, crests lighter), which
 // is sun- and fog-independent and restores the ridge/valley pattern the
 // noon light cannot show.
+// ROUND-4 (satellite terrain): the ground texture is now REAL satellite
+// imagery (assets/map-satellite.jpg, Esri World Imagery warped into map-px
+// space — see the header comment), so these stops must NOT paint the land
+// green any more: they are neutral near-white greys whose LUMINANCE still
+// follows the measured relief shape (bright sand -> darker mid-slope
+// forest band at h ~4-5 -> pale rock summits), so the satellite colours
+// show through true while the height -> brightness cue and the baked
+// hillshade in buildGridGeometry still read. The floor is lifted to 0.55
+// (was 0.44): the old deep-forest stop would have turned real green
+// vegetation nearly black under the texture. Sea stops stay near-white so
+// the texture's dark-blue sea shows through where the terrain peeks out
+// of the ocean shader (shallows, seabed at the coast).
 const COLOR_STOPS = [
   [-0.60, 0.82, 0.88, 0.94],
   [0.00, 0.92, 0.95, 0.98],
-  [0.06, 0.95, 0.88, 0.62],
-  [0.30, 0.66, 0.84, 0.48],
-  [1.00, 0.58, 0.78, 0.42],
-  [2.50, 0.48, 0.68, 0.36],
-  [4.00, 0.38, 0.56, 0.30],
-  [5.00, 0.36, 0.52, 0.30],
-  [6.00, 0.48, 0.50, 0.48],
-  [7.50, 0.62, 0.62, 0.64],
-  [9.00, 0.72, 0.72, 0.74],
-  [12.00, 0.82, 0.82, 0.84],
-  [16.00, 0.92, 0.92, 0.94]
+  [0.06, 0.88, 0.88, 0.88],
+  [0.30, 0.78, 0.78, 0.78],
+  [1.00, 0.70, 0.70, 0.70],
+  [2.50, 0.62, 0.62, 0.62],
+  [4.00, 0.56, 0.56, 0.56],
+  [5.00, 0.55, 0.55, 0.55],
+  [6.00, 0.62, 0.62, 0.62],
+  [7.50, 0.72, 0.72, 0.72],
+  [9.00, 0.80, 0.80, 0.80],
+  [12.00, 0.88, 0.88, 0.88],
+  [16.00, 0.92, 0.92, 0.92]
 ];
 
 /** Write the vertex colour for height h into out[0..2]. */
@@ -587,13 +606,16 @@ function mergeGeometries(geoms) {
 }
 
 export function createMap(scene) {
-  // Ground texture: the corrected original map. If it fails to load, fall
-  // back to a flat muted green-grey so the terrain still reads as land.
+  // Ground texture: real satellite imagery (assets/map-satellite.jpg). If
+  // it fails to load, fall back to a flat muted green-grey so the terrain
+  // still reads as land.
   // vertexColors: true — the per-vertex height colours multiply the map
-  // texture (sand beach, green lowland, brown hillsides, grey summits).
+  // texture. They are neutral near-white greys (see COLOR_STOPS), so the
+  // satellite colours show through true while the height -> brightness
+  // cue and the baked hillshade still read.
   terrainMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, vertexColors: true });
   const tex = new THREE.TextureLoader().load(
-    'assets/map-texture.png',
+    'assets/map-satellite.jpg',
     (t) => {
       t.colorSpace = THREE.SRGBColorSpace;
       t.anisotropy = 4;
