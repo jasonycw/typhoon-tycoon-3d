@@ -50,30 +50,138 @@ function isBeyondDespawnBounds(x, z) {
 // ==================== SHARED TYPHOON RESOURCES ====================
 const textureLoader = new THREE.TextureLoader();
 const typhoonSpriteTexture = textureLoader.load('assets/typhoon.png');
+
+// ==================== CANVAS SPIRAL TEXTURE ====================
+// Procedural satellite-style typhoon texture, generated ONCE at module load:
+// logarithmic spiral rainbands, a bright eyewall ring and a dark eye hole.
+// Shared by every storm; the plane carrying it spins with the decks.
+function createSpiralCloudTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size / 2;
+  const cy = size / 2;
+  ctx.clearRect(0, 0, size, size);
+
+  // Soft cloudy body: radial falloff so the disc fades into transparency.
+  const body = ctx.createRadialGradient(cx, cy, 20, cx, cy, 250);
+  body.addColorStop(0, 'rgba(255,255,255,0.55)');
+  body.addColorStop(0.55, 'rgba(240,244,248,0.38)');
+  body.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = body;
+  ctx.fillRect(0, 0, size, size);
+
+  // 6 logarithmic spiral arms, drawn as tapered soft-edged strokes.
+  // r = 40 * exp(0.232 * theta), theta 0..2.4PI -> radius 40px..~230px.
+  const armCount = 6;
+  const spiralK = 0.232;
+  const maxTheta = Math.PI * 2.4;
+  for (let a = 0; a < armCount; a++) {
+    const startAngle = (a / armCount) * Math.PI * 2 + 0.35 * a;
+    const points = [];
+    const steps = 64;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const theta = t * maxTheta;
+      const r = 40 * Math.exp(spiralK * theta);
+      const ang = startAngle + theta;
+      points.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, t });
+    }
+    // Wide soft under-stroke, then a brighter tapered core stroke.
+    for (const pass of [
+      { width: 1.9, alpha: 0.22, blur: 26 },
+      { width: 1.0, alpha: 0.85, blur: 14 }
+    ]) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = 'rgba(255,255,255,0.9)';
+      ctx.shadowBlur = pass.blur;
+      for (let s = 0; s < points.length - 1; s++) {
+        const p0 = points[s];
+        const p1 = points[s + 1];
+        const w = (52 - 40 * p0.t) * pass.width; // tapers 52px -> 12px
+        ctx.strokeStyle = `rgba(255,255,255,${pass.alpha})`;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    }
+    // Cloud puffs along the arm for texture.
+    for (let s = 4; s < points.length; s += 5) {
+      const p = points[s];
+      const pr = 26 - 18 * p.t;
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, pr);
+      g.addColorStop(0, 'rgba(255,255,255,0.5)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.shadowBlur = 0;
+
+  // Bright white eyewall ring (radius ~62px) around the eye.
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.shadowColor = 'rgba(255,255,255,1)';
+  ctx.shadowBlur = 14;
+  ctx.lineWidth = 26;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(255,255,255,1)';
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Dark eye hole (radius ~35px).
+  const eyeGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 35);
+  eyeGrad.addColorStop(0, '#000000');
+  eyeGrad.addColorStop(0.75, '#06101f');
+  eyeGrad.addColorStop(1, '#0a1826');
+  ctx.fillStyle = eyeGrad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 35, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+const spiralCloudTexture = createSpiralCloudTexture();
 const hpBarBgMat = new THREE.MeshBasicMaterial({ color: 0x222222, depthTest: false, depthWrite: false });
 const hpBarBgGeom = new THREE.BoxGeometry(0.8, 0.05, 0.06);
 const hpBarFillGeom = new THREE.BoxGeometry(0.76, 0.05, 0.05);
 
 // Stacked spiral cloud decks (shared geometry, per-storm materials)
+// Max deck outer radius 1.6: at max group scale 1.5 the visual radius is
+// 1.6 * 1.5 = 2.4 world units, clearly smaller than the island (radius 4.5).
 const deckGeoms = [
-  new THREE.RingGeometry(0.3, 2.9, 64),
-  new THREE.RingGeometry(0.28, 2.5, 56),
-  new THREE.RingGeometry(0.24, 2.0, 48),
-  new THREE.RingGeometry(0.2, 1.5, 40),
-  new THREE.RingGeometry(0.18, 1.0, 32)
+  new THREE.RingGeometry(0.3, 1.6, 64),
+  new THREE.RingGeometry(0.28, 1.38, 56),
+  new THREE.RingGeometry(0.24, 1.12, 48),
+  new THREE.RingGeometry(0.2, 0.84, 40),
+  new THREE.RingGeometry(0.18, 0.56, 32)
 ];
-const funnelGeom = new THREE.CylinderGeometry(2.1, 0.32, 2.6, 48, 1, true);
-const eyeGeom = new THREE.CylinderGeometry(0.34, 0.3, 0.5, 24);
-const eyewallGeom = new THREE.TorusGeometry(0.42, 0.14, 10, 32);
-const texPlaneGeom = new THREE.PlaneGeometry(4.4, 4.4);
+const funnelGeom = new THREE.CylinderGeometry(1.2, 0.32, 2.0, 48, 1, true);
+const eyeGeom = new THREE.CircleGeometry(0.30, 24);
+const eyewallGeom = new THREE.TorusGeometry(0.42, 0.12, 10, 32);
+const texPlaneGeom = new THREE.PlaneGeometry(3.4, 3.4);
 const rainGeom = new THREE.SphereGeometry(0.02, 4, 4);
 
 const deckMatShared = new THREE.MeshBasicMaterial({
-  color: 0xf2f4f6, transparent: true, opacity: 0.16,
+  color: 0xf2f4f6, transparent: true, opacity: 0.5,
   side: THREE.DoubleSide, depthWrite: false
 });
 const planeMatShared = new THREE.MeshBasicMaterial({
-  map: typhoonSpriteTexture, transparent: true, opacity: 0.16,
+  map: typhoonSpriteTexture, transparent: true, opacity: 0.5,
   side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
 });
 
@@ -97,12 +205,16 @@ export function spawnEnemy() {
   const decks = [];
 
   // --- 5 stacked spiral cloud decks, each tilted slightly and rotating at
-  //     its own speed (differential rotation, like a real cyclone) ---
-  const deckHeights = [0, 0.28, 0.55, 0.8, 1.02];
-  const deckOpacities = [0.13, 0.16, 0.2, 0.24, 0.28];
+  //     its own speed (differential rotation, like a real cyclone).
+  //     Domed heights (0..0.9) make the storm a 3D mound, not flat sheets.
+  //     Opacities 0.5..0.8 layer clearly; lower decks are blue-grey. ---
+  const deckHeights = [0, 0.22, 0.45, 0.68, 0.9];
+  const deckOpacities = [0.5, 0.58, 0.66, 0.74, 0.8];
+  const deckColors = [0xdde6ee, 0xe6edf3, 0xeef3f7, 0xf4f8fb, 0xffffff];
   for (let i = 0; i < deckGeoms.length; i++) {
     const mat = deckMatShared.clone();
     mat.opacity = deckOpacities[i];
+    mat.color.setHex(deckColors[i]);
     allTyphoonMats.push(mat);
     const deck = new THREE.Mesh(deckGeoms[i], mat);
     deck.rotation.x = -Math.PI / 2 + (Math.random() - 0.5) * 0.06;
@@ -112,6 +224,21 @@ export function spawnEnemy() {
     decks.push(deck);
   }
 
+  // --- Procedural spiral texture deck: the main satellite face of the storm.
+  //     Canvas texture at opacity 0.9, NORMAL blending, on the top deck.
+  //     Added to `decks` so it spins with the storm (differential rotation). ---
+  const spiralMat = new THREE.MeshBasicMaterial({
+    map: spiralCloudTexture, transparent: true, opacity: 0.9,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+  allTyphoonMats.push(spiralMat);
+  const spiralPlane = new THREE.Mesh(texPlaneGeom, spiralMat);
+  spiralPlane.rotation.x = -Math.PI / 2;
+  spiralPlane.position.y = 0.94;
+  spiralPlane.userData.spin = 1.5;
+  typhoonGroup.add(spiralPlane);
+  decks.push(spiralPlane);
+
   // --- Vortex funnel: the visible column from cloud deck down to the sea ---
   const funnelMat = new THREE.MeshBasicMaterial({
     color: 0xdfe8f0, transparent: true, opacity: 0.22,
@@ -119,32 +246,38 @@ export function spawnEnemy() {
   });
   allTyphoonMats.push(funnelMat);
   const funnel = new THREE.Mesh(funnelGeom, funnelMat);
-  funnel.position.y = -0.9;
+  funnel.position.y = -1.0; // funnel spans -2.0..0 local -> world y 0.3..2.3
   typhoonGroup.add(funnel);
 
-  // --- Dark calm eye + bright eyewall ---
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0d1b2e, transparent: true, opacity: 0.9 });
+  // --- Dark calm eye + bright eyewall, lying FLUSH on the top deck ---
+  //     (top deck y = 0.9; eye disc and eyewall sit at 0.92, nothing sticks
+  //     up more than ~0.15 above the top deck at the centre)
+  const eyeMat = new THREE.MeshBasicMaterial({
+    color: 0x0d1b2e, transparent: true, opacity: 0.95, side: THREE.DoubleSide
+  });
   allTyphoonMats.push(eyeMat);
   const eye = new THREE.Mesh(eyeGeom, eyeMat);
-  eye.position.y = 1.1;
+  eye.rotation.x = -Math.PI / 2;
+  eye.position.y = 0.92;
   typhoonGroup.add(eye);
 
   const eyewallMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false
+    color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false
   });
   allTyphoonMats.push(eyewallMat);
   const eyewall = new THREE.Mesh(eyewallGeom, eyewallMat);
   eyewall.rotation.x = Math.PI / 2;
-  eyewall.position.y = 1.05;
+  eyewall.position.y = 0.92;
   typhoonGroup.add(eyewall);
 
   // --- Spiral rainbands: 4 asymmetric logarithmic-spiral arms on the top deck ---
+  //     Wide (0.09-0.14), bright (0.6-0.8), sitting on the top deck (y 0.93).
   const armMats = [];
   const armConfigs = [
-    { startAngle: 0.0, segments: 12, a: 0.32, b: 0.085, opacity: 0.22 },
-    { startAngle: Math.PI * 0.72, segments: 16, a: 0.34, b: 0.065, opacity: 0.16 },
-    { startAngle: Math.PI * 1.35, segments: 10, a: 0.30, b: 0.100, opacity: 0.26 },
-    { startAngle: Math.PI * 1.88, segments: 14, a: 0.31, b: 0.075, opacity: 0.18 }
+    { startAngle: 0.0, segments: 12, a: 0.26, b: 0.085, opacity: 0.75 },
+    { startAngle: Math.PI * 0.72, segments: 16, a: 0.27, b: 0.065, opacity: 0.6 },
+    { startAngle: Math.PI * 1.35, segments: 10, a: 0.24, b: 0.100, opacity: 0.8 },
+    { startAngle: Math.PI * 1.88, segments: 14, a: 0.25, b: 0.075, opacity: 0.65 }
   ];
   for (const cfg of armConfigs) {
     for (let seg = 0; seg < cfg.segments; seg++) {
@@ -152,7 +285,7 @@ export function spawnEnemy() {
       const theta = t * Math.PI * 2.3;
       const radius = cfg.a * Math.exp(cfg.b * theta);
       const angle = cfg.startAngle + theta;
-      const segWidth = 0.05 + (1 - t) * 0.04;
+      const segWidth = 0.09 + (1 - t) * 0.05;
       const arcLen = Math.PI * 0.38 + t * 0.22;
       const aMat = new THREE.MeshBasicMaterial({
         color: 0xfafafa, transparent: true,
@@ -165,7 +298,7 @@ export function spawnEnemy() {
       const arc = new THREE.Mesh(new THREE.TorusGeometry(radius, segWidth, 4, 12, arcLen), aMat);
       arc.rotation.x = Math.PI / 2;
       arc.rotation.z = angle;
-      arc.position.set(Math.cos(angle) * radius, 1.06 + seg * 0.02, Math.sin(angle) * radius);
+      arc.position.set(Math.cos(angle) * radius, 0.93 + seg * 0.01, Math.sin(angle) * radius);
       typhoonGroup.add(arc);
     }
   }
@@ -173,7 +306,7 @@ export function spawnEnemy() {
   // --- Satellite texture overlay (original typhoon.png) ---
   const texPlane = new THREE.Mesh(texPlaneGeom, planeMatShared);
   texPlane.rotation.x = -Math.PI / 2;
-  texPlane.position.y = 1.12;
+  texPlane.position.y = 0.96;
   typhoonGroup.add(texPlane);
 
   // --- Rain curtain: instanced points falling + swirling under the deck ---
@@ -182,7 +315,7 @@ export function spawnEnemy() {
   const rainData = [];
   for (let i = 0; i < rainCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const r = 0.3 + Math.random() * 2.4;
+    const r = 0.3 + Math.random() * 1.7;
     const y = -2.2 + Math.random() * 2.4;
     rainPositions[i * 3] = Math.cos(a) * r;
     rainPositions[i * 3 + 1] = y;
@@ -192,7 +325,7 @@ export function spawnEnemy() {
   const rainBufferGeom = new THREE.BufferGeometry();
   rainBufferGeom.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
   const rainMat = new THREE.PointsMaterial({
-    color: 0x9fc8e8, size: 0.09, transparent: true, opacity: 0.75,
+    color: 0x9fc8e8, size: 0.11, transparent: true, opacity: 0.9,
     depthWrite: false, sizeAttenuation: true
   });
   allTyphoonMats.push(rainMat);
@@ -203,7 +336,7 @@ export function spawnEnemy() {
   const particleData = [];
   for (let i = 0; i < 28; i++) {
     const a = Math.random() * Math.PI * 2;
-    const r = 0.3 + Math.random() * 2.4;
+    const r = 0.3 + Math.random() * 1.7;
     const pMat = new THREE.MeshBasicMaterial({
       color: 0xf2f2f2, transparent: true, opacity: 0.14 + Math.random() * 0.22, depthWrite: false
     });
@@ -390,7 +523,7 @@ export function updateEnemies(dt) {
       funnel.rotation.z = Math.sin(state.gameTime * 1.3 + e.wobblePhase) * 0.05;
     }
     // Eyewall pulses with storm intensity
-    e.eyewallMat.opacity = 0.55 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1);
+    e.eyewallMat.opacity = 0.9 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1);
     e.funnelMat.opacity = 0.22 * (0.3 + hpRatio * 0.7);
     for (const am of e.armMats) {
       am.opacity = (am._bop || 0.2) * (0.3 + hpRatio * 0.7);
