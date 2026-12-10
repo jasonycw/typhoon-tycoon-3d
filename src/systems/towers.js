@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { scene } from '../core/three-setup.js';
 import { state, getStructConfig } from '../core/state.js';
 import { enemies, damageEnemy } from './enemies.js';
-import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnImpactRing, spawnSmoke } from './effects.js';
+import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnLaserImpact, spawnImpactRing, spawnSmoke, laserAimY } from './effects.js';
 import { playLaserSound, startFreezeSound, stopFreezeSound, playRepelSound, playPowerDownSound, playPowerUpSound } from './audio.js';
 import { setStatus } from './ui.js';
 import { groundHeight } from '../world/map.js';
@@ -763,14 +763,18 @@ export function createBuildingMesh(type) {
 function fireLaser(tower) {
   const target = tower.target;
   if (!target || !target.alive) return;
-  // Muzzle at the new head height (2.0); barrel tip ~1.1 ahead of centre
-  _dir.set(target.x - tower.wx, 2.3 - 2.0, target.z - tower.wz);
+  // Aim into the cloud mass (laserAimY: 2.3 + 1.2 x storm scale), not at
+  // the group's sea-level origin — the beam must strike the visible storm,
+  // which towers up to ~21 world units at full size. Muzzle at the head
+  // height (2.0); barrel tip ~1.1 ahead of centre.
+  const ty = laserAimY(target);
+  _dir.set(target.x - tower.wx, ty - 2.0, target.z - tower.wz);
   const aimDist = _dir.length();
   const muzzle = _v1.copy(_dir).normalize().multiplyScalar(1.1);
   const mx = tower.wx + muzzle.x;
   const my = 2.0 + muzzle.y;
   const mz = tower.wz + muzzle.z;
-  spawnLaserBeam(mx, my, mz, target.x, 2.3, target.z, 0xffeb3b);
+  spawnLaserBeam(mx, my, mz, target.x, ty, target.z, 0xffeb3b);
   spawnLaserMuzzle(tower, target);
   playLaserSound();
   if (tower.mesh.userData.barrels) {
@@ -781,12 +785,11 @@ function fireLaser(tower) {
   if (state.universityCount > 0) dmg += state.universityCount * 5;
   if (state.researchCenterCount > 0) dmg += state.researchCenterCount * 3;
   damageEnemy(target, dmg);
-  // Bright impact, visible at region scale: mixed yellow/white burst,
-  // expanding ring, smoke puffs
-  spawnBurst(target.x, 2.3, target.z, 0xffeb3b, 14);
-  spawnBurst(target.x, 2.3, target.z, 0xffffff, 8);
-  spawnImpactRing(target.x, 2.3, target.z, tower.wx, tower.wz, 0xffeb3b, 1.5);
-  spawnSmoke(target.x, 2.3, target.z, 4);
+  // Bright impact, visible at a 120-unit camera: big amber flash + white
+  // core + expanding ring (depthTest false, so it reads inside the cloud)
+  // + sparks, and smoke puffs at the hit point in the cloud mass.
+  spawnLaserImpact(target.x, ty, target.z, tower.wx, tower.wz);
+  spawnSmoke(target.x, ty, target.z, 4);
 }
 
 export function updateTowers(dt) {
