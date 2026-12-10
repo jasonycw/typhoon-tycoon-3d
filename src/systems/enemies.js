@@ -4,12 +4,15 @@ import { CONFIG, PRESENTATION } from '../core/config.js';
 import { state } from '../core/state.js';
 import { spawnBurst, spawnExplosion } from './effects.js';
 import { destroySceneryNear } from './scenery.js';
-import { isSeaAt, isOnMap, MAP_PLANE_SIZE, MAP_OFFSET_X, MAP_OFFSET_Z } from '../world/map.js';
+import { isSeaAt, isOnMap, MAP_PLANE_SIZE, MAP_PLANE_DEPTH, MAP_OFFSET_X, MAP_OFFSET_Z } from '../world/map.js';
 import { lightningFlash } from '../world/sky.js';
 import { gameOver } from './ui.js';
 import { playHitSound, playThunder, playSiren, playExplosionSound } from './audio.js';
 
 export const enemies = [];
+
+// Debug handle for live inspection (window.__enemies).
+window.__enemies = enemies;
 
 const SPAWN_EDGE_MARGIN = 0.8;
 const DESPAWN_MAP_MARGIN = 2.0;
@@ -18,33 +21,39 @@ function randomInRange(min, max) {
   return min + Math.random() * (max - min);
 }
 
+// Spawn at the SEA edges of the 432 x 270 region (centre 46.4, 29.7):
+// east edge (open sea; the sea check filters out Taiwan, z ~-86..-2),
+// south edge (open sea), and the west edge's only sea band (z 94..106,
+// the South China Sea south-west of the Pearl River estuary mouth — the
+// rest of the west edge is mainland, verified against the map mask).
+// Travel to HK: east 9.7 s, south 6.1 s, west band ~7.2 s at base speed.
 function getOceanSpawnPoint() {
-  const half = MAP_PLANE_SIZE / 2;
-  const minX = MAP_OFFSET_X - half + SPAWN_EDGE_MARGIN;
-  const maxX = MAP_OFFSET_X + half - SPAWN_EDGE_MARGIN;
-  const minZ = MAP_OFFSET_Z - half + SPAWN_EDGE_MARGIN;
-  const maxZ = MAP_OFFSET_Z + half - SPAWN_EDGE_MARGIN;
+  const halfW = MAP_PLANE_SIZE / 2;
+  const halfD = MAP_PLANE_DEPTH / 2;
+  const minX = MAP_OFFSET_X - halfW + SPAWN_EDGE_MARGIN;
+  const maxX = MAP_OFFSET_X + halfW - SPAWN_EDGE_MARGIN;
+  const minZ = MAP_OFFSET_Z - halfD + SPAWN_EDGE_MARGIN;
+  const maxZ = MAP_OFFSET_Z + halfD - SPAWN_EDGE_MARGIN;
 
   for (let attempt = 0; attempt < 80; attempt++) {
-    const side = Math.floor(Math.random() * 4);
+    const side = Math.floor(Math.random() * 3);
     const point = side === 0
-      ? { x: minX, z: randomInRange(minZ, maxZ) }
+      ? { x: maxX, z: randomInRange(minZ, maxZ) } // east edge
       : side === 1
-        ? { x: maxX, z: randomInRange(minZ, maxZ) }
-        : side === 2
-          ? { x: randomInRange(minX, maxX), z: minZ }
-          : { x: randomInRange(minX, maxX), z: maxZ };
+        ? { x: randomInRange(minX, maxX), z: maxZ } // south edge
+        : { x: minX, z: randomInRange(94, 106) }; // west edge, estuary sea band
     if (isOnMap(point.x, point.z) && isSeaAt(point.x, point.z)) return point;
   }
   return { x: maxX, z: MAP_OFFSET_Z };
 }
 
 function isBeyondDespawnBounds(x, z) {
-  const half = MAP_PLANE_SIZE / 2;
-  return x < MAP_OFFSET_X - half - DESPAWN_MAP_MARGIN ||
-    x > MAP_OFFSET_X + half + DESPAWN_MAP_MARGIN ||
-    z < MAP_OFFSET_Z - half - DESPAWN_MAP_MARGIN ||
-    z > MAP_OFFSET_Z + half + DESPAWN_MAP_MARGIN;
+  const halfW = MAP_PLANE_SIZE / 2;
+  const halfD = MAP_PLANE_DEPTH / 2;
+  return x < MAP_OFFSET_X - halfW - DESPAWN_MAP_MARGIN ||
+    x > MAP_OFFSET_X + halfW + DESPAWN_MAP_MARGIN ||
+    z < MAP_OFFSET_Z - halfD - DESPAWN_MAP_MARGIN ||
+    z > MAP_OFFSET_Z + halfD + DESPAWN_MAP_MARGIN;
 }
 
 // ==================== SHARED TYPHOON RESOURCES ====================
@@ -67,8 +76,8 @@ function createSpiralCloudTexture() {
 
   // Soft cloudy body: radial falloff so the disc fades into transparency.
   const body = ctx.createRadialGradient(cx, cy, 20, cx, cy, 250);
-  body.addColorStop(0, 'rgba(255,255,255,0.55)');
-  body.addColorStop(0.55, 'rgba(240,244,248,0.38)');
+  body.addColorStop(0, 'rgba(255,255,255,0.72)');
+  body.addColorStop(0.55, 'rgba(240,244,248,0.55)');
   body.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = body;
   ctx.fillRect(0, 0, size, size);
@@ -91,8 +100,8 @@ function createSpiralCloudTexture() {
     }
     // Wide soft under-stroke, then a brighter tapered core stroke.
     for (const pass of [
-      { width: 1.9, alpha: 0.22, blur: 26 },
-      { width: 1.0, alpha: 0.85, blur: 14 }
+      { width: 2.4, alpha: 0.35, blur: 30 },
+      { width: 1.5, alpha: 1.0, blur: 12 }
     ]) {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -101,7 +110,7 @@ function createSpiralCloudTexture() {
       for (let s = 0; s < points.length - 1; s++) {
         const p0 = points[s];
         const p1 = points[s + 1];
-        const w = (52 - 40 * p0.t) * pass.width; // tapers 52px -> 12px
+        const w = (74 - 54 * p0.t) * pass.width; // tapers 74px -> 20px
         ctx.strokeStyle = `rgba(255,255,255,${pass.alpha})`;
         ctx.lineWidth = w;
         ctx.beginPath();
@@ -113,9 +122,9 @@ function createSpiralCloudTexture() {
     // Cloud puffs along the arm for texture.
     for (let s = 4; s < points.length; s += 5) {
       const p = points[s];
-      const pr = 26 - 18 * p.t;
+      const pr = 34 - 24 * p.t;
       const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, pr);
-      g.addColorStop(0, 'rgba(255,255,255,0.5)');
+      g.addColorStop(0, 'rgba(255,255,255,0.65)');
       g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -129,25 +138,25 @@ function createSpiralCloudTexture() {
   ctx.strokeStyle = 'rgba(255,255,255,0.95)';
   ctx.shadowColor = 'rgba(255,255,255,1)';
   ctx.shadowBlur = 14;
-  ctx.lineWidth = 26;
+  ctx.lineWidth = 36;
   ctx.beginPath();
   ctx.arc(cx, cy, 62, 0, Math.PI * 2);
   ctx.stroke();
   ctx.shadowBlur = 0;
   ctx.strokeStyle = 'rgba(255,255,255,1)';
-  ctx.lineWidth = 9;
+  ctx.lineWidth = 14;
   ctx.beginPath();
   ctx.arc(cx, cy, 62, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Dark eye hole (radius ~35px).
-  const eyeGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 35);
+  // Dark eye hole (radius ~27px — small, so the bright eyewall dominates).
+  const eyeGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 27);
   eyeGrad.addColorStop(0, '#000000');
   eyeGrad.addColorStop(0.75, '#06101f');
   eyeGrad.addColorStop(1, '#0a1826');
   ctx.fillStyle = eyeGrad;
   ctx.beginPath();
-  ctx.arc(cx, cy, 35, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 27, 0, Math.PI * 2);
   ctx.fill();
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -156,6 +165,32 @@ function createSpiralCloudTexture() {
   return tex;
 }
 const spiralCloudTexture = createSpiralCloudTexture();
+
+// Soft round cloud-puff sprite texture (radial gradient blob), shared by the
+// billboarded puffs that give the storm volume from low angles.
+function createPuffTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size / 2;
+  const cy = size / 2;
+  const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, size / 2);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.45, 'rgba(245,248,251,0.55)');
+  g.addColorStop(0.75, 'rgba(240,244,248,0.22)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const puffTexture = createPuffTexture();
+const puffMats = [0.5, 0.65, 0.8].map(op => new THREE.SpriteMaterial({
+  map: puffTexture, color: 0xffffff, transparent: true, opacity: op, depthWrite: false
+}));
 const hpBarBgMat = new THREE.MeshBasicMaterial({ color: 0x222222, depthTest: false, depthWrite: false });
 const hpBarBgGeom = new THREE.BoxGeometry(0.8, 0.05, 0.06);
 const hpBarFillGeom = new THREE.BoxGeometry(0.76, 0.05, 0.05);
@@ -170,9 +205,12 @@ const deckGeoms = [
   new THREE.RingGeometry(0.2, 0.84, 40),
   new THREE.RingGeometry(0.18, 0.56, 32)
 ];
-const funnelGeom = new THREE.CylinderGeometry(1.2, 0.32, 2.0, 48, 1, true);
-const eyeGeom = new THREE.CircleGeometry(0.30, 24);
-const eyewallGeom = new THREE.TorusGeometry(0.42, 0.12, 10, 32);
+const funnelGeom = new THREE.CylinderGeometry(1.2, 0.32, 3.4, 48, 1, true);
+const funnelBandGeom = new THREE.TorusGeometry(0.62, 0.07, 6, 24);
+const eyeGeom = new THREE.CircleGeometry(0.20, 24);
+const eyewallGeom = new THREE.TorusGeometry(0.32, 0.20, 12, 40);
+const eyewallWallGeom = new THREE.CylinderGeometry(0.40, 0.48, 0.55, 32, 1, true);
+const eyeWellGeom = new THREE.CylinderGeometry(0.20, 0.20, 0.55, 20, 1, true);
 const texPlaneGeom = new THREE.PlaneGeometry(3.4, 3.4);
 const rainGeom = new THREE.SphereGeometry(0.02, 4, 4);
 
@@ -185,8 +223,11 @@ const planeMatShared = new THREE.MeshBasicMaterial({
   side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
 });
 
-export const sharedEnemyGeoms = new Set([...deckGeoms, funnelGeom, eyeGeom, eyewallGeom, texPlaneGeom, rainGeom, hpBarBgGeom, hpBarFillGeom]);
-export const sharedEnemyMats = new Set([deckMatShared, planeMatShared, hpBarBgMat]);
+export const sharedEnemyGeoms = new Set([...deckGeoms, funnelGeom, funnelBandGeom, eyeGeom, eyewallGeom, eyewallWallGeom, eyeWellGeom, texPlaneGeom, rainGeom, hpBarBgGeom, hpBarFillGeom]);
+export const sharedEnemyMats = new Set([deckMatShared, planeMatShared, hpBarBgMat, ...puffMats]);
+// THREE.Sprite shares one module-level geometry; keep removeEnemy() from
+// disposing it out from under every other storm's puffs.
+sharedEnemyGeoms.add(new THREE.Sprite(puffMats[0]).geometry);
 
 // ==================== VOLUMETRIC 3D TYPHOON ====================
 export function spawnEnemy() {
@@ -206,10 +247,10 @@ export function spawnEnemy() {
 
   // --- 5 stacked spiral cloud decks, each tilted slightly and rotating at
   //     its own speed (differential rotation, like a real cyclone).
-  //     Domed heights (0..0.9) make the storm a 3D mound, not flat sheets.
-  //     Opacities 0.5..0.8 layer clearly; lower decks are blue-grey. ---
-  const deckHeights = [0, 0.22, 0.45, 0.68, 0.9];
-  const deckOpacities = [0.5, 0.58, 0.66, 0.74, 0.8];
+  //     Domed heights (0..2.1) make the storm a ~2.1-unit-tall 3D tower, not
+  //     flat sheets. Opacities 0.6..0.85 layer clearly; lower decks are blue-grey. ---
+  const deckHeights = [0, 0.5, 1.0, 1.55, 2.1];
+  const deckOpacities = [0.6, 0.66, 0.72, 0.78, 0.85];
   const deckColors = [0xdde6ee, 0xe6edf3, 0xeef3f7, 0xf4f8fb, 0xffffff];
   for (let i = 0; i < deckGeoms.length; i++) {
     const mat = deckMatShared.clone();
@@ -234,10 +275,49 @@ export function spawnEnemy() {
   allTyphoonMats.push(spiralMat);
   const spiralPlane = new THREE.Mesh(texPlaneGeom, spiralMat);
   spiralPlane.rotation.x = -Math.PI / 2;
-  spiralPlane.position.y = 0.94;
+  spiralPlane.position.y = 2.14;
   spiralPlane.userData.spin = 1.5;
   typhoonGroup.add(spiralPlane);
   decks.push(spiralPlane);
+
+  // Second spiral face halfway up the stack: the storm reads as layered
+  // cloud from low angles, not one flat disc.
+  const midSpiralMat = new THREE.MeshBasicMaterial({
+    map: spiralCloudTexture, transparent: true, opacity: 0.45,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+  allTyphoonMats.push(midSpiralMat);
+  const midSpiral = new THREE.Mesh(texPlaneGeom, midSpiralMat);
+  midSpiral.rotation.x = -Math.PI / 2;
+  midSpiral.position.y = 1.05;
+  midSpiral.userData.spin = 1.1;
+  typhoonGroup.add(midSpiral);
+  decks.push(midSpiral);
+
+  // --- Billboarded cloud puffs: soft sprites at several heights/radii,
+  //     parented to the spinning decks so they orbit with the storm and give
+  //     it true volume from low angles. Kept inside radius ~1.6 so the
+  //     visual radius stays ~2.4 world units at max scale. ---
+  //     Deck-local coords: local XY is the ring plane, local Z is up after
+  //     the deck's -90° X rotation, so (r·cos a, r·sin a, h) orbits at height h.
+  const puffSlots = [
+    { deck: 1, count: 3, rMin: 0.5, rMax: 1.1, h: 0.35, sMin: 0.7, sMax: 1.0 },
+    { deck: 2, count: 4, rMin: 0.5, rMax: 1.2, h: 0.45, sMin: 0.8, sMax: 1.1 },
+    { deck: 3, count: 4, rMin: 0.45, rMax: 1.15, h: 0.5, sMin: 0.8, sMax: 1.1 },
+    { deck: 4, count: 3, rMin: 0.4, rMax: 1.0, h: 0.4, sMin: 0.7, sMax: 1.0 }
+  ];
+  for (const slot of puffSlots) {
+    const parent = decks[slot.deck];
+    for (let i = 0; i < slot.count; i++) {
+      const a = (i / slot.count) * Math.PI * 2 + Math.random() * 0.8;
+      const r = slot.rMin + Math.random() * (slot.rMax - slot.rMin);
+      const puff = new THREE.Sprite(puffMats[Math.floor(Math.random() * puffMats.length)]);
+      const s = slot.sMin + Math.random() * (slot.sMax - slot.sMin);
+      puff.scale.set(s, s * 0.7, 1);
+      puff.position.set(Math.cos(a) * r, Math.sin(a) * r, slot.h);
+      parent.add(puff);
+    }
+  }
 
   // --- Vortex funnel: the visible column from cloud deck down to the sea ---
   const funnelMat = new THREE.MeshBasicMaterial({
@@ -246,19 +326,32 @@ export function spawnEnemy() {
   });
   allTyphoonMats.push(funnelMat);
   const funnel = new THREE.Mesh(funnelGeom, funnelMat);
-  funnel.position.y = -1.0; // funnel spans -2.0..0 local -> world y 0.3..2.3
+  funnel.position.y = -0.7; // funnel spans -2.4..1.0 local -> world y -0.1..3.3
   typhoonGroup.add(funnel);
 
+  // Spiral band rings hugging the funnel give the column visible twist.
+  const bandMat = new THREE.MeshBasicMaterial({ color: 0xe8eef4, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
+  allTyphoonMats.push(bandMat);
+  for (let i = 0; i < 3; i++) {
+    const band = new THREE.Mesh(funnelBandGeom, bandMat);
+    band.rotation.x = Math.PI / 2;
+    band.position.y = -1.5 + i * 0.7;
+    band.scale.setScalar(1 - i * 0.18);
+    funnel.add(band);
+  }
+
   // --- Dark calm eye + bright eyewall, lying FLUSH on the top deck ---
-  //     (top deck y = 0.9; eye disc and eyewall sit at 0.92, nothing sticks
-  //     up more than ~0.15 above the top deck at the centre)
+  //     (top deck y = 2.1; eye disc and eyewall sit at 2.12, nothing sticks
+  //     up more than ~0.25 above the top deck at the centre). The eye disc
+  //     is only radius 0.20 — the thick bright eyewall dominates, not the
+  //     black hole.
   const eyeMat = new THREE.MeshBasicMaterial({
     color: 0x0d1b2e, transparent: true, opacity: 0.95, side: THREE.DoubleSide
   });
   allTyphoonMats.push(eyeMat);
   const eye = new THREE.Mesh(eyeGeom, eyeMat);
   eye.rotation.x = -Math.PI / 2;
-  eye.position.y = 0.92;
+  eye.position.y = 2.12;
   typhoonGroup.add(eye);
 
   const eyewallMat = new THREE.MeshBasicMaterial({
@@ -267,11 +360,24 @@ export function spawnEnemy() {
   allTyphoonMats.push(eyewallMat);
   const eyewall = new THREE.Mesh(eyewallGeom, eyewallMat);
   eyewall.rotation.x = Math.PI / 2;
-  eyewall.position.y = 0.92;
+  eyewall.position.y = 2.12;
   typhoonGroup.add(eyewall);
 
+  // Bright eyewall cylinder around the eye + a short dark well below the eye
+  // disc, so the eye reads as a hole from above and from the side.
+  const eyewallWallMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false });
+  allTyphoonMats.push(eyewallWallMat);
+  const eyewallWall = new THREE.Mesh(eyewallWallGeom, eyewallWallMat);
+  eyewallWall.position.y = 1.95; // spans 1.67–2.22
+  typhoonGroup.add(eyewallWall);
+  const eyeWellMat = new THREE.MeshBasicMaterial({ color: 0x0a1626, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
+  allTyphoonMats.push(eyeWellMat);
+  const eyeWell = new THREE.Mesh(eyeWellGeom, eyeWellMat);
+  eyeWell.position.y = 1.85; // spans 1.57–2.12, hidden inside the cloud stack
+  typhoonGroup.add(eyeWell);
+
   // --- Spiral rainbands: 4 asymmetric logarithmic-spiral arms on the top deck ---
-  //     Wide (0.09-0.14), bright (0.6-0.8), sitting on the top deck (y 0.93).
+  //     Wide (0.09-0.14), bright (0.6-0.8), sitting on the top deck (y 2.13).
   const armMats = [];
   const armConfigs = [
     { startAngle: 0.0, segments: 12, a: 0.26, b: 0.085, opacity: 0.75 },
@@ -298,7 +404,7 @@ export function spawnEnemy() {
       const arc = new THREE.Mesh(new THREE.TorusGeometry(radius, segWidth, 4, 12, arcLen), aMat);
       arc.rotation.x = Math.PI / 2;
       arc.rotation.z = angle;
-      arc.position.set(Math.cos(angle) * radius, 0.93 + seg * 0.01, Math.sin(angle) * radius);
+      arc.position.set(Math.cos(angle) * radius, 2.13 + seg * 0.01, Math.sin(angle) * radius);
       typhoonGroup.add(arc);
     }
   }
@@ -306,16 +412,17 @@ export function spawnEnemy() {
   // --- Satellite texture overlay (original typhoon.png) ---
   const texPlane = new THREE.Mesh(texPlaneGeom, planeMatShared);
   texPlane.rotation.x = -Math.PI / 2;
-  texPlane.position.y = 0.96;
+  texPlane.position.y = 2.16;
   typhoonGroup.add(texPlane);
 
   // --- Rain curtain: instanced points falling + swirling under the deck ---
-  const rainCount = state.quality === 'low' ? PRESENTATION.rainPerStormLow : PRESENTATION.rainPerStormHigh;
+  // 1.5x the configured count: denser rain curtain for the taller storm
+  const rainCount = Math.round((state.quality === 'low' ? PRESENTATION.rainPerStormLow : PRESENTATION.rainPerStormHigh) * 1.5);
   const rainPositions = new Float32Array(rainCount * 3);
   const rainData = [];
   for (let i = 0; i < rainCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const r = 0.3 + Math.random() * 1.7;
+    const r = 0.3 + Math.random() * 1.9;
     const y = -2.2 + Math.random() * 2.4;
     rainPositions[i * 3] = Math.cos(a) * r;
     rainPositions[i * 3 + 1] = y;
@@ -325,7 +432,7 @@ export function spawnEnemy() {
   const rainBufferGeom = new THREE.BufferGeometry();
   rainBufferGeom.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
   const rainMat = new THREE.PointsMaterial({
-    color: 0x9fc8e8, size: 0.11, transparent: true, opacity: 0.9,
+    color: 0x9fc8e8, size: 0.15, transparent: true, opacity: 0.9,
     depthWrite: false, sizeAttenuation: true
   });
   allTyphoonMats.push(rainMat);
@@ -343,7 +450,7 @@ export function spawnEnemy() {
     allTyphoonMats.push(pMat);
     const pMesh = new THREE.Mesh(rainGeom, pMat);
     pMesh.scale.setScalar(1 + Math.random() * 1.5);
-    pMesh.position.set(Math.cos(a) * r, 0.9 + (Math.random() - 0.5) * 0.4, Math.sin(a) * r);
+    pMesh.position.set(Math.cos(a) * r, 0.3 + Math.random() * 1.8, Math.sin(a) * r);
     typhoonGroup.add(pMesh);
     particleData.push({ mesh: pMesh, angle: a, radius: r, speed: 0.8 + Math.random() * 1.4 });
   }
@@ -499,7 +606,7 @@ export function updateEnemies(dt) {
         }
       }
       if (!e.clearedHK && e.passedHK) {
-        const hsiDrain = e.hp * 0.01 * dt;
+        const hsiDrain = e.hp * CONFIG.hsiDrainPerHp * dt;
         state.hsi -= hsiDrain;
         if (state.hsi <= 0) {
           state.hsi = 0;
