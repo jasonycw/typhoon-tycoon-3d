@@ -354,7 +354,7 @@ export function gameOver() {
   stopBGM();
   showOverlay('gameover');
   document.getElementById('gameoverStat').textContent =
-    `Year ${state.year} | Typhoons dissipated: ${state.enemiesKilled} | Time: ${Math.floor(state.gameTime)}s`;
+    `Year ${state.year} | Typhoons dissipated: ${state.enemiesDissipated} | Time: ${Math.floor(state.gameTime)}s`;
   playGameOverSound();
 }
 
@@ -364,7 +364,7 @@ export function winGame() {
   stopBGM();
   showOverlay('winoverlay');
   document.getElementById('winStat').textContent =
-    `Final year: ${state.year} | Typhoons dissipated: ${state.enemiesKilled} | Final HSI: ${Math.round(state.hsi)}`;
+    `Final year: ${state.year} | Typhoons dissipated: ${state.enemiesDissipated} | Final HSI: ${Math.round(state.hsi)}`;
   playWinSound();
 }
 

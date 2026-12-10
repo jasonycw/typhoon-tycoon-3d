@@ -17,7 +17,7 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // villas). Trees: six distinct species (broadleaf round canopy, conifer
 // layered cones, palm slender trunk + flat fronds, willow drooping canopy,
 // umbrella flat-top acacia, bamboo clump), each its own InstancedMesh
-// pair/trio, so hundreds of trees cost a handful of draw calls;
+// pair/trio/quad, so hundreds of trees cost a handful of draw calls;
 // destruction scales one instance to zero and regrowth scales it back up.
 // Houses: one instanced box for walls + four instanced roof shapes
 // (gabled prism, pyramid hip, barrel vault, shed slab) plus rooftop
@@ -51,6 +51,22 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // linear coastal streets with barrel/shed roofs. Everything stays
 // instanced (one InstancedMesh per asset type); see the counts in
 // sceneryCounts.
+
+// ROUND 6 (2026-12-10) — close-up satellite feel: the round-4 "de-cone
+// trees" fix was real (this file has no ConeGeometry for trees — the only
+// cone here is the pyramid hip roof, line ~783) but the live close-up
+// still read as low-poly green cones: the conifer is two stacked
+// SHRINKING spheres (r 0.30 low, r 0.20 high), i.e. a stepped triangle
+// silhouette, and every canopy is a saturated game-green (0x43a047 etc.)
+// against muted satellite terrain. Round 6: conifer becomes three
+// overlapping similar-radius blobs offset sideways (a lumpy mass, no
+// triangle); the umbrella disc becomes a flattened sphere (the 8-sided
+// flat cylinder read as an octagon/diamond from above); palm fronds dome
+// up instead of a flat disc; all tree/farm/house colours are muted to
+// sit WITH the satellite palette (olive/dark greens, grey-browns,
+// desaturated straw — no bright gold 0xd9b64a fields, no brick-red roofs,
+// no peach walls); farm patches shrink ~25%. Same instanced meshes and
+// counts (conifer +1 InstancedMesh), same placement, no systems deleted.
 
 export const sceneryGroup = new THREE.Group();
 scene.add(sceneryGroup);
@@ -163,16 +179,20 @@ const boxGeom = new THREE.BoxGeometry(1, 1, 1);
 
 // ---------- trees (instanced, six distinct species) ----------
 // Broadleaf: round canopy sphere on a short trunk (lowland, most common).
-// Conifer: two stacked squashed foliage spheres on a short trunk
-// (hillsides, darker green).
-// Palm: tall slender trunk + wide flat foliage sphere (coastal lowland).
+// Conifer: THREE overlapping similar-radius foliage blobs, offset
+// sideways (round 6: the old two stacked SHRINKING spheres — r 0.30 low,
+// r 0.20 high — silhouetted as a stepped triangle, i.e. a cone, at close
+// range; three lumpy blobs of near-equal width read as a pine mass, not
+// a triangle).
+// Palm: tall slender trunk + wide gently domed foliage blob (coastal lowland).
 // Willow: tall trunk + wide drooping canopy (flattened ellipsoid hung low,
 // yellow-green — water margins, riverbanks, pond edges).
-// Umbrella: tall trunk + flat disc canopy (savanna flat-top acacia — dry
-// mid-elevation clearings, a silhouette no other tree here has).
+// Umbrella: tall trunk + flattened-sphere canopy (round 6: the old 8-sided
+// flat cylinder read as a hard octagon/diamond from above; a squashed
+// sphere is a soft canopy mass).
 // Bamboo: one instanced clump of three thin tall stalks, slightly tilted
 // (moist valley bottoms; reads as a grove, not a single trunk).
-// Crowns are SPHERES / DISCS, never cones: a cone silhouettes as a
+// Crowns are SPHERES / BLOBS, never cones: a cone silhouettes as a
 // triangle, and its trunk is sub-pixel at play distance, so cone crowns
 // read as green triangles floating in the air (round-3 live report).
 // Squashed foliage spheres still read as a pine / palm crown from any
@@ -180,6 +200,10 @@ const boxGeom = new THREE.BoxGeometry(1, 1, 1);
 // discs already. Conifers grow in forest clusters on slopes, never as
 // lone sentinels on bare summits (scatterTreesInBox keeps trees off each
 // box's highest crests).
+// COLOURS (round 6): every palette below is muted olive / dark green —
+// satellite imagery is desaturated, and the old bright game-greens
+// (0x43a047, 0x66bb6a, 0x9ccc65, 0xaed581) fought the terrain texture at
+// close range instead of sitting in it.
 const TREE_KINDS = {
   broadleaf: { cap: 250, sMin: 0.7, sMax: 1.4 },
   conifer: { cap: 130, sMin: 0.8, sMax: 1.3 },
@@ -194,11 +218,11 @@ const kindCount = { broadleaf: 0, conifer: 0, palm: 0, willow: 0, umbrella: 0, b
 const treeData = []; // { x, z, y, s, alive, growT, kind, kindIndex, rot }
 let treeCount = 0;
 
-const BROADLEAF_GREENS = [0x2f7d3a, 0x388e3c, 0x43a047, 0x2e7d32, 0x558b2f, 0x1b5e20];
-const CONIFER_GREENS = [0x1e5c2e, 0x2e7d32, 0x1b4d24, 0x33691e, 0x244d2a];
-const PALM_GREENS = [0x66bb6a, 0x7cb342, 0x9ccc65, 0x558b2f];
-const WILLOW_GREENS = [0x8bc34a, 0x9ccc65, 0x7cb342, 0xaed581, 0x689f38];
-const UMBRELLA_GREENS = [0x558b2f, 0x689f38, 0x33691e, 0x7cb342];
+const BROADLEAF_GREENS = [0x3a6b35, 0x46683a, 0x4d7040, 0x33592e, 0x5a6b3a, 0x2a4a26];
+const CONIFER_GREENS = [0x24492c, 0x2f5233, 0x223f27, 0x3d5a2e, 0x2c4630];
+const PALM_GREENS = [0x5d7a48, 0x6b7f45, 0x7d8a52, 0x55663a];
+const WILLOW_GREENS = [0x7d8a4e, 0x86945a, 0x6f7f45, 0x93a05f, 0x5f7040];
+const UMBRELLA_GREENS = [0x55663a, 0x5f7040, 0x3d5a2e, 0x6f7f45];
 
 function hideInstances(mesh, count) {
   _q.identity();
@@ -213,44 +237,53 @@ function hideInstances(mesh, count) {
 
 function makeTreeInstances() {
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5d4037, roughness: 0.9 });
-  // Broadleaf
+  // Broadleaf (10x7 segments: the old 8x6 facets read as low-poly at close range).
   const bTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.06, 0.375, 5), trunkMat, TREE_KINDS.broadleaf.cap);
   const bCanopy = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.32, 8, 6),
+    new THREE.SphereGeometry(0.32, 10, 7),
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.broadleaf.cap);
-  // Conifer: two stacked squashed foliage spheres (see the note above —
-  // cones read as floating green triangles at play distance).
+  // Conifer: three overlapping similar-radius blobs, offset sideways —
+  // a lumpy pine mass, NOT a stepped triangle (see the note above).
   const cTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 5), trunkMat, TREE_KINDS.conifer.cap);
-  const cLowGeom = new THREE.SphereGeometry(0.30, 8, 6);
+  const cLowGeom = new THREE.SphereGeometry(0.30, 10, 7);
   cLowGeom.scale(1, 0.85, 1);
   const cLow = new THREE.InstancedMesh(
     cLowGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.conifer.cap);
-  const cHighGeom = new THREE.SphereGeometry(0.20, 8, 6);
+  const cMidGeom = new THREE.SphereGeometry(0.27, 10, 7);
+  cMidGeom.scale(1, 0.9, 1);
+  const cMid = new THREE.InstancedMesh(
+    cMidGeom,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.conifer.cap);
+  const cHighGeom = new THREE.SphereGeometry(0.23, 10, 7);
   cHighGeom.scale(1, 0.9, 1);
   const cHigh = new THREE.InstancedMesh(
     cHighGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.conifer.cap);
-  // Palm: tall slender trunk + wide flat foliage sphere (not a cone).
+  // Palm: tall slender trunk + gently domed foliage blob (the old
+  // 0.28-squash read as a flat disc from above).
   const pTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.045, 0.6, 5), trunkMat, TREE_KINDS.palm.cap);
-  const pFrondGeom = new THREE.SphereGeometry(0.42, 8, 6);
-  pFrondGeom.scale(1, 0.28, 1);
+  const pFrondGeom = new THREE.SphereGeometry(0.42, 10, 7);
+  pFrondGeom.scale(1, 0.45, 1);
   const pFronds = new THREE.InstancedMesh(
     pFrondGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.palm.cap);
   // Willow: tall trunk + wide drooping canopy (sphere squashed flat, baked
   // into the geometry so the per-instance scale stays uniform).
   const wTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.06, 0.5, 5), trunkMat, TREE_KINDS.willow.cap);
-  const willowCanopyGeom = new THREE.SphereGeometry(0.34, 8, 6);
+  const willowCanopyGeom = new THREE.SphereGeometry(0.34, 10, 7);
   willowCanopyGeom.scale(1.3, 0.55, 1.3);
   const wCanopy = new THREE.InstancedMesh(
     willowCanopyGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.willow.cap);
-  // Umbrella acacia: tall trunk + flat disc canopy (a silhouette no other
-  // tree here has).
+  // Umbrella acacia: tall trunk + flattened-sphere canopy (a silhouette
+  // no other tree here has; the old 8-sided flat cylinder read as a hard
+  // octagon/diamond from above).
   const uTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.055, 0.55, 5), trunkMat, TREE_KINDS.umbrella.cap);
+  const uDiscGeom = new THREE.SphereGeometry(0.46, 10, 6);
+  uDiscGeom.scale(1, 0.22, 1);
   const uDisc = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.46, 0.40, 0.07, 8),
+    uDiscGeom,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), TREE_KINDS.umbrella.cap);
   // Bamboo: one instanced clump of three thin stalks, slightly offset and
   // tilted, merged into a single geometry (one draw call per clump set).
@@ -264,9 +297,9 @@ function makeTreeInstances() {
   const bambooGeom = mergeGeometries(bambooStalks);
   const bStalks = new THREE.InstancedMesh(
     bambooGeom,
-    new THREE.MeshStandardMaterial({ color: 0x558b2f, roughness: 0.85 }), TREE_KINDS.bamboo.cap);
+    new THREE.MeshStandardMaterial({ color: 0x4f6338, roughness: 0.85 }), TREE_KINDS.bamboo.cap);
   treeMeshes.broadleaf = { trunk: bTrunk, canopy: bCanopy };
-  treeMeshes.conifer = { trunk: cTrunk, foliageLow: cLow, foliageHigh: cHigh };
+  treeMeshes.conifer = { trunk: cTrunk, foliageLow: cLow, foliageMid: cMid, foliageHigh: cHigh };
   treeMeshes.palm = { trunk: pTrunk, fronds: pFronds };
   treeMeshes.willow = { trunk: wTrunk, canopy: wCanopy };
   treeMeshes.umbrella = { trunk: uTrunk, disc: uDisc };
@@ -296,17 +329,23 @@ function setTreeMatrix(i, scale) {
     meshes.trunk.instanceMatrix.needsUpdate = true;
     meshes.canopy.instanceMatrix.needsUpdate = true;
   } else if (t.kind === 'conifer') {
+    // Three overlapping blobs, offset sideways so the silhouette is a
+    // lumpy mass, not a triangle (round 6 — see makeTreeInstances).
     _v.set(t.x, t.y + 0.15 * scale, t.z);
     _m.compose(_v, _q, _s);
     meshes.trunk.setMatrixAt(t.kindIndex, _m);
-    _v.set(t.x, t.y + 0.55 * scale, t.z);
+    _v.set(t.x, t.y + 0.50 * scale, t.z);
     _m.compose(_v, _q, _s);
     meshes.foliageLow.setMatrixAt(t.kindIndex, _m);
-    _v.set(t.x, t.y + 0.95 * scale, t.z);
+    _v.set(t.x + 0.09 * scale, t.y + 0.78 * scale, t.z - 0.04 * scale);
+    _m.compose(_v, _q, _s);
+    meshes.foliageMid.setMatrixAt(t.kindIndex, _m);
+    _v.set(t.x - 0.07 * scale, t.y + 1.00 * scale, t.z + 0.05 * scale);
     _m.compose(_v, _q, _s);
     meshes.foliageHigh.setMatrixAt(t.kindIndex, _m);
     meshes.trunk.instanceMatrix.needsUpdate = true;
     meshes.foliageLow.instanceMatrix.needsUpdate = true;
+    meshes.foliageMid.instanceMatrix.needsUpdate = true;
     meshes.foliageHigh.instanceMatrix.needsUpdate = true;
   } else if (t.kind === 'willow') {
     _v.set(t.x, t.y + 0.25 * scale, t.z);
@@ -412,6 +451,9 @@ export function spawnTree(wx, wz, withGrowth, kindHint) {
     _c.setHex(CONIFER_GREENS[Math.floor(Math.random() * CONIFER_GREENS.length)]);
     meshes.foliageLow.setColorAt(kindIndex, _c);
     meshes.foliageLow.instanceColor.needsUpdate = true;
+    _c.setHex(CONIFER_GREENS[Math.floor(Math.random() * CONIFER_GREENS.length)]);
+    meshes.foliageMid.setColorAt(kindIndex, _c);
+    meshes.foliageMid.instanceColor.needsUpdate = true;
     _c.setHex(CONIFER_GREENS[Math.floor(Math.random() * CONIFER_GREENS.length)]);
     meshes.foliageHigh.setColorAt(kindIndex, _c);
     meshes.foliageHigh.instanceColor.needsUpdate = true;
@@ -535,7 +577,7 @@ function placeSkyline() {
 const DISTANT_CITIES = [
   // name, cx, cz, rx, rz, count, hMin, hMax, wMin, wMax, facade, rough, metal
   { name: 'Shenzhen', cx: 0, cz: -12, rx: 12, rz: 6, count: 120, hMin: 0.20, hMax: 0.55, wMin: 0.20, wMax: 0.38,
-    color: 0x3d4c5e, rough: 0.3, metal: 0.6 }, // dense, tallest, cool blue glass
+    color: 0x424e57, rough: 0.3, metal: 0.6 }, // dense, tallest, muted blue-grey glass
   { name: 'Guangzhou', cx: -55, cz: -55, rx: 10, rz: 10, count: 80, hMin: 0.15, hMax: 0.42, wMin: 0.22, wMax: 0.42,
     color: 0x54483c, rough: 0.5, metal: 0.35 }, // broader footprints, warm beige
   { name: 'Zhuhai', cx: -31, cz: 2, rx: 9, rz: 7, count: 60, hMin: 0.12, hMax: 0.30, wMin: 0.20, wMax: 0.36,
@@ -722,8 +764,13 @@ let roofBarrelMesh = null;
 let roofShedMesh = null;
 let roofClutterMesh = null;
 
-const WALL_COLOURS = [0xf5f0e6, 0xffffff, 0xf2e3c6, 0xd8d3c8, 0xe8c39e, 0xcfd8dc, 0xe6d7b8, 0xc9b8a3, 0xb0bec5, 0xffe0b2];
-const ROOF_COLOURS = [0xb5533c, 0x8d3b2f, 0x5d4037, 0x37474f, 0x6d7c8a, 0x7a5c3e, 0x4a6741, 0x2f5d6e, 0xa0522d];
+// Wall / roof colours (round 6): muted grey-browns and desaturated
+// off-whites that sit in the satellite palette — the old set had bright
+// peach 0xffe0b2 / 0xe8c39e walls and saturated brick-red 0xb5533c /
+// 0x8d3b2f / 0xa0522d roofs, which read as flat coloured diamonds and
+// rectangles at close range.
+const WALL_COLOURS = [0xd9d2c2, 0xd8d5cc, 0xcdbfa0, 0xd8d3c8, 0xbfae96, 0xb9c0c2, 0xc4b394, 0xc9b8a3, 0x9aa4a8, 0xc9b394];
+const ROOF_COLOURS = [0x7a4a3c, 0x6b4238, 0x5d4037, 0x37474f, 0x5f6b72, 0x6b5a44, 0x46543c, 0x3d5560, 0x74523a];
 
 const HOUSE_CLUSTERS = [
   // Inland Guangdong towns — street villages (houses along one axis) and
@@ -909,10 +956,11 @@ function isValidHouseSpot(wx, wz, maxH = 0.55, spacing = 0.8) {
 function spawnHouse(wx, wz, clusterKind = 'town') {
   if (houseCount >= HOUSE_MAX) return;
   // Roof: five shapes; if the rolled shape's mesh is full, fall back down
-  // the list, then flat.
+  // the list, then flat. Pyramid (hip) roofs read as diamonds from above,
+  // so they are the minority (16%, down from 23% in round 6).
   const roofRoll = Math.random();
-  let roof = roofRoll < 0.32 ? 'prism' : roofRoll < 0.55 ? 'pyramid'
-    : roofRoll < 0.75 ? 'barrel' : roofRoll < 0.88 ? 'shed' : 'flat';
+  let roof = roofRoll < 0.36 ? 'prism' : roofRoll < 0.52 ? 'pyramid'
+    : roofRoll < 0.76 ? 'barrel' : roofRoll < 0.89 ? 'shed' : 'flat';
   const roofOrder = ['prism', 'pyramid', 'barrel', 'shed', 'flat'];
   if (roof !== 'flat' && roofCount[roof] >= ROOF_MAX[roof]) {
     roof = roofOrder.find((r) => r === 'flat' || roofCount[r] < ROOF_MAX[r]);
@@ -1018,8 +1066,13 @@ function placeHouses() {
 const FARM_RECT_MAX = 150;
 const FARM_DISC_MAX = 30;
 const POND_MAX = 30;
-const FARM_COLOURS = [0x7da05c, 0x8fae6b, 0x6b8e4e, 0x9c7d4f, 0xa8905a, 0xb5a05e, 0x5f7f45, 0x8a6d3b, 0xd9b64a, 0xc9a227, 0xe0c060];
-const POND_COLOURS = [0x5d7d8a, 0x6b8f9e, 0x54707c, 0x7ba3b0];
+// Farm colours (round 6): muted olive / straw / grey-brown that sit in
+// the satellite palette — the old set's bright golds (0xd9b64a, 0xc9a227,
+// 0xe0c060) and saturated greens made every field a flat coloured
+// rectangle at close range. Patches are also ~25% smaller (see
+// placeFarmland); counts unchanged, so the lowlands stay farmed.
+const FARM_COLOURS = [0x6d7f4e, 0x7d8a58, 0x5d7046, 0x8a7a52, 0x9c8a5e, 0xa08c58, 0x55683e, 0x7d6b45, 0xa8935a, 0x9c8a52, 0xb09a62];
+const POND_COLOURS = [0x5a6f76, 0x64807e, 0x52666e, 0x6f8a90];
 let farmMesh = null;
 let farmDiscMesh = null;
 let pondMesh = null;
@@ -1111,13 +1164,13 @@ function placeFarmland() {
     { x0: -10, x1: 10, z0: -13, z1: -3 } // New Territories
   ];
   farmCount = placeFarmPatches(farmMesh, FARM_RECT_MAX, lowlandBoxes, 0.45,
-    FARM_COLOURS, [1.5, 4.0, 1.0, 2.5], 1.6, 'rect');
+    FARM_COLOURS, [1.2, 3.0, 0.9, 2.0], 1.6, 'rect');
   farmDiscCount = placeFarmPatches(farmDiscMesh, FARM_DISC_MAX, lowlandBoxes, 0.45,
-    FARM_COLOURS, [1.6, 2.8, 1.6, 2.8], 2.0, 'disc');
+    FARM_COLOURS, [1.3, 2.2, 1.3, 2.2], 2.0, 'disc');
   // Fish ponds hug the lowest ground around the Pearl River estuary.
   pondCount = placeFarmPatches(pondMesh, POND_MAX,
     [{ x0: -60, x1: -10, z0: -5, z1: 30 }], 0.30,
-    POND_COLOURS, [1.5, 3.0, 1.0, 2.0], 1.8, 'pond');
+    POND_COLOURS, [1.2, 2.4, 0.9, 1.7], 1.8, 'pond');
 }
 
 // ---------- harbour boats ----------
@@ -1251,7 +1304,7 @@ function spawnLeafBurst(x, y, z) {
     const a = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
     const sp = 1.5 + Math.random() * 2.5;
     const g = new THREE.SphereGeometry(0.04, 3, 3);
-    const m = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x66bb6a : 0x4caf50, transparent: true, opacity: 1 });
+    const m = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x5d7a48 : 0x4a6b3c, transparent: true, opacity: 1 });
     const mesh = new THREE.Mesh(g, m);
     mesh.position.set(x, y, z);
     scene.add(mesh);

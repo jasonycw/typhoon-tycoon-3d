@@ -9,7 +9,7 @@ import { updateScenery, updateTreeRegrowth, resetScenery } from './scenery.js';
 import { gridCells } from '../world/map.js';
 import { updateYears } from './waves.js';
 import { updateEarthquakes, resetEarthquakes } from './earthquake.js';
-import { setStatus, updateBuildButtonStates, updateUI, updateHud, gameOver, initUIControls, showStormBanner, hideStormBanner, showYearCard, hideYearCard, showKillToast, spawnFloater } from './ui.js';
+import { setStatus, updateBuildButtonStates, updateUI, updateHud, gameOver, initUIControls, showStormBanner, hideStormBanner, showYearCard, hideYearCard, showKillToast, spawnFloater, togglePause } from './ui.js';
 import { placeDefaultBuildings, updatePlacement, clearPreviewGhost } from './placement.js';
 import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
@@ -182,11 +182,39 @@ function watchCombat(rawDt) {
 // ==================== GAME LOOP ====================
 function gameLoop() {
   requestAnimationFrame(gameLoop);
-  const rawDt = Math.min(0.05, clock.getDelta());
+  // WALL-CLOCK DT (round 6): the old `Math.min(0.05, clock.getDelta())`
+  // silently discarded real time whenever a frame took longer than
+  // 50 ms, so under a throttled / occluded tab (~1 fps, as the
+  // verification browser runs) storms, towers and combat crawled at
+  // ~0.05x real time while the wall-clock years/days (waves.js,
+  // seasons.js) flew by — a desync. clock.getDelta() returns the REAL
+  // seconds since the last frame; the game dt is now that elapsed time
+  // scaled by the player's 1x/2x setting (and the 0.35x kill slow-mo),
+  // with ONE guard: a single frame may contribute at most 1.0 s of game
+  // time, so a tab restore / hitch cannot dump a huge step into the
+  // loop. INTEGRATION (round 6): the cap was 0.25 s in the first draft,
+  // but enemies.js / towers.js already run their own wall-step helpers
+  // capped at 1.0 s, so a 0.25 s game-loop cap no longer guards enemy
+  // motion at all — it only throttles updateHSI (passive income +
+  // proximity drain), construction and earthquakes, making the game
+  // harder per wall-year in a throttled tab than at full rate while
+  // the HSI drain runs at full wall pace. 1.0 s keeps every game-loop
+  // consumer in step with the enemy/tower helpers (all linear in dt;
+  // updateYears deliberately ignores dt, updateBuildings only spins
+  // dishes and smoke timers). Longer gaps are the visibilitychange
+  // auto-pause below, not the clamp. Paused (or menu / end screens):
+  // game dt is 0 — frozen, like the pause button. The visual dt stays
+  // clamped at 0.25 s (boats, clouds and planes must not teleport
+  // after a restore). The year timer and day clock are untouched:
+  // updateYears() and updateSeasons() run on their own wall anchors and
+  // ignore this dt, so the kill slow-mo still slows combat without
+  // slowing the years, exactly as round 5 arranged.
+  const rawElapsed = clock.getDelta(); // uncapped real seconds since last frame
+  const rawDt = Math.min(0.25, rawElapsed); // visual dt (boats, clouds, planes…)
   // Slow-mo dips the effective time scale to ~0.35 for 0.6s real time after
   // a kill, then restores the player's own 1x/2x setting untouched.
   const effScale = performance.now() < slowMoUntil ? 0.35 : state.timeScale;
-  const dt = state.phase === 'playing' ? rawDt * effScale : rawDt;
+  const dt = state.phase === 'playing' ? Math.min(1.0, rawElapsed * effScale) : 0;
 
   // OrbitControls first, camera tween second: the tween gets the last word
   // each frame, so a preset flight follows its exact path and lands exactly
@@ -240,6 +268,23 @@ function gameLoop() {
 
 gameLoop();
 
+// ==================== VISIBILITYCHANGE AUTO-PAUSE ====================
+// A backgrounded tab fast-forwards years/days on wall-clock timing
+// (waves.js / seasons.js), so hiding the tab mid-game now pauses it —
+// the SAME paused state as the pause button (togglePause() in ui.js:
+// phase 'paused', pause overlay shown, pause button ▶). No auto-resume:
+// when the tab is visible again the game stays paused until the player
+// resumes (button / Space), and no time is banked — seasons.js freezes
+// the day clock and the playing-wall heartbeat while paused, and
+// waves.js re-anchors its wall step on resume, so the hidden interval
+// contributes zero game time. Guarded to phase 'playing' only, so it
+// never fires on the start screen, the game-over / win screens, or
+// before the first startGame(); togglePause() itself is a no-op outside
+// playing/paused, so this cannot fight the pause button.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && state.phase === 'playing') togglePause();
+});
+
 // ==================== START / RESTART ====================
 export function startGame() {
   state.phase = 'playing';
@@ -260,6 +305,7 @@ export function startGame() {
   state.powerUsed = 0;
   state.year = 0;
   state.enemiesKilled = 0;
+  state.enemiesDissipated = 0; // round 6: every storm that leaves the board (see enemies.js removeEnemy)
   state.gameTime = 0;
   state.yearTimer = CONFIG.waveInitDelay;
   state.spawnTimer = 0;

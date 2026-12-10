@@ -15,6 +15,7 @@ export const state = {
   gameTime: 0,
   year: 0,
   enemiesKilled: 0,
+  enemiesDissipated: 0, // round 6: every storm that leaves the board (kill / decay / dissolve / exit)
 
   // Tech tree
   hasUniversity: false,
