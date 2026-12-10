@@ -1,6 +1,6 @@
-// Build / version marker (round 3). Updated to the previous commit's short
+// Build / version marker (round 4). Updated to the previous commit's short
 // hash as part of each commit; the coordinator sets the final hash at
 // integration. main.js sets window.__BUILD from this and shows it on the
 // start screen.
-export const BUILD_HASH = '3bb5894';
-export const BUILD_LABEL = `Round 3 · ${BUILD_HASH}`;
+export const BUILD_HASH = 'b664e6f';
+export const BUILD_LABEL = `Round 4 · ${BUILD_HASH}`;
