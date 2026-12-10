@@ -293,6 +293,18 @@ export function createSky(sceneRef) {
       uniform float uOceanDebug; // ?ocean= bisection mode (round 7)
       varying vec3 vPos;
       varying vec3 vNormalW;
+      // Round 9 — swell-only vertex normal. The full vNormalW is the
+      // analytic gradient of THREE wave trains sampled on the 2 u vertex
+      // grid and linearly interpolated across triangles. The 55 u swell
+      // (27 samples/cycle, 0.23 rad phase step per vertex) interpolates
+      // essentially exactly (gradient error ~0.0002 rad), but the 7 u
+      // chop is sampled at only 3.5 samples/cycle and the 16 u medium
+      // at 8/cycle: linear interpolation of those sines is a zigzag,
+      // with creases along every triangle diagonal and vertex normals
+      // swinging up to ~0.05-0.08 rad across a single triangle. The
+      // fragment shader fades to this swell-only normal at Region
+      // distance, where the zigzag is what the bands are.
+      varying vec3 vNormalSwell;
       varying vec2 vUv;
       varying float vCrest;
       varying float vStorm;
@@ -349,6 +361,10 @@ export function createSky(sceneRef) {
         float d1 = 0.10 * 0.75 * sqrt(0.5 + 0.5 * s1) * c1 * 0.3927;
         float d2 = 0.05 * 0.75 * sqrt(0.5 + 0.5 * s2) * c2 * 0.8976;
         vec2 grad = (d0 * vec2(0.83, 0.55) + d1 * vec2(-0.45, 0.89) + d2 * vec2(0.94, -0.34)) * ampScale * swellOn;
+        // Swell-only gradient (55 u train, d0 term alone): same ampScale
+        // and swellOn, so under ?ocean=flat / noswell it is up exactly
+        // like vNormalW, and the two varyings always agree at close range.
+        vec2 gradSwell = (d0 * vec2(0.83, 0.55)) * ampScale * swellOn;
         // Floor clamp: never let a trough pierce the seabed. The harbour
         // floor sits as high as -0.015, so without this the harbour water
         // would break up (the old plane's troughs reached -0.11 and exposed
@@ -365,6 +381,7 @@ export function createSky(sceneRef) {
         vec4 wp = modelMatrix * vec4(p2, 1.0);
         vPos = wp.xyz;
         vNormalW = normalize(vec3(-grad.x, 1.0, -grad.y));
+        vNormalSwell = normalize(vec3(-gradSwell.x, 1.0, -gradSwell.y));
         vec4 mvPosition = viewMatrix * wp;
         gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
@@ -382,6 +399,7 @@ export function createSky(sceneRef) {
       uniform float uOceanDebug; // ?ocean= bisection mode (round 7)
       varying vec3 vPos;
       varying vec3 vNormalW;
+      varying vec3 vNormalSwell; // round 9: swell-only vertex normal (see vertex shader)
       varying vec2 vUv;
       varying float vCrest;
       varying float vStorm;
@@ -534,12 +552,67 @@ export function createSky(sceneRef) {
         // patch — no whitecaps at all — while the close-up keeps full caps.
         float aaDetail = smoothstep(0.20, 0.40, fw); // 1.91 u detail waves
         float aaCap = smoothstep(0.18, 0.40, fw);    // 2.11 u cap noise
+        // Round 9 — fade the vertex swell's LIGHTING at Region distance.
+        // Diagnosis (the zigzag is the per-vertex NORMAL, not the crest):
+        // vCrest drives only the caps, and the caps are already exactly
+        // 0 at Region (cap *= 1.0 - aaCap, aaCap = 1 for fw >= 0.40;
+        // round 8 live: default ?shot=region looks IDENTICAL to
+        // ?ocean=nocaps, yet both still band) — so per-vertex crest
+        // interpolation is ruled out as the cause. What is left that the
+        // vertex swell feeds is the normal: vNormalW is the analytic
+        // gradient of the 55/16/7 u trains sampled on the 2 u grid and
+        // linearly interpolated across triangles. The 7 u chop sits at
+        // 3.5 samples/cycle and the 16 u medium at 8/cycle, so their
+        // interpolated normal is a zigzag with creases along every
+        // triangle diagonal (vertex normals swing ~0.05-0.08 rad across
+        // one triangle); the 55 u swell at 27 samples/cycle is
+        // essentially exact. The only brightness terms reading that
+        // normal at Region are fresnel (pow 3) and the broad spec
+        // (pow 120) — both nonlinear in N, so the creases print as
+        // diagonal white dot rows / zigzag bands (fresnel alone is a
+        // ~10-20% modulation on the dark night sea, ~3% by day, and the
+        // spec spots ride on top near the glitter patch). That matches
+        // the bisection exactly: noswell zeroes grad so N = up and the
+        // bands die; nospec removes only the spec while the fresnel
+        // zigzag survives, so the bands survive; nodetail / nofoam /
+        // nocaps never touch the vertex normal, so they change nothing;
+        // flat returns before any of it. The displacement itself cannot
+        // band — x/z are undisplaced (fwidth, streaks, caps, foam all
+        // read x/z only) and the +/-0.30 u height is ~0.6 px at Region
+        // and tilts V by ~0.0007 rad — so the displacement amplitude is
+        // left alone; only its lighting contribution is faded. The fade
+        // uses the same window as the cap/detail fades, keyed to the
+        // triangle screen size (2 u / fw px: 13 px at the default
+        // centre, ~3.9 px at the Region centre, ~3.0 px at the Region
+        // far edge — the zigzag only aliases once triangles drop to a
+        // few px):
+        //   default centre  fw 0.151 -> aaSwell 0.00 (full waves)
+        //   default mid-high fw 0.279 -> 0.43
+        //   default far     fw 0.380 -> 0.98
+        //   Region mid-low  fw 0.394 -> 1.00 (0.998)
+        //   Region centre   fw 0.518 -> 1.00
+        //   Region far      fw 0.667 -> 1.00
+        //   ?shot=hk        fw 0.01-0.03 -> 0.00 (full waves)
+        // At Region the sea therefore keeps only the smooth swell-only
+        // normal: broad swell shading, fresnel and the single smooth
+        // moon patch — no medium/chop zigzag in either term that reads
+        // the normal. The default camera's far water goes smoother, the
+        // same anti-aliasing trade round 7 already accepted for caps
+        // and detail (aaDetail is already 0.97 faded at fw 0.38).
+        float aaSwell = smoothstep(0.18, 0.40, fw); // vertex-normal zigzag: 7 u chop / 16 u medium on the 2 u grid
         float aaFoam = smoothstep(0.95, 3.0, fw);    // 5.7-6.3 u foam wobble/pulse
         float aaFar = smoothstep(2.3, 7.0, fw);      // 14 u wind streaks
         vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aaDetail));
         // ?ocean=nodetail (round 7): kill the fragment detail-wave tilt outright.
         if (uOceanDebug == 4.0) dg = vec2(0.0);
-        vec3 N = normalize(vNormalW + vec3(-dg.x, 0.0, -dg.y));
+        // Round 9: fade the vertex normal to the swell-only normal with
+        // the footprint (aaSwell, above). nVert is what BOTH normal
+        // consumers use — the main normal N (fresnel / spec / glitter)
+        // and the broad sheen R0 below — so the moon patch is smoothed
+        // by the same fade that smooths the fresnel; fading only N
+        // would leave the patch striped.
+        vec3 nVert = normalize(mix(vNormalW, vNormalSwell, aaSwell));
+        vec3 N = normalize(nVert + vec3(-dg.x, 0.0, -dg.y));
         // Depth colour: turquoise shallows within ~9 units of a coast,
         // deep blue offshore. Storm darkening: local (near a typhoon) plus
         // the global mood.
@@ -566,7 +639,7 @@ export function createSky(sceneRef) {
         // a smaller tilt aligns MORE often, so the spots get wider and
         // more numerous — measured 0.35 u / 7.4% at Region amplitude
         // vs 0.26 u / 5.3% at full amplitude.)
-        vec3 R0 = reflect(-normalize(uSunDir), normalize(vNormalW));
+        vec3 R0 = reflect(-normalize(uSunDir), nVert);
         float specBroad = pow(max(dot(R0, V), 0.0), 120.0);
         float spec = mix(pow(rv, 120.0), specBroad, aaSpec);
         // Glitter is the sharpest term in the shader (pow 600 of a normal
