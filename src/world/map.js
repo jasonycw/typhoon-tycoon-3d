@@ -29,18 +29,37 @@ import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 //   texture is repainted to match.
 //
 // Layout (world units, centre = Hong Kong, +x east, +z south):
-//   Hong Kong Island — long thin east-west strip SOUTH of the harbour
-//   Victoria Harbour — open water between the island's north shore (z~2.3)
-//                      and Kowloon's south tip (z~-0.2); the centre (0,0)
+//   Hong Kong Island — long thin east-west strip SOUTH of the harbour,
+//                      west end (Kennedy Town) x ~-2.8, east end (Chai Wan)
+//                      x ~+6.5, north shore z ~2.4, south shore z ~4.9
+//   Victoria Harbour — open water between the island's north shore (z~2.4)
+//                      and Kowloon's south tip (z~-0.5); the centre (0,0)
 //                      is water, where the HSI drain radius is centred
 //   Kowloon          — peninsula pointing south, joined to the NT at its north
 //   New Territories  — large mass to the north, merging into Shenzhen
 //   Mainland China   — Shenzhen just north of the border, Guangdong coast
 //                      continuing north-west, Zhuhai / Pearl River estuary
-//                      to the west (the wide water channel at x~-20..-10)
-//   Lantau / Lamma / Sai Kung — as in the analytic field below
+//                      to the west (the wide water channel at x~-22..-10)
+//   Lantau / Lamma / Sai Kung — as in the analytic field below; the
+//                      Lantau–HK Island channel (East Lamma Channel, x~-5..-3,
+//                      z~2..6) is open water, ~2.5 units (~3 km) wide
 //   Taiwan           — distant island silhouette at the eastern edge,
-//                      world x ~+245..+262 (the map is cut off there)
+//                      world x ~+217..+262 (the map is cut off there)
+//
+// Scale (verified against the mask, /tmp/maskcheck.mjs + /tmp/mask-region.mjs):
+//   1 world unit = 1.2 km horizontally (HK Island ~11 units ≈ 13 km).
+//   Vertical scale is EXAGGERATED x4 for readability: 1 unit = 300 m, so
+//   Victoria Peak (552 m) summits at 1.84 units and Tai Mo Shan (957 m) at
+//   3.19 units above sea level. Peak amps below are derived from that:
+//   amp = target + SEA - blobSum(at the summit).
+//   Deliberate differences from Google Maps (inherited from the original
+//   map.png, which the mask follows): the Pearl River estuary is compressed
+//   ~2.3x (real ~29 km wide, game ~13 km), so real lon/lat -> game coords
+//   does NOT work west of Hong Kong — Lantau, Chek Lap Kok and the HZMB
+//   are placed from the mask, not from lon/lat (real CLK lon/lat lands on
+//   the mainland coast in game coords). Taiwan is a compressed sliver
+//   (mask x 217..262, z -86..-1 ≈ 54x102 km vs real 144x394 km); Hainan
+//   (real 471 km WSW of HK) is off the map entirely, correctly absent.
 
 export const WORLD_MIN_X = -169.6;
 export const WORLD_MAX_X = 262.4;
@@ -53,26 +72,42 @@ const MASK_CELL = 0.9; // world units per mask cell (432/480, 270/300)
 
 // Analytic Hong Kong detail (blended in near the centre, weight 1 inside
 // r=10, fading to the map mask by r=14).
+// Positions verified against the mask (480x300 land/sea bitmask of the
+// original map): HK Island land x 1..7 at z=3.5 (mask) with the west end
+// (Kennedy Town, real lon/lat -> game x -2.6) carried by the west blob +
+// Victoria Peak; Lantau land x -11..-4, z 0..6; Kowloon south tip z~-0.5;
+// NT land x -8..5 at z=-7.5; western NT land x -10..-7 at z -7..-5 (Tuen
+// Mun coast, with the Deep Bay sea inlet at x -19..-15, z -16..-10 kept
+// open); Lamma x -5..-4 at z=8; southern islet x 4..5 at z=8.
+// The two HK Island blobs + the Peak make the island's west end narrow
+// and hilly (the Peak massif) and the east end long and low, as in reality;
+// the Lantau channel between them stays open water (see tune check).
 const BLOBS = [
   // cx, cz, rx, rz, amp
-  [0.0, 3.5, 5.5, 1.2, 1.00], // Hong Kong Island (long E-W strip, thin N-S)
-  [0.0, -1.7, 2.2, 1.6, 0.85], // Kowloon peninsula (points south)
+  [3.0, 3.6, 3.6, 1.2, 1.00], // Hong Kong Island main (Central -> Chai Wan)
+  [-0.5, 3.7, 1.5, 1.1, 0.95], // Hong Kong Island west (Kennedy Town / Peak foothills)
+  [0.0, -2.0, 2.0, 1.6, 0.85], // Kowloon peninsula (points south)
   [0.5, -7.5, 5.0, 4.0, 1.00], // New Territories
-  [-9.5, 2.5, 2.6, 2.2, 0.90], // Lantau
-  [-2.5, 7.5, 1.5, 1.3, 0.80], // Lamma
+  [-8.0, 3.0, 2.8, 3.0, 0.90], // Lantau (east edge x ~-5, channel to HK Island open)
+  [-3.5, 7.5, 1.4, 1.7, 0.80], // Lamma
   [7.5, -3.0, 2.4, 2.2, 0.90], // Sai Kung peninsula
-  [9.5, 1.5, 1.0, 0.9, 0.70], // eastern islet
-  [-6.5, -5.5, 1.2, 1.0, 0.70], // western islet
-  [4.5, 8.0, 1.0, 0.9, 0.65] // southern islet
+  [10.0, 1.0, 1.0, 0.9, 0.70], // eastern islet
+  [-9.0, -7.0, 2.0, 1.8, 0.80], // western NT / Tuen Mun coast
+  [4.5, 8.0, 1.0, 0.9, 0.65] // southern islet (Po Toi area)
 ];
 
 const PEAKS = [
-  // cx, cz, radius, amp — mountain summits on top of the blobs
-  [-1.5, 3.5, 0.9, 0.80], // Victoria Peak
-  [0.5, -7.5, 1.2, 0.90], // Tai Mo Shan
-  [0.5, -2.8, 0.8, 0.50], // Lion Rock
-  [-9.5, 2.5, 0.9, 0.80], // Lantau Peak
-  [7.5, -3.0, 1.0, 0.60] // Sai Kung peak
+  // cx, cz, radius, amp — mountain summits on top of the blobs.
+  // Summit heights (terrainHeight at the summit) follow the x4 vertical
+  // exaggeration: 1 unit = 300 m. Victoria Peak 552 m -> 1.84, Tai Mo
+  // Shan 957 m -> 3.19 (tallest in HK), Lantau Peak 934 m -> 3.11,
+  // Lion Rock 495 m -> 1.65, Sharp Peak (Sai Kung) 468 m -> 1.56.
+  // Amps derived as target + SEA - blobSum(summit); verified numerically.
+  [-1.5, 3.8, 1.0, 1.35], // Victoria Peak (west HK Island)
+  [0.5, -7.5, 1.4, 2.51], // Tai Mo Shan (tallest peak in HK)
+  [-7.5, 3.5, 1.3, 2.59], // Lantau Peak (central Lantau)
+  [1.2, -3.0, 0.8, 1.30], // Lion Rock (north Kowloon; real lon/lat -> game (1.7,-2.8))
+  [7.5, -3.0, 1.0, 0.94] // Sharp Peak (Sai Kung)
 ];
 
 const SEA = 0.32; // height-field value below which is water
