@@ -56,6 +56,34 @@ function isBeyondDespawnBounds(x, z) {
     z > MAP_OFFSET_Z + halfD + DESPAWN_MAP_MARGIN;
 }
 
+// ROUND 6 — WALL-CLOCK GAME STEP (throttled-tab dwell): updateEnemies
+// receives dt from game.js, which is clamped to 0.05 s/frame, while the
+// year timer runs on WALL clock (waves.js). In a throttled cloud-browser
+// tab (~0.5-5 fps) game-time then advances at 0.03-0.25x real time but
+// years advance at full speed — one storm's 6-game-second pass across HK
+// spans several game-YEARS in real time, which is the observed "storm
+// sits over HK from Year 7 to Year 13" (the state machine itself is
+// fine in game-time: median drain-zone dwell 6.1 s, see the dissolve
+// comment in updateEnemies). The step below recovers the real elapsed
+// time (capped at 1.0 game-second per frame, re-anchored after gaps
+// > 5 s so a pause/resume never banks a jump) and engages ONLY when the
+// tab is actually throttled (wall gap > 0.06 s, i.e. below ~17 fps); at a
+// normal 60 fps it returns dt unchanged, so full-rate play is
+// bit-identical. It also ignores the 0.6 s post-kill slow-mo (game.js
+// local, invisible here) — enemies move at full speed through it, a
+// negligible 0.6 s per kill. towers.js has the same helper for the laser
+// cooldown so fire rate keeps up with wall-paced movement.
+let _lastEnemyWall = -1;
+function gameStep(dt) {
+  const now = performance.now();
+  let wdt = -1;
+  if (_lastEnemyWall >= 0) wdt = (now - _lastEnemyWall) / 1000;
+  _lastEnemyWall = now;
+  if (wdt < 0 || wdt > 5) return dt; // first frame / after pause: no catch-up
+  if (wdt <= 0.06) return dt; // full-rate tab: use the game's dt exactly
+  return Math.min(wdt * (state.timeScale || 1), 1.0); // throttled: recover real time
+}
+
 // ==================== SHARED TYPHOON RESOURCES ====================
 const textureLoader = new THREE.TextureLoader();
 const typhoonSpriteTexture = textureLoader.load('assets/typhoon.png');
@@ -337,7 +365,7 @@ function updateShadowDisc(typhoonGroup) {
 export function spawnEnemy() {
   const { x, z } = getOceanSpawnPoint();
 
-  const baseHp = CONFIG.enemyBaseHP + state.gameTime * 4;
+  const baseHp = CONFIG.enemyBaseHP + state.gameTime * CONFIG.enemyHpGrowthPerSec;
   const hp = Math.round(baseHp * (0.4 + Math.random() * 1.2)); // 40%-160% size variety
 
   const typhoonGroup = new THREE.Group();
@@ -349,7 +377,7 @@ export function spawnEnemy() {
   // storm loses HP — a dying storm visibly collapses but stays in its
   // intended size class (see updateEnemies). Stored as spawnScale so the
   // per-frame rescale in updateEnemies never pops back to a default.
-  const initScale = 1.5 + (hp / (CONFIG.enemyBaseHP + state.gameTime * 4)) * 4.5;
+  const initScale = 1.5 + (hp / (CONFIG.enemyBaseHP + state.gameTime * CONFIG.enemyHpGrowthPerSec)) * 4.5;
   typhoonGroup.scale.setScalar(initScale);
   typhoonGroup.userData.hitRadius = initScale * 1.8;
 
@@ -748,10 +776,12 @@ export function spawnEnemy() {
     age: 0, // seconds since spawn; drives the wobble phase (not gameTime,
     // so the offset is zero-mean from the storm's own spawn, not biased
     // by the global clock phase at spawn)
-    throughHK: false // set once the storm closes to <12 units: from there
+    throughHK: false, // set once the storm closes to <12 units: from there
     // the heading is frozen so it flies straight through HK and out the
     // far side (a homing heading flips 180 deg at the origin and the
     // storm would U-turn and oscillate on the centre, draining forever)
+    inDrainSecs: 0 // ROUND 6: game-seconds spent draining over HK (backstop
+    // in updateEnemies: a storm may drain for at most 25 s, whatever stalls it)
   };
 
   enemies.push(enemy);
@@ -759,6 +789,12 @@ export function spawnEnemy() {
 }
 
 export function updateEnemies(dt) {
+  // ROUND 6: sdt is the gameplay step — the wall-clock gameStep when the
+  // tab is throttled, dt itself at full rate (see gameStep above).
+  // Everything that moves the game (heading, speed, regen/decay, drain,
+  // clarity, lightning) uses sdt; pure visuals (deck spin, rain, puffs)
+  // keep dt.
+  const sdt = gameStep(dt);
   let minDistToHK = Infinity;
   let maxHitR = 0;
   for (let i = enemies.length - 1; i >= 0; i--) {
@@ -768,8 +804,8 @@ export function updateEnemies(dt) {
 
     // Repel — velocity set each frame by tower, decays smoothly out of range
     if (e.repelX !== 0 || e.repelZ !== 0) {
-      e.mesh.position.x += e.repelX * dt;
-      e.mesh.position.z += e.repelZ * dt;
+      e.mesh.position.x += e.repelX * sdt;
+      e.mesh.position.z += e.repelZ * sdt;
       e.repelX *= 0.95;
       e.repelZ *= 0.95;
       if (Math.abs(e.repelX) < 0.001) e.repelX = 0;
@@ -799,7 +835,7 @@ export function updateEnemies(dt) {
     // on the centre, draining HSI forever, instead of flying through and
     // out the far side. A storm that only grazes the drain zone and leaves
     // it (clearedHK) steers straight outward instead of homing back in.
-    e.age += dt;
+    e.age += sdt;
     const distNow = Math.hypot(e.x, e.z);
     if (!e.throughHK && distNow < 12) e.throughHK = true;
     if (!e.throughHK) {
@@ -809,7 +845,7 @@ export function updateEnemies(dt) {
       e.moveAngle = desired + weave;
     }
 
-    let spd = e.speed * dt;
+    let spd = e.speed * sdt;
     // ROUND 5: a SPENT storm (clearedHK — it has left the drain zone, so
     // the HSI drain (gated on clearedHK in the drain block below) has
     // already stopped) leaves twice as fast. This only shortens the time
@@ -819,7 +855,7 @@ export function updateEnemies(dt) {
     const slowed = e.isSlowed > 0;
     if (slowed) {
       spd *= (1 - e.slowFactor);
-      e.isSlowed -= dt;
+      e.isSlowed -= sdt;
     }
 
     const moveX = Math.cos(e.moveAngle);
@@ -853,10 +889,10 @@ export function updateEnemies(dt) {
     const hpScale = 1 + state.gameTime * 0.04;
     if (isOnMap(e.x, e.z) && isSeaAt(e.x, e.z)) {
       const regenPerSec = (2 + Math.random() * 3) * hpScale;
-      e.hp = Math.min(e.maxHp, e.hp + regenPerSec * dt);
+      e.hp = Math.min(e.maxHp, e.hp + regenPerSec * sdt);
     } else {
       const decayPerSec = (4 + (e.hp / e.maxHp) * 6) * hpScale;
-      e.hp -= decayPerSec * dt;
+      e.hp -= decayPerSec * sdt;
       if (e.hp <= 0) {
         spawnBurst(e.x, 2.5, e.z, 0x4fc3f7, 8);
         removeEnemy(i);
@@ -907,7 +943,7 @@ export function updateEnemies(dt) {
         }
       }
       if (!e.clearedHK && e.passedHK) {
-        const hsiDrain = e.hp * CONFIG.hsiDrainPerHp * dt;
+        const hsiDrain = e.hp * CONFIG.hsiDrainPerHp * sdt;
         state.hsi -= hsiDrain;
         if (state.hsi <= 0) {
           state.hsi = 0;
@@ -918,34 +954,50 @@ export function updateEnemies(dt) {
       e.clearedHK = true;
     }
 
+    // ROUND 6 BACKSTOP — a storm may drain HK for at most 25 game-seconds.
+    // The normal pass drains ~6 s; frozen ~12 s; frozen + repelled at the
+    // clamped minimum 5 u/s ~19 s. Anything longer is a stall (the round-5
+    // repel hover held a storm in the zone indefinitely — see towers.js),
+    // so it stops draining and dissolves instead of sitting on HK forever.
+    // This is a guard only: it never fires on any physically possible
+    // slow pass, and the drain, HP and kill rewards are untouched.
+    if (e.passedHK && !e.clearedHK) {
+      e.inDrainSecs += sdt;
+      if (e.inDrainSecs > 25) e.clearedHK = true;
+    }
+
     // --- ROUND 5: over-HK translucency + post-crossing dissolve ---
-    // DWELL MECHANISM (for the waves.js year-timer work): a storm homes on
-    // HK every frame (desired = atan2 toward the origin + zero-mean weave;
-    // throughHK freezes the heading at <12 units so it flies straight
-    // through instead of U-turning; clearedHK steers radially outward
-    // after it leaves the drain zone). It still LINGERS because (a) the
-    // drain zone is huge — islandRadius 74.25 + hitRadius, ~80-90 units —
-    // so a storm is "over HK" for ~180 units of travel, and (b) repel
-    // towers push at 40 u/s (config repelForce), FASTER than the storm's
-    // own ~27-40 u/s, while freeze towers halve its speed — a storm gets
-    // bounced around the HK vicinity, re-homing each time, instead of
-    // passing through. (c) After clearing, it used to drift at full size
-    // and full opacity all the way to the map edge (~7 s+ of giant cloud
-    // near HK). The fixes below are visual / post-drain movement ONLY:
-    // the drain itself (gated on clearedHK above), HP, damage and kill
-    // rewards are untouched.
-    //   * Inside the drain zone the whole storm fades to 0.55 clarity, so
+    // ROUND-6 DIAGNOSIS (verified in the node harness, /tmp/r6-sim.mjs):
+    // the state machine was never broken in game-time — median drain-zone
+    // dwell is 6.1 s, clearedHK fires for ~90% of storms that enter the
+    // zone, and storms dissolve ~2 s after clearing. The live "storm over
+    // HK for 6 years" was three things stacking: (a) the CONVEYOR BELT —
+    // spawn interval ~0.7 s vs ~6 s zone transit, so up to 11 storms are
+    // in the zone at once and HK is covered ~75% of the time by SUCCESSIVE
+    // storms, each at 0.55 clarity layering to opaque; (b) the THROTTLED
+    // TAB — enemy movement runs on game.js's dt, clamped to 0.05 s/frame,
+    // while years run on wall clock, so at ~0.5-5 fps one 6-game-second
+    // pass spans several game-years in real time (fixed by gameStep
+    // above); (c) the COUNTER — the HUD's "Typhoons dissipated" reads
+    // state.enemiesKilled, which counts laser kills ONLY, so it showed 0
+    // while dozens of storms dissolved normally (now counted in
+    // removeEnemy as state.enemiesDissipated). The fixes here: a stronger
+    // fade (0.55 -> 0.35 in the zone, 0.45 -> 0.30 past the centre) so
+    // overlapping storms stay translucent, and the 25 s drain backstop
+    // above. The drain itself (gated on clearedHK above), HP, damage and
+    // kill rewards are untouched by this block.
+    //   * Inside the drain zone the whole storm fades to 0.35 clarity, so
     //     the island shows through it while it drains (visual only).
-    //   * Once the centre has passed HK (throughHK) it fades to 0.45.
+    //   * Once the centre has passed HK (throughHK) it fades to 0.30.
     //   * Once it has cleared the zone (drain over) it dissolves to 0
     //     and despawns instead of drifting on at full size.
     if (e.clearedHK && !e.dissolving) e.dissolving = true;
     const overHK = distToCenter < CONFIG.islandRadius + e.mesh.userData.hitRadius;
     let clarityTarget = 1;
     if (e.dissolving) clarityTarget = 0;
-    else if (e.throughHK) clarityTarget = 0.45;
-    else if (overHK) clarityTarget = 0.55;
-    e.clarity += (clarityTarget - e.clarity) * Math.min(1, dt * 1.5);
+    else if (e.throughHK) clarityTarget = 0.30;
+    else if (overHK) clarityTarget = 0.35;
+    e.clarity += (clarityTarget - e.clarity) * Math.min(1, sdt * 1.5);
     for (const f of e.fadeMats) f.mat.opacity = f.base * e.clarity;
     e.hpBar.group.visible = e.clarity > 0.05;
     if (e.dissolving && e.clarity < 0.03) {
@@ -998,7 +1050,7 @@ export function updateEnemies(dt) {
     }
 
     // --- Lightning: occasional flash + delayed thunder ---
-    e.lightningTimer -= dt;
+    e.lightningTimer -= sdt;
     if (e.lightningTimer <= 0) {
       e.lightningTimer = (state.quality === 'low' ? 9 : 5) + Math.random() * 9;
       lightningFlash(1.2 + Math.random());
@@ -1045,6 +1097,14 @@ export function updateEnemies(dt) {
 export function removeEnemy(index) {
   const e = enemies[index];
   if (!e) return;
+  // ROUND 6: count every storm that leaves the board as "dissipated" —
+  // laser kill, land decay, post-crossing dissolve, map-edge exit. The
+  // HUD's "Typhoons dissipated" previously read state.enemiesKilled,
+  // which only counts laser kills (damageEnemy below), so it showed 0
+  // even while dozens of storms transited and dissolved normally.
+  // (Reset in game.js startGame; the HUD lines in ui.js read this field —
+  // see the round-6 integration spec.)
+  state.enemiesDissipated = (state.enemiesDissipated || 0) + 1;
   scene.remove(e.mesh);
   e.mesh.traverse(child => {
     if (child.material) {

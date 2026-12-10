@@ -760,6 +760,23 @@ export function createBuildingMesh(type) {
 }
 
 // ==================== COMBAT ====================
+// ROUND 6 — wall-clock game step for laser cooldowns, same rule as
+// enemies.js gameStep (see there for the full reasoning): game.js's dt is
+// clamped to 0.05 s/frame, so in a throttled tab cooldowns would run on
+// clamped time while storms (now wall-paced) cross in real seconds — the
+// laser would fire fewer shots per pass than at full rate. Engages only
+// below ~17 fps (wall gap > 0.06 s); at 60 fps returns dt unchanged.
+let _lastTowerWall = -1;
+function towerStep(dt) {
+  const now = performance.now();
+  let wdt = -1;
+  if (_lastTowerWall >= 0) wdt = (now - _lastTowerWall) / 1000;
+  _lastTowerWall = now;
+  if (wdt < 0 || wdt > 5) return dt; // first frame / after pause: no catch-up
+  if (wdt <= 0.06) return dt; // full-rate tab: use the game's dt exactly
+  return Math.min(wdt * (state.timeScale || 1), 1.0); // throttled: recover real time
+}
+
 function fireLaser(tower) {
   const target = tower.target;
   if (!target || !target.alive) return;
@@ -793,6 +810,11 @@ function fireLaser(tower) {
 }
 
 export function updateTowers(dt) {
+  // ROUND 6: sdt is the wall-clock game step (same rule as enemies.js
+  // gameStep — see there): laser cooldowns must keep up with wall-paced
+  // storm movement, or a throttled tab fires fewer shots per storm pass
+  // than a full-rate one. Only the cooldown uses it; animations keep dt.
+  const sdt = towerStep(dt);
   for (const t of towers) {
     // Floating bob on the harbour swell
     if (!t.constructing) {
@@ -812,18 +834,43 @@ export function updateTowers(dt) {
       t.mesh.userData.core.scale.setScalar(p);
     }
     if (!t.online) continue;
-    t.cooldown -= dt;
+    t.cooldown -= sdt;
 
+    // ROUND 6 TARGETING — lasers shoot the WEAKEST storm in range, not
+    // the nearest. Nearest-targeting retargets onto every new arrival (a
+    // fresh storm is always nearer than the one under fire), so 50 DPS
+    // spread over ~7-11 storms at once and nothing ever died (live:
+    // 0/97 kills; instrumented year-1: one laser dealt 175/150/75 damage
+    // to three storms and killed none). Weakest-first focuses fire until
+    // the target dies or leaves range, so a single laser kills the small
+    // storms and a 4-laser build kills a majority early (sim-validated,
+    // /tmp/r6-sim.mjs: 1 laser ~15%, 4 lasers ~64% over years 1-10).
+    // Freeze/Repel keep nearest: their job is controlling the closest
+    // threat, not finishing kills.
     let nearest = null;
-    let nearDistSq = t.range * t.range;
-    for (const e of enemies) {
-      if (!e.alive) continue;
-      const dx = e.x - t.wx;
-      const dz = e.z - t.wz;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < nearDistSq) {
-        nearDistSq = distSq;
-        nearest = e;
+    if (t.type === 'LaserTower') {
+      let lowHp = Infinity;
+      const rangeSq = t.range * t.range;
+      for (const e of enemies) {
+        if (!e.alive) continue;
+        const dx = e.x - t.wx;
+        const dz = e.z - t.wz;
+        if (dx * dx + dz * dz < rangeSq && e.hp < lowHp) {
+          lowHp = e.hp;
+          nearest = e;
+        }
+      }
+    } else {
+      let nearDistSq = t.range * t.range;
+      for (const e of enemies) {
+        if (!e.alive) continue;
+        const dx = e.x - t.wx;
+        const dz = e.z - t.wz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < nearDistSq) {
+          nearDistSq = distSq;
+          nearest = e;
+        }
       }
     }
     t.target = nearest;
@@ -881,7 +928,23 @@ export function updateTowers(dt) {
         const dist = Math.sqrt(dx * dx + dz * dz);
         if (dist > 0) {
           const repelConfig = getStructConfig('RepelTower');
-          const repelForce = repelConfig.repelForce + (state.hasCheungKong ? repelConfig.repelForceBoost : 0);
+          // ROUND 6 — the push can never exceed the storm's own speed
+          // minus 5 u/s. At 40 u/s vs a 27-30 u/s storm the net velocity
+          // pointed AWAY from HK, so the storm hovered at the 45-unit
+          // shell — inside the ~85-unit drain zone — draining HSI forever
+          // without ever reaching the centre (verified in
+          // /tmp/r6-repel.mjs: 120 s hover, min distance 36, 1,361 HSI
+          // drained, never cleared). Clamped, the storm always keeps
+          // >= 5 u/s toward HK: repel is a delay that buys laser time,
+          // not a wall. The freeze slow counts — a frozen storm's
+          // effective speed is halved.
+          const effSpeed = nearest.isSlowed > 0
+            ? nearest.speed * (1 - nearest.slowFactor)
+            : nearest.speed;
+          const repelForce = Math.min(
+            repelConfig.repelForce + (state.hasCheungKong ? repelConfig.repelForceBoost : 0),
+            Math.max(0, effSpeed - 5)
+          );
           nearest.repelX = (dx / dist) * repelForce;
           nearest.repelZ = (dz / dist) * repelForce;
         }

@@ -48,8 +48,19 @@ export const CONFIG = {
   // killed a year-1 storm in 2 s and land decay (12-27%/s) dissolved it
   // before HK. At 300 HP a year-1 storm needs 6 s of single-laser fire
   // (2 lasers: 3 s) and survives a 2-4 s land crossing (decay is also
-  // cut — see enemies.js). HP growth +4/s of gameTime is UNCHANGED.
+  // cut — see enemies.js). HP growth was +4/s of gameTime until round 6
+  // (see enemyHpGrowthPerSec below).
   enemyBaseHP: 300,
+  // ROUND 6: HP growth +4/s -> +2/s of gameTime. Flat laser DPS against
+  // +4/s growth meant storms outgrew the laser entirely: by year 5 mean
+  // HP was ~630 vs 250 damage in a 5 s engagement, and by year 10 ~1040
+  // — a single laser killed 0/80 storms over years 1-10 in the node
+  // harness (/tmp/r6-sim.mjs), matching live 0/97. At +2/s (year-5 mean
+  // ~465, year-10 ~670, year-20 ~1300) a laser build can kill storms
+  // while undefended storms still drain hard: 0-laser game over is year
+  // 9 (was 8), and even a 4-laser build alone loses by year 14-15 —
+  // the threat is preserved, the tower-defence loop works.
+  enemyHpGrowthPerSec: 2,
   // In-game speed = enemyBaseSpeed*0.7 + gameTime/80 (enemies.js). Base 27 u/s
   // (2D: 60 px/s; initSpeed 1+t/2000 px/frame -> 27+0.0135t u/s) needs
   // enemyBaseSpeed = 27/0.7 = 38.6; the /80 growth (0.0125t) tracks the 2D
@@ -67,7 +78,15 @@ export const CONFIG = {
   // Structures — cost / power / unlock requirements are the original numbers.
   structures: {
     LaserTower: {
-      title: 'Laser Tower', power: -3, cost: 500, range: 67.5, damage: 25,
+      title: 'Laser Tower', power: -3, cost: 500, range: 67.5, damage: 40,
+      // ROUND 6: damage 25 -> 40 (50 -> 80 DPS). At 25 the laser's whole
+      // 5 s engagement dealt 250 damage against mean storm HP 364 (yr 1)
+      // to 1040 (yr 10); combined with nearest-target fire-spreading
+      // (see towers.js) it killed 0/80 storms over years 1-10. At 40 a
+      // focused 5 s engagement deals 400: a single laser kills ~15% of
+      // storms over years 1-10, 4 lasers ~64% (sim-validated,
+      // /tmp/r6-sim.mjs) — the core loop works, and the late game still
+      // needs the wider tech tree (4 lasers alone lose by year 14-15).
       req: null, builtOn: 'sea', attackInterval: 0.5, color: 0x4fc3f7, radius: 0.8
     },
     FreezeTower: {
@@ -77,7 +96,16 @@ export const CONFIG = {
     },
     RepelTower: {
       title: 'Repel Tower', power: -10, cost: 2500, range: 45, damage: 0,
-      req: 'ResearchCenter', builtOn: 'sea', repelForce: 40, repelForceBoost: 13,
+      req: 'ResearchCenter', builtOn: 'sea', repelForce: 22, repelForceBoost: 13,
+      // ROUND 6: repelForce 40 -> 22. At 40 the push EXCEEDED storm speed
+      // (27-30 u/s), so the net velocity pointed away from HK: a storm
+      // hovered at the 45-unit shell — inside the ~85-unit drain zone —
+      // draining HSI forever without ever reaching the centre (verified
+      // in /tmp/r6-repel.mjs: 120 s hover, min distance 36, 1,361 HSI
+      // drained, never cleared). At 22 the storm always keeps >= 5 u/s
+      // toward HK (towers.js also clamps the boosted force to
+      // speed - 5), so repel is a delay that buys laser time, not a wall.
+      // The old derivation below is superseded by that guarantee.
       // CheungKong range boost: was +1.5 on range 6.5 (23%); same proportion
       // of 45 is +10. Force boost keeps the old 3D ratio (+2 on 6 = 33%).
       repelRangeBoost: 10,
@@ -106,16 +134,24 @@ export const CONFIG = {
   }
 };
 
-// Repel force derivation (see /tmp/balance-sim.mjs): while a typhoon is in
-// range the tower applies repel velocity F away from itself every frame, so
-// net outward speed is F - v (v = 27 u/s base, 34.5 at t=600). F = 40 gives
-// net +13 u/s: the typhoon reverses and exits the 45-unit zone in ~3.5 s,
-// denying ~140 units of progress (~5 s of travel) per engagement, plus ~13
-// units of residual drift after it leaves range (velocity decays x0.95 per
-// frame). F stays above the fastest late-game speed (34.5) for all 20 years.
-// Ratio-scaling the old force (6 vs speed 0.84 = 7.1x) would give ~192 u/s,
-// which would blast typhoons across the map — the old ratio was not sane,
-// so the force comes from this displacement model instead.
+// Repel force derivation (see /tmp/balance-sim.mjs and /tmp/r6-repel.mjs):
+// ROUND 6 supersedes the round-2 model. The old model set F = 40 so the
+// net velocity pointed AWAY from the tower (F - v = +13 u/s): the typhoon
+// reversed and exited the 45-unit zone in ~3.5 s. What it missed is that
+// the tower sits inside the ~85-unit HSI drain zone, so the "reversed"
+// storm does not leave the drain — it hovers at the 45-unit shell,
+// re-homes, gets pushed again, and drains HSI forever without ever
+// reaching the centre (verified: 120 s hover, min distance 36 units,
+// 1,361 HSI drained from one 300-HP storm, never cleared). The force is
+// therefore capped BELOW storm speed: F = 22 gives net -5 u/s toward HK
+// at base speed (27 u/s), so the storm always keeps >= 5 u/s of progress
+// and crosses the zone in ~18 s of laser exposure instead of stalling.
+// towers.js enforces the same bound against the CheungKong boost and
+// late-game speeds (clamp to effective speed - 5), so no era or upgrade
+// can reintroduce the hover. Ratio-scaling the old force (6 vs speed
+// 0.84 = 7.1x) would give ~192 u/s, which would blast typhoons across
+// the map — the old ratio was not sane, so the force comes from this
+// displacement model instead.
 
 // 3D presentation settings (do not affect gameplay balance)
 export const PRESENTATION = {
