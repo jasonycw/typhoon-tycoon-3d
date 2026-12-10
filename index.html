@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Typhoon Tycoon 3D — Defend Hong Kong</title>
+  <meta name="description" content="True-3D tower defence: build the Li's Field and defend Hong Kong from typhoons. Survive 20 years." />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- Start overlay -->
+  <div id="overlay">
+    <div class="card">
+      <div class="card-eyebrow">TRUE 3D &middot; HONG KONG &middot; 20 YEARS</div>
+      <h1>Typhoon Tycoon <span class="h1-3d">3D</span></h1>
+      <p class="tagline">Build the Li&rsquo;s Field (李氏力場) and safeguard Hong Kong from incoming typhoons!</p>
+      <div class="controls-info">
+        <p><strong>Goal:</strong> survive 20 years. Typhoons that reach Hong Kong drain the HSI &mdash; at 0, the economy collapses.</p>
+        <p><strong>Build:</strong> click a structure, then click the map. Towers go on the <span class="sea-text">sea</span>, buildings on <span class="land-text">land</span>.</p>
+        <p><strong>Keys:</strong> 1&ndash;4 towers &middot; Q/W/E/R special buildings &middot; Esc cancel &middot; Space pause &middot; drag to orbit, scroll / pinch to zoom.</p>
+        <p><strong>Power:</strong> towers go offline in a blackout &mdash; keep power plants running!</p>
+      </div>
+      <button id="startBtn" type="button">▶ Start Game</button>
+      <p class="credit-line">A 3D remake of the 2015 original &middot; BGM: &ldquo;Typhoon Tycoon (Final)&rdquo; by Michael Clark</p>
+    </div>
+  </div>
+
+  <!-- Game over overlay -->
+  <div id="gameover" class="hidden">
+    <div class="card">
+      <h1>Game Over</h1>
+      <p>The economy of Hong Kong has collapsed!</p>
+      <p id="gameoverStat"></p>
+      <button id="restartBtn" type="button">Play Again</button>
+    </div>
+  </div>
+
+  <!-- Win overlay -->
+  <div id="winoverlay" class="hidden">
+    <div class="card">
+      <h1>Victory!</h1>
+      <p>Hong Kong is safe... for now.</p>
+      <p id="winStat"></p>
+      <button id="winRestartBtn" type="button">Play Again</button>
+    </div>
+  </div>
+
+  <!-- Pause overlay -->
+  <div id="pauseOverlay" class="hidden">
+    <div class="card">
+      <h1>Paused</h1>
+      <p>Take a breath &mdash; the typhoons are waiting.</p>
+      <button id="resumeBtn" type="button">Resume</button>
+    </div>
+  </div>
+
+  <!-- HK danger flash overlay -->
+  <div id="dangerOverlay" class="hidden"><div id="dangerTint"></div></div>
+  <!-- Lightning flash overlay -->
+  <div id="flashOverlay" class="hidden"></div>
+  <!-- Earthquake shockwave overlay -->
+  <div id="shockwave" class="hidden"></div>
+  <!-- Power outage dim overlay -->
+  <div id="powerOverlay" class="hidden"></div>
+  <div id="powerTip" class="hidden">⚡ POWER OUTAGE — BUILD MORE POWER PLANTS ⚡</div>
+
+  <!-- HUD -->
+  <div id="hud" class="hidden">
+    <div id="hud-top">
+      <div id="hud-left">
+        <div class="hud-box year-box">
+          <div class="hud-box-label">Year</div>
+          <div class="hud-box-value" id="yearDisplay">0</div>
+          <div class="hud-box-sub" id="countdownLabel">Starting</div>
+          <div class="hud-box-sub-value" id="yearCountdown"><span id="yearCountdownValue">--.-</span><span class="sub-unit">s</span></div>
+        </div>
+        <div class="hud-box hsi-box">
+          <div class="hud-box-label">HSI</div>
+          <div class="hud-box-value hsi-value" id="hsiDisplay">5000</div>
+        </div>
+        <div class="hud-box enemy-box">
+          <div class="hud-box-label">TYPHOON#</div>
+          <div class="hud-box-value enemy-value" id="enemyCount">0</div>
+        </div>
+      </div>
+      <div id="hud-right">
+        <div id="powerDisplay">
+          <div class="hud-box-label">Power</div>
+          <div id="batteryBody"><div id="batteryFill" style="width: 0%"></div></div>
+          <div id="powerText">0 / 0</div>
+        </div>
+        <div id="top-controls">
+          <button id="pauseBtn" type="button" class="icon-btn" title="Pause (Space)">⏸</button>
+          <button id="speedBtn" type="button" class="icon-btn" title="Game speed 1x / 2x">1×</button>
+          <button id="qualityBtn" type="button" class="icon-btn" title="Quality High / Low">HD</button>
+          <button id="musicBtn" type="button" class="icon-btn" title="Toggle background music">🎵</button>
+          <button id="sfxBtn" type="button" class="icon-btn" title="Toggle sound effects">🔊</button>
+          <button id="helpBtn" type="button" class="icon-btn" title="Help">?</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="camPresets">
+      <button type="button" class="cam-btn" data-cam="cinematic" title="Low cinematic angle">🎬 Cinematic</button>
+      <button type="button" class="cam-btn" data-cam="top" title="Top-down view">⬇ Top</button>
+      <button type="button" class="cam-btn" data-cam="low" title="Low harbour angle">🌊 Low</button>
+      <button type="button" class="cam-btn" data-cam="default" title="Default orbit view">🔄 Reset</button>
+    </div>
+
+    <div id="toolbar">
+      <div id="toolbar-row">
+        <div id="toolbar-grid">
+          <button type="button" class="build-btn" data-type="PowerPlant" data-cost="1000" data-power="+10" data-req="none" data-desc="Generates power quota to keep towers operational.">
+            <span class="btn-icon">🔋</span><span class="btn-label">Plant</span><span class="btn-hotkey">1</span>
+          </button>
+          <button type="button" class="build-btn" data-type="LaserTower" data-cost="500" data-power="-3" data-req="none" data-desc="Shoots laser at typhoon, disrupting local temperature and reducing typhoon strength.">
+            <span class="btn-icon">⚡</span><span class="btn-label">Laser</span><span class="btn-hotkey">2</span>
+          </button>
+          <button type="button" class="build-btn disabled" data-type="FreezeTower" data-cost="700" data-power="-6" data-req="University" data-desc="Shoots cold air at typhoon, reducing its movement speed. Requires University.">
+            <span class="btn-icon">❄️</span><span class="btn-label">Freeze</span><span class="btn-hotkey">3</span>
+          </button>
+          <button type="button" class="build-btn disabled" data-type="RepelTower" data-cost="2500" data-power="-10" data-req="ResearchCenter" data-desc="Exerts a repel force on nearby typhoons, pushing them away. Requires Research Center.">
+            <span class="btn-icon">🌀</span><span class="btn-label">Repel</span><span class="btn-hotkey">4</span>
+          </button>
+          <button type="button" class="build-btn disabled" data-type="NuclearPlant" data-cost="5000" data-power="+40" data-req="ResearchCenter" data-desc="High-output power plant. Generates much more power than a standard plant. Requires Research Center.">
+            <span class="btn-icon">☢️</span><span class="btn-label">Nuclear</span><span class="btn-hotkey">Q</span>
+          </button>
+          <button type="button" class="build-btn" data-type="University" data-cost="2500" data-power="-20" data-req="none" data-desc="Unlocks Freeze Tower. Upgrades Laser Tower range and damage.">
+            <span class="btn-icon">🎓</span><span class="btn-label">Uni</span><span class="btn-hotkey">W</span>
+          </button>
+          <button type="button" class="build-btn disabled" data-type="ResearchCenter" data-cost="4000" data-power="-30" data-req="University" data-desc="Unlocks Repel Tower &amp; Nuclear Plant. Further upgrades Laser and Freeze Towers. Requires University.">
+            <span class="btn-icon">🔬</span><span class="btn-label">Research</span><span class="btn-hotkey">E</span>
+          </button>
+          <button type="button" class="build-btn disabled" data-type="CheungKong" data-cost="7000" data-power="-50" data-req="ResearchCenter" data-desc="Upgrades Repel Tower range and force. Doubles HSI passive income rate. Requires Research Center.">
+            <span class="btn-icon">🏢</span><span class="btn-label">C.K.H.</span><span class="btn-hotkey">R</span>
+          </button>
+        </div>
+        <button type="button" id="cancelBtn" class="build-btn cancel-btn hidden" title="Cancel current selection">
+          <span class="btn-icon">✕</span><span class="btn-label">Cancel</span><span class="btn-hotkey">Esc</span>
+        </button>
+      </div>
+    </div>
+    <div id="tooltip" class="hidden">
+      <div id="tooltip-title"></div>
+      <div id="tooltip-desc"></div>
+      <div id="tooltip-stats"></div>
+    </div>
+    <div id="statusMsg" class="status-msg">Click a structure to build, then click on the map.</div>
+  </div>
+
+  <!-- Help panel -->
+  <div id="helpPanel" class="hidden">
+    <div class="card help-card">
+      <h2>How to Play</h2>
+      <p><strong>Goal:</strong> survive 20 years of typhoons. Each typhoon over Hong Kong drains HSI. At 0 HSI you lose.</p>
+      <table class="help-table">
+        <tr><th>Structure</th><th>Cost</th><th>Power</th><th>Effect</th></tr>
+        <tr><td>🔋 Power Plant</td><td>1000</td><td>+10</td><td>Generates power (land)</td></tr>
+        <tr><td>⚡ Laser Tower</td><td>500</td><td>-3</td><td>25 damage / 0.5s (sea)</td></tr>
+        <tr><td>❄️ Freeze Tower</td><td>700</td><td>-6</td><td>Slows typhoons 50% (sea, needs Uni)</td></tr>
+        <tr><td>🌀 Repel Tower</td><td>2500</td><td>-10</td><td>Pushes typhoons away (sea, needs Research)</td></tr>
+        <tr><td>☢️ Nuclear Plant</td><td>5000</td><td>+40</td><td>Big power (land, needs Research)</td></tr>
+        <tr><td>🎓 University</td><td>2500</td><td>-20</td><td>Unlocks Freeze; +5 laser dmg each</td></tr>
+        <tr><td>🔬 Research Center</td><td>4000</td><td>-30</td><td>Unlocks Repel &amp; Nuclear; +3 laser dmg each</td></tr>
+        <tr><td>🏢 CheungKong HQ</td><td>7000</td><td>-50</td><td>Doubles HSI income; Repel +range/force</td></tr>
+      </table>
+      <p><strong>Keys:</strong> 1/2/3/4/Q/W/E/R select &middot; Esc cancel &middot; Space pause &middot; drag orbit &middot; wheel/pinch zoom.</p>
+      <p><strong>Events:</strong> from Year 5, earthquakes (red zones, 3&ndash;8s warning) destroy buildings. Typhoons decay over land and recharge over sea &mdash; kill them before they reach Hong Kong!</p>
+      <button id="helpCloseBtn" type="button">Close</button>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
