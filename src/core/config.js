@@ -33,17 +33,23 @@ export const CONFIG = {
   hsiDamagePerTyphoon: 150,
   hsiTyphoonEffectRadius: 45, // 100 px effect radius (game.js proximity drain)
   // HSI drain per typhoon HP per second while it covers HK (enemies.js).
-  // Was 0.01: at the old crossing time (~10.7 s) that drained ~10.7 HSI per
-  // typhoon at t=0; the region-scale crossing is only ~5.5 s, so the factor
-  // is doubled to 0.02 to restore the same per-typhoon totals (~11 early,
-  // ~275 late at t=600 when HP is ~2500 and the crossing is 4.3 s).
-  // Combined with the 45-unit effect drain (~200-250/typhoon), a leaked
-  // typhoon costs ~260 early / ~410 late — noticeable, not run-ending for a
-  // few leaks. See /tmp/balance-sim.mjs.
-  hsiDrainPerHp: 0.02,
+  // ROUND 3: 0.02 -> 0.04, AND enemyBaseHP 100 -> 300, so a leaked storm
+  // drains ~6x more per second than round 2 (HP x3, rate x2). The round-2
+  // leak cost (~260 early / ~465 late) was trivial against +150/s passive
+  // income, which is why HSI ballooned to ~15,300 by Year 5 while storms
+  // dissolved before HK. New per-leak totals (proximity drain + cover
+  // drain, sim-validated — see /tmp/balance-sim.mjs): ~325 early,
+  // ~580-675 late. Costs/power/20 years/HSI 5000 are unchanged.
+  hsiDrainPerHp: 0.04,
 
   // Enemies
-  enemyBaseHP: 100,
+  // ROUND 3: enemyBaseHP 100 -> 300. A storm is now ~28 units across, so
+  // it must be correspondingly tougher: at 100 HP a single laser (50 DPS)
+  // killed a year-1 storm in 2 s and land decay (12-27%/s) dissolved it
+  // before HK. At 300 HP a year-1 storm needs 6 s of single-laser fire
+  // (2 lasers: 3 s) and survives a 2-4 s land crossing (decay is also
+  // cut — see enemies.js). HP growth +4/s of gameTime is UNCHANGED.
+  enemyBaseHP: 300,
   // In-game speed = enemyBaseSpeed*0.7 + gameTime/80 (enemies.js). Base 27 u/s
   // (2D: 60 px/s; initSpeed 1+t/2000 px/frame -> 27+0.0135t u/s) needs
   // enemyBaseSpeed = 27/0.7 = 38.6; the /80 growth (0.0125t) tracks the 2D
@@ -118,6 +124,7 @@ export const PRESENTATION = {
   terrainSegments: 128,
   maxPixelRatioHigh: 2,
   maxPixelRatioLow: 1.25,
-  rainPerStormHigh: 320,
-  rainPerStormLow: 120
+  rainPerStormHigh: 420, // ROUND 3: 320 -> 420 — the storm is ~8x bigger,
+  rainPerStormLow: 160 // so the rain curtain needs more points to stay dense
+  // (x1.5 multiplier in enemies.js: 630 high / 240 low per storm).
 };
