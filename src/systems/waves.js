@@ -76,6 +76,16 @@ function getYearDuration(year, enemiesPerYear) {
 // real seconds, ticking 1.0/s at either speed.
 let _lastPlayingWall = -1; // getPlayingWallSeconds() at the last updateYears call (-1 = unanchored)
 
+// ROUND 12 — SPAWN BACKLOG ACROSS YEAR BOUNDARIES: storms owed by a
+// year that ends mid-frame are banked here (module-local, not state:
+// startGame() resets the year to 0, and the reset below fires on year 0,
+// so a restart can never inherit a backlog from the previous game).
+// Only ever > 0 when a frame spans a year boundary with unspawned quota
+// left in the year that just ended; at full rate it is always 0 (the
+// quota is always fully spawned inside the year's spawn window, 10 s
+// before the timer expires — see getYearDuration).
+let _spawnBacklog = 0;
+
 export function updateYears(dt) {
   // `dt` (game.js's clamped frame delta) is deliberately NOT used for
   // the timers: see the TIMING note above. Wall step in real seconds,
@@ -92,7 +102,54 @@ export function updateYears(dt) {
   state.gameTime += gstep;
   state.yearTimer -= gstep;
 
-  if (state.yearTimer <= 0) {
+  // Fresh game (or restart): no backlog can exist yet — year 0 never
+  // spawns, so any banked quota from a previous game is dropped here.
+  if (state.year === 0) _spawnBacklog = 0;
+
+  // ROUND 12 — LOOP the year advancement (was a single `if`) and CARRY
+  // the timer overshoot (was a reset to the full duration, discarding
+  // it). Diagnosis, sim-verified (/tmp/r12-sim.mjs, 5 seeds) — the
+  // hypothesized loss is real but NOT where the brief put it. (a) The
+  // rollover-once-per-frame quota discard needs a frame to jump past
+  // a WHOLE year, i.e. gstep > a year duration — but year durations
+  // are 22-31 game-s (Y5 22.0, Y10 30.5, Y14 30.7) while the largest
+  // live-reachable gstep is 10 game-s (5 s/frame at 2x; longer gaps
+  // auto-pause the game, game.js rawElapsed > 5), so at every rate up
+  // to 12 s/frame the OLD code already delivers ~100% of the intended
+  // 359 storms (THR12: 358/359 — the one short is a genuine mid-game
+  // loss, Y6 12/13: a 24.3-game-s year lasting a single 24-game-s
+  // frame, where the 12/frame cap delivers 12 of 13). The live "86 in
+  // 9 years / 104 in 10" is consistent with that: 99 spawned in years
+  // 1-9, ~13 still live at the count — and the sim's 0-tower THR2
+  // games lose at Y10-11 with 112-120 dissipated, same ballpark. (b)
+  // The loss that DOES occur at live rates is the timer reset: it
+  // discards the negative overshoot (mean ~gstep/2 per year), so
+  // years run long in wall time — THR2 288 s vs the true 270 s for
+  // 20 years (+7%), THR5 315 s vs 270 s (+17%) — and storms-per-
+  // wall-minute fall by the same fraction. The loop now advances one
+  // year at a time, banking each ended year's unspawned quota into
+  // _spawnBacklog and adding the overshoot into the next year's timer
+  // (yearTimer += duration, so time already elapsed stays elapsed),
+  // so years run at their true length AND the intended per-year count
+  // is delivered at any frame rate — with one boundary exception,
+  // measured not assumed: at 12 s/frame the victory itself truncates
+  // the FINAL year's spawn window (year 20 starts with a carried
+  // timer as short as ~5 game-s, so the win fires one frame later,
+  // before its quota spawns: Y20 0/24, total 335/359). Years 1-19
+  // deliver 335/335 = 100% at that rate, and every storm that could
+  // affect the outcome is delivered — the missing 24 could only have
+  // spawned after the player had already won. Deferring the win a
+  // frame to spawn them was rejected: it would hold the victory
+  // overlay back a full 12 s frame for storms that never act.
+  // LIVE BOUND: a single frame gap over 5 s pauses the game (game.js
+  // auto-pause guard, rawElapsed > 5), so a 12 s/frame browser pauses
+  // on its second frame and multi-year jumps cannot occur while
+  // playing — the 12 s/frame numbers below are measured with the
+  // pause guard disabled, as the code path would behave. At full rate the loop runs exactly once
+  // per rollover (overshoot < 1/60 s) and the backlog is always 0, so
+  // spawn counts are identical to before (sim: per-year counts
+  // byte-identical OLD vs NEW, 5 seeds).
+  while (state.yearTimer <= 0) {
     // Win after surviving year WIN_YEAR (timer expires → current year is done)
     if (state.year >= WIN_YEAR) {
       // ROUND 10 — do NOT set state.phase = 'win' here: winGame()
@@ -106,6 +163,12 @@ export function updateYears(dt) {
       return;
     }
 
+    // Bank the year that just ended: whatever it did not spawn, the
+    // backlog owes. Year 0 never spawns (guarded below), so its initial
+    // enemiesPerYear = 3 is not banked.
+    if (state.year > 0) {
+      _spawnBacklog += state.enemiesPerYear - state.enemiesSpawnedInYear;
+    }
     state.year++;
     state.enemiesSpawnedInYear = 0;
     // ROUND 11 — storm-count cap 30 -> 24 (paired with
@@ -118,7 +181,9 @@ export function updateYears(dt) {
     // 404 -> 359. Costs / power / HSI / kill reward are untouched.
     state.enemiesPerYear = Math.min(3 + Math.max(0, state.year - 1) * 2, 24);
     state.spawnTimer = 0;
-    state.yearTimer = getYearDuration(state.year, state.enemiesPerYear);
+    // Carry the overshoot: the frame already spent -yearTimer game-s
+    // inside this new year, so its timer starts short by exactly that.
+    state.yearTimer += getYearDuration(state.year, state.enemiesPerYear);
 
     setStatus(`Year ${state.year} incoming!`, '#ffab40');
     playYearChime();
@@ -174,12 +239,43 @@ export function updateYears(dt) {
   // 12 spawns is the same per-game-second rate as full rate (2/s);
   // the sim's max live-storm count at THR2 rises from ~7 to ~18-24,
   // the same population full rate already sustains (16-20).
-  if (state.enemiesSpawnedInYear < state.enemiesPerYear) {
+  //
+  // ROUND 12 — BACKLOG DRAW (see the rollover loop above): spawns are
+  // drawn from _spawnBacklog FIRST (oldest owed storms), then from the
+  // current year's quota, so a year skipped by a multi-year frame
+  // jump still delivers its storms, just a frame or two late. The
+  // per-frame cap is 12 while the backlog is empty, and 24 while it
+  // is not: a backlog only exists after a year boundary was jumped,
+  // so the extra 12/frame can only ever deliver storms that are
+  // already late — it can never burst-spawn a current year's quota
+  // early, and 24 is one full late-year quota (the per-year cap), so
+  // a skipped year drains in a single frame instead of queuing behind
+  // the next year's spawns forever. The 24 is still shaped like
+  // normal play: the old code already spawns 12/frame sustained at
+  // extreme throttle, and a 24-burst is one frame's worth of the same
+  // rate, arriving at the map edge while the 5.0 s movement cap
+  // (enemies.js gameStep) paces their arrival at HK. Without the
+  // higher backlog cap the carry in the rollover loop would REGRESS
+  // extreme throttle: a year at its true length can last a single
+  // 24-game-s frame, which owes up to 24 storms against a 12 cap, so
+  // the backlog would grow ~9/year and only ~70% of the intended 359
+  // storms would ever spawn (sim /tmp/r12-sim.mjs, THR12, first
+  // version of this fix) — with the 24 backlog cap, years 1-19
+  // deliver 100% at every rate and the only shortfall anywhere is
+  // year 20's quota at 12 s/frame, truncated by the victory itself
+  // (see the rollover-loop note above). At <= 5 s/frame (the live
+  // bound — longer gaps auto-pause) the backlog is ~0, so the cap
+  // stays 12 and per-year delivery is complete (sim: Y5/Y10/Y14
+  // counts identical at full, 2 s and 5 s/frame).
+  if (state.enemiesSpawnedInYear < state.enemiesPerYear || _spawnBacklog > 0) {
     state.spawnTimer -= gstep;
     let spawnsThisFrame = 0;
-    while (state.spawnTimer <= 0 && state.enemiesSpawnedInYear < state.enemiesPerYear && spawnsThisFrame < 12) {
+    while (state.spawnTimer <= 0 &&
+      spawnsThisFrame < (_spawnBacklog > 0 ? 24 : 12) &&
+      (state.enemiesSpawnedInYear < state.enemiesPerYear || _spawnBacklog > 0)) {
       spawnEnemy();
-      state.enemiesSpawnedInYear++;
+      if (_spawnBacklog > 0) _spawnBacklog--;
+      else state.enemiesSpawnedInYear++;
       state.spawnTimer += getSpawnInterval(state.year);
       spawnsThisFrame++;
     }
