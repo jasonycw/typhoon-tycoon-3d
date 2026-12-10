@@ -524,13 +524,14 @@ export function createSky(sceneRef) {
         // its tilt — the far water goes smoother, which is the correct
         // anti-aliasing trade (those wavelengths are 7-9 px/cycle there,
         // already marginal). NOTE: with the noise fully faded the caps
-        // are SMOOTH swell-crest bands (~14 u wide, 55 u apart, ~33%
+        // were SMOOTH swell-crest bands (~14 u wide, 55 u apart, ~33%
         // foam mix at a typical calm night crest) — the dotted /
-        // checkerboard character is gone, but the bands themselves
-        // remain. If live ?ocean=nocaps kills the bands while the new
-        // default still shows smooth ones, the follow-up is a cap
-        // AMPLITUDE distance fade (cap *= 1 - aaCap * k), not more
-        // noise fade.
+        // checkerboard character was gone, but the bands themselves
+        // remained, and live ?ocean=nocaps killed them while the default
+        // still showed them. Round 8: the cap AMPLITUDE now fades with
+        // the same window (cap *= 1.0 - aaCap, below), so at Region the
+        // sea keeps only swell / fresnel / depth colour and the moon
+        // patch — no whitecaps at all — while the close-up keeps full caps.
         float aaDetail = smoothstep(0.20, 0.40, fw); // 1.91 u detail waves
         float aaCap = smoothstep(0.18, 0.40, fw);    // 2.11 u cap noise
         float aaFoam = smoothstep(0.95, 3.0, fw);    // 5.7-6.3 u foam wobble/pulse
@@ -620,11 +621,22 @@ export function createSky(sceneRef) {
         // chopped the crest bands into a checkerboard of foam dots; it is
         // now smooth value noise at the same ~2.4 u cell size, slowly
         // advected, and its deviation from its own mean fades out with
-        // the footprint (aaCap): at distance caps depend only on the
-        // smooth vertex crest (vCrest), never on an aliased lattice.
+        // the footprint (aaCap). Round 8 — the cap AMPLITUDE fades with
+        // that same window (cap *= 1.0 - aaCap, below): the cap TERM
+        // itself (smoothstep on vCrest) still fired wherever the swell
+        // crest was high, and the crest field runs diagonally, so the
+        // threshold cut across the 2 u triangle grid as zigzag /
+        // checkerboard bands at Region. Fading the noise alone could
+        // never fix that — only removing the caps at distance does.
+        // At Region footprints (fw >= 0.40) caps are exactly 0; at the
+        // default centre (fw ~0.15) and ?shot=hk (fw 0.01-0.03) the
+        // factor is exactly 1, so the close-up is untouched. Storm caps
+        // fade with the same factor (the storm darkening and rough-sea
+        // swell stay — only the white foam goes).
         float capNoise = vnoise(vPos.xz * 0.42 + vec2(uTime * 0.11, -uTime * 0.08));
         capNoise = mix(capNoise, 0.5, aaCap);
         float cap = smoothstep(0.60, 0.88, vCrest * (0.72 + 0.45 * capNoise) + storm * 0.30 + uStorm * 0.12);
+        cap *= 1.0 - aaCap;
         // ?ocean=nocaps (round 7): no whitecaps.
         if (uOceanDebug != 3.0) col = mix(col, uFoam, cap * 0.85);
         // Coast foam: ~1.8-unit band hugging every shoreline (harbour and
