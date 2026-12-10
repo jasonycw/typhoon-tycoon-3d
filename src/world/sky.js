@@ -1,11 +1,18 @@
 import * as THREE from 'three';
 import { scene, sunLight, hemiLight, ambientLight } from '../core/three-setup.js';
+import { terrainHeight, WORLD_MIN_X, WORLD_MIN_Z } from './map.js';
+// Read-only live typhoon list (each enemy exposes .x/.z). This import is
+// circular (enemies.js imports lightningFlash from here) but safe: sky.js
+// never touches `enemies` at module top level, only inside updateSky, by
+// which time both modules have finished evaluating (ESM live binding).
+import { enemies } from '../systems/enemies.js';
 
-// ==================== SKY, HARBOUR WATER, CLOUDS, STORM MOOD ====================
+// ==================== SKY, REGION OCEAN, CLOUDS, STORM MOOD ====================
 
 let skyMat = null;
 let waterMat = null;
 let waterMesh = null;
+let cloudMat = null;
 const clouds = [];
 const cloudGroup = new THREE.Group();
 let flashLight = null;
@@ -19,6 +26,99 @@ const SUN_COL = [new THREE.Color(0xffd9a8), new THREE.Color(0x8a93a8)]; // golde
 function lerpColor(a, b, t, out) {
   out.copy(a).lerp(b, t);
   return out;
+}
+
+// ---------- coastline texture (ground truth: terrainHeight, not the mask) ----------
+// The 480x300 land/sea mask alone cannot describe the harbour: the original
+// map's yellow Hong Kong patch reads as land in the mask, while the analytic
+// height field carves the harbour out of it. So this texture is sampled from
+// terrainHeight() itself (144k samples, ~100 ms once at load), which agrees
+// with the rendered terrain everywhere, harbour included.
+//   R = distance to nearest land, 0..24 world units (foam + shallows)
+//   G = sea mask (255 = sea) — the vertex floor clamp applies only on sea
+//   B = max seabed height over sea cells in the 3x3 neighbourhood,
+//       -0.6..+0.6 (conservative floor for the wave trough clamp)
+// DataTexture rows: v=0 is data row 0, and the ocean geometry has v=1 at the
+// north edge (mask row 0), so data rows run south->north: dataRow = H-1-r.
+const COAST_W = 480;
+const COAST_H = 300;
+const COAST_CELL = 0.9; // world units per cell (432/480, 270/300)
+const COAST_RANGE = 24; // world units covered by the R channel
+
+function buildCoastTexture() {
+  const sea = new Uint8Array(COAST_W * COAST_H);
+  const bed = new Float32Array(COAST_W * COAST_H);
+  for (let r = 0; r < COAST_H; r++) {
+    for (let c = 0; c < COAST_W; c++) {
+      const i = r * COAST_W + c;
+      const h = terrainHeight(
+        WORLD_MIN_X + (c + 0.5) * COAST_CELL,
+        WORLD_MIN_Z + (r + 0.5) * COAST_CELL
+      );
+      sea[i] = h < 0.06 ? 1 : 0;
+      bed[i] = h;
+    }
+  }
+  // Chamfer distance to the nearest land cell (0 on land, grows offshore).
+  const d = new Float32Array(COAST_W * COAST_H);
+  for (let i = 0; i < COAST_W * COAST_H; i++) d[i] = sea[i] ? Infinity : 0;
+  const SQRT2 = Math.SQRT2;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let r = 0; r < COAST_H; r++) {
+      const rr = pass === 0 ? r : COAST_H - 1 - r;
+      for (let c = 0; c < COAST_W; c++) {
+        const cc = pass === 0 ? c : COAST_W - 1 - c;
+        const i = rr * COAST_W + cc;
+        const dc = pass === 0 ? -1 : 1;
+        const dr = pass === 0 ? -1 : 1;
+        let best = d[i];
+        if (cc + dc >= 0 && cc + dc < COAST_W) best = Math.min(best, d[i + dc] + 1);
+        if (rr + dr >= 0 && rr + dr < COAST_H) {
+          best = Math.min(best, d[i + dr * COAST_W] + 1);
+          if (cc + dc >= 0 && cc + dc < COAST_W) best = Math.min(best, d[i + dr * COAST_W + dc] + SQRT2);
+          if (cc - dc >= 0 && cc - dc < COAST_W) best = Math.min(best, d[i + dr * COAST_W - dc] + SQRT2);
+        }
+        d[i] = best;
+      }
+    }
+  }
+  const data = new Uint8Array(COAST_W * COAST_H * 4);
+  for (let r = 0; r < COAST_H; r++) {
+    for (let c = 0; c < COAST_W; c++) {
+      const i = r * COAST_W + c;
+      const o = ((COAST_H - 1 - r) * COAST_W + c) * 4;
+      data[o] = Math.min(255, Math.round((d[i] * COAST_CELL / COAST_RANGE) * 255));
+      data[o + 1] = sea[i] ? 255 : 0;
+      // B = seabed floor for the vertex trough clamp: the MAXIMUM seabed
+      // height over sea cells in the 3x3 neighbourhood, not the centre cell
+      // alone. The harbour floor spikes to -0.015 at (0,0) while cells 1
+      // unit away sit at -0.25, and the clamp must respect the shallowest
+      // seabed near each vertex or a trough would expose it. Land cells are
+      // excluded from the max, so a nearby beach (0.22-0.25) can never lift
+      // the ocean over the shoreline.
+      let bedMax = bed[i];
+      if (sea[i]) {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const rr = r + dr;
+            const cc = c + dc;
+            if (rr < 0 || rr >= COAST_H || cc < 0 || cc >= COAST_W) continue;
+            const j = rr * COAST_W + cc;
+            if (sea[j] && bed[j] > bedMax) bedMax = bed[j];
+          }
+        }
+      }
+      data[o + 2] = Math.max(0, Math.min(255, Math.round(((bedMax + 0.6) / 1.2) * 255)));
+      data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, COAST_W, COAST_H);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export function createSky(sceneRef) {
@@ -61,14 +161,28 @@ export function createSky(sceneRef) {
   sky.name = 'skyDome';
   sceneRef.add(sky);
 
-  // --- Victoria Harbour: animated water shader ---
-  // 80x80 around Hong Kong only (harbour + near-shore sea where towers sit).
-  // The old 150x150 plane drowned the region: its opaque surface at y~0
-  // covered regional land that is only 0.10-0.40 high. Outside this patch
-  // the sea is the terrain mesh itself (dark-blue map texture over a
-  // -0.6..0.06 seabed). Wave amplitude 0.05 -> crest +0.08, clear of the
-  // lowest land (beach bench +0.25, HK shoreline strips +0.22).
-  const waterGeom = new THREE.PlaneGeometry(80, 80, 64, 64);
+  // --- ONE region-wide ocean (replaces the old 80x80 harbour plane) ---
+  // A single 432x270 surface centred on the region (x -169.6..+262.4,
+  // z -105.3..+164.7), exactly matching the terrain bounds, so there is no
+  // rectangle, no seam and no checkerboard anywhere: the harbour water is
+  // this same surface, and the terrain's sea floor (y -0.6..-0.15, and
+  // -0.015 in the middle of the harbour) stays below it. The old plane's
+  // opaque edge cut across the harbour, and outside it the sea was the
+  // terrain mesh's flat map texture — that edge + texture is what read as
+  // the light-blue checkerboard inset.
+  //
+  // Readability from both cameras: the swell wavelength is 55 units, so
+  // from the 200+ unit Region camera (45 deg FOV covers ~165 units of sea
+  // vertically) a swell spans ~1/3 of the screen height, and its slope
+  // (crest 0.30 over a 55-unit wavelength) plus the whitecaps, wind streaks
+  // and glitter are fragment-shader effects that do not depend on vertex
+  // density. From the ~60-unit play camera the 16-unit medium waves and
+  // vertex displacement carry the motion. Vertex waves are deliberately
+  // modest (max crest +0.32 offshore, ~+0.11 near coasts where the amplitude
+  // is scaled down): the sea must stay above the seabed and below the beach
+  // bench (+0.25) / shoreline strips (+0.22).
+  const coastTex = buildCoastTexture();
+  const waterGeom = new THREE.PlaneGeometry(432, 270, 216, 135);
   waterGeom.rotateX(-Math.PI / 2);
   waterMat = new THREE.ShaderMaterial({
     transparent: false,
@@ -77,30 +191,89 @@ export function createSky(sceneRef) {
       THREE.UniformsLib.fog,
       {
         uTime: { value: 0 },
+        uStorm: { value: 0 }, // global storm mood 0..1 (from setStormMood)
+        // Up to 4 live typhoons: (x, z, radius, strength). Synced in updateSky.
+        uStorms: { value: [new THREE.Vector4(0, 0, 1, 0), new THREE.Vector4(0, 0, 1, 0), new THREE.Vector4(0, 0, 1, 0), new THREE.Vector4(0, 0, 1, 0)] },
+        uCoast: { value: coastTex },
         uDeep: { value: new THREE.Color(0x0d3b52) },
-        uShallow: { value: new THREE.Color(0x2e7d9b) },
+        uShallow: { value: new THREE.Color(0x2e9db0) },
         uSky: { value: new THREE.Color(0x9dc8e0) },
+        uFoam: { value: new THREE.Color(0xeaf6f8) },
         uSunDir: { value: new THREE.Vector3(26, 14, 12).normalize() } // golden-hour sun
       }
     ]),
     vertexShader: /* glsl */`
       #include <fog_pars_vertex>
       uniform float uTime;
+      uniform float uStorm;
+      uniform vec4 uStorms[4];
+      uniform sampler2D uCoast;
       varying vec3 vPos;
       varying vec3 vNormalW;
+      varying vec2 vUv;
+      varying float vCrest;
+      varying float vStorm;
+      float stormAt(vec2 p) {
+        float s = 0.0;
+        for (int i = 0; i < 4; i++) {
+          vec4 st = uStorms[i];
+          float d = distance(p, st.xy);
+          s += st.w * (1.0 - smoothstep(st.z * 0.45, st.z, d));
+        }
+        return clamp(s, 0.0, 1.0);
+      }
+      // Sharp crests, broad shallow troughs (real-wave profile, and it keeps
+      // troughs off the seabed: profile range is -0.30..+0.70 of amplitude).
+      float wprof(float ph) {
+        float u = 0.5 + 0.5 * sin(ph);
+        return pow(u, 1.5);
+      }
       void main() {
-        vec3 p = position;
-        float w = sin(p.x * 0.55 + uTime * 1.1) * 0.5
-                + sin(p.z * 0.42 - uTime * 0.8) * 0.5
-                + sin((p.x + p.z) * 0.22 + uTime * 0.5) * 0.6;
-        p.y += w * 0.05;
-        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vUv = uv;
+        vec4 coast = texture2D(uCoast, uv);
+        float dLand = coast.r * 24.0;    // world units to the nearest land
+        float bed = coast.b * 1.2 - 0.6; // seabed / terrain height here
+        // Undisplaced world position (mesh is centred on the region).
+        vec4 wp0 = modelMatrix * vec4(position, 1.0);
+        float storm = stormAt(wp0.xz);
+        vStorm = storm;
+        // Three directional wave trains. Local coords == world coords minus
+        // the mesh offset, so phases are unaffected by the offset.
+        // Swell 55u / medium 16u / chop 7u; k = 2*PI/wavelength.
+        vec2 p = position.xz;
+        float ampScale = (0.35 + 0.65 * smoothstep(0.0, 6.0, dLand))
+                       * (1.0 + 1.1 * storm + 0.35 * uStorm);
+        float ph0 = dot(p, vec2(0.83, 0.55)) * 0.1142 + uTime * 0.50;
+        float ph1 = dot(p, vec2(-0.45, 0.89)) * 0.3927 - uTime * 0.85;
+        float ph2 = dot(p, vec2(0.94, -0.34)) * 0.8976 + uTime * 1.40;
+        float s0 = sin(ph0); float c0 = cos(ph0);
+        float s1 = sin(ph1); float c1 = cos(ph1);
+        float s2 = sin(ph2); float c2 = cos(ph2);
+        float w0 = pow(0.5 + 0.5 * s0, 1.5);
+        float w1 = pow(0.5 + 0.5 * s1, 1.5);
+        float w2 = pow(0.5 + 0.5 * s2, 1.5);
+        float disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale;
+        // Analytic normals. d(wprof)/d(ph) = 0.75 * sqrt(u) * cos(ph).
+        float d0 = 0.30 * 0.75 * sqrt(0.5 + 0.5 * s0) * c0 * 0.1142;
+        float d1 = 0.10 * 0.75 * sqrt(0.5 + 0.5 * s1) * c1 * 0.3927;
+        float d2 = 0.05 * 0.75 * sqrt(0.5 + 0.5 * s2) * c2 * 0.8976;
+        vec2 grad = (d0 * vec2(0.83, 0.55) + d1 * vec2(-0.45, 0.89) + d2 * vec2(0.94, -0.34)) * ampScale;
+        // Floor clamp: never let a trough pierce the seabed. The harbour
+        // floor sits as high as -0.015, so without this the harbour water
+        // would break up (the old plane's troughs reached -0.11 and exposed
+        // the seabed). Sea only (G channel); on land the terrain hides the
+        // plane and the clamp must not lift the ocean over low shorelines.
+        // Margin is +0.06, not +0.03: a fine-grid check found sub-vertex
+        // shallow flats (e.g. -0.054 seabed at (-8.8, 8)) that sit up to
+        // 0.018 above the texture-sampled floor, so +0.03 alone still let a
+        // trough expose a sliver of seabed there.
+        float y = disp;
+        if (coast.g > 0.5) y = max(y, bed + 0.06);
+        vec3 p2 = vec3(p.x, y, p.y);
+        vCrest = clamp((disp + 0.14) / 0.46, 0.0, 1.0);
+        vec4 wp = modelMatrix * vec4(p2, 1.0);
         vPos = wp.xyz;
-        float dx = cos(p.x * 0.55 + uTime * 1.1) * 0.55 * 0.05
-                 + cos((p.x + p.z) * 0.22 + uTime * 0.5) * 0.22 * 0.05;
-        float dz = cos(p.z * 0.42 - uTime * 0.8) * 0.42 * 0.05
-                 + cos((p.x + p.z) * 0.22 + uTime * 0.5) * 0.22 * 0.05;
-        vNormalW = normalize(vec3(-dx, 1.0, -dz));
+        vNormalW = normalize(vec3(-grad.x, 1.0, -grad.y));
         vec4 mvPosition = viewMatrix * wp;
         gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
@@ -108,56 +281,120 @@ export function createSky(sceneRef) {
     fragmentShader: /* glsl */`
       #include <fog_pars_fragment>
       uniform float uTime;
+      uniform float uStorm;
       uniform vec3 uDeep;
       uniform vec3 uShallow;
       uniform vec3 uSky;
+      uniform vec3 uFoam;
       uniform vec3 uSunDir;
+      uniform sampler2D uCoast;
       varying vec3 vPos;
       varying vec3 vNormalW;
+      varying vec2 vUv;
+      varying float vCrest;
+      varying float vStorm;
+      // Detail-wave height gradient, ~5.5 / 3.1 / 1.9 unit wavelengths.
+      // Per fragment, so the chop reads at any camera distance.
+      vec2 detailGrad(vec2 q, float t, float amp) {
+        vec2 d0 = vec2(0.80, 0.60);
+        vec2 d1 = vec2(-0.55, 0.83);
+        vec2 d2 = vec2(0.95, -0.31);
+        float p0 = dot(q, d0) * 1.15 + t * 1.6;
+        float p1 = dot(q, d1) * 2.00 - t * 2.1;
+        float p2 = dot(q, d2) * 3.30 + t * 2.9;
+        float g0 = 0.55 * cos(p0) * 1.15;
+        float g1 = 0.35 * cos(p1) * 2.00;
+        float g2 = 0.22 * cos(p2) * 3.30;
+        return (g0 * d0 + g1 * d1 + g2 * d2) * amp;
+      }
       void main() {
+        vec4 coast = texture2D(uCoast, vUv);
+        float dLand = coast.r * 24.0;
+        float storm = vStorm;
+        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm));
+        vec3 N = normalize(vNormalW + vec3(-dg.x, 0.0, -dg.y));
+        // Depth colour: turquoise shallows within ~9 units of a coast,
+        // deep blue offshore. Storm darkening: local (near a typhoon) plus
+        // the global mood.
+        float shallowF = 1.0 - smoothstep(1.0, 9.0, dLand);
+        vec3 col = mix(uDeep, uShallow, shallowF * 0.85);
+        col *= 1.0 - 0.42 * storm;
+        col *= 1.0 - 0.15 * uStorm;
         vec3 V = normalize(cameraPosition - vPos);
-        vec3 N = normalize(vNormalW);
         float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        vec3 col = mix(uDeep, uShallow, 0.35 + 0.3 * sin(vPos.x * 0.35 + uTime * 0.7) * sin(vPos.z * 0.3 - uTime * 0.6));
         col = mix(col, uSky, fres * 0.55);
-        float spec = pow(max(dot(reflect(-normalize(uSunDir), N), V), 0.0), 90.0);
-        col += vec3(1.0, 0.95, 0.8) * spec * 0.9;
-        // subtle sparkle
-        float sp = sin(vPos.x * 2.1 + uTime * 2.0) * sin(vPos.z * 1.7 - uTime * 1.6);
-        col += vec3(0.06) * smoothstep(0.92, 1.0, sp);
+        // Sun glitter: broad sheen + high-frequency sparkle, brighter along
+        // the wind streaks.
+        vec3 R = reflect(-normalize(uSunDir), N);
+        float rv = max(dot(R, V), 0.0);
+        float spec = pow(rv, 120.0);
+        float spark = sin(vPos.x * 3.1 + uTime * 2.2) * sin(vPos.z * 2.7 - uTime * 1.9)
+                    * sin((vPos.x + vPos.z) * 1.3 + uTime * 1.4);
+        float glitter = pow(rv, 600.0) * (0.5 + 0.5 * spark);
+        // Wind streaks: long bands along the prevailing wind (SE -> NW),
+        // ~14 units apart, slowly drifting.
+        vec2 windDir = vec2(-0.55, -0.83);
+        vec2 windPerp = vec2(0.83, -0.55);
+        float streakCoord = dot(vPos.xz, windPerp) * 0.45
+          + sin(dot(vPos.xz, windDir) * 0.06 + uTime * 0.10) * 1.6
+          + sin(dot(vPos.xz, windDir) * 0.11 - uTime * 0.18) * 1.2;
+        float streak = 0.5 + 0.5 * sin(streakCoord);
+        col += vec3(1.0, 0.95, 0.8) * spec * (0.55 + 0.75 * streak);
+        col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
+        col *= 1.0 + (streak - 0.5) * 0.10;
+        // Whitecaps on crests — the threshold drops near typhoons and as the
+        // storm mood rises, so rough seas spread with the storm.
+        float capNoise = 0.5 + 0.5 * sin(vPos.x * 1.9 + uTime * 1.7) * sin(vPos.z * 2.3 - uTime * 1.3);
+        float cap = smoothstep(0.60, 0.88, vCrest * (0.72 + 0.45 * capNoise) + storm * 0.30 + uStorm * 0.12);
+        col = mix(col, uFoam, cap * 0.85);
+        // Coast foam: ~1.8-unit band hugging every shoreline (harbour and
+        // Pearl River estuary included, via the coastline texture), animated
+        // edge, stronger in storms.
+        float foamWob = sin(dot(vPos.xz, vec2(0.8, 0.6)) * 1.1 + uTime * 1.1) * 0.5
+                      + sin(vPos.x * 0.5 - uTime * 0.7) * 0.35;
+        float foamBand = 1.0 - smoothstep(0.3, 1.8, dLand + foamWob * 0.45);
+        float foamAmt = foamBand * (0.45 + 0.55 * (0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6)));
+        foamAmt *= 1.0 + 0.8 * storm;
+        col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.7);
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`
   });
   waterMesh = new THREE.Mesh(waterGeom, waterMat);
-  waterMesh.position.y = 0.0;
-  waterMesh.receiveShadow = true;
-  waterMesh.name = 'harbourWater';
+  waterMesh.position.set(46.4, 0.0, 29.7); // region centre: x -169.6..+262.4, z -105.3..+164.7
+  waterMesh.name = 'ocean';
   sceneRef.add(waterMesh);
 
-  // --- Drifting clouds: clusters of flattened white spheres, spread over
-  // the whole region (not just the harbour — from the 480-out overview the
-  // old r<48 cluster was a speck over HK). Puffs are bigger too (3-8 units),
-  // so a cloud still reads at overview distance; heights 25-45 keep them
-  // above the tallest terrain (Taiwan ~5) and below the camera paths.
-  const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.88 });
-  const puffGeom = new THREE.SphereGeometry(1, 12, 8);
-  for (let i = 0; i < 20; i++) {
+  // --- Drifting clouds ---
+  // The old puffs read as grey low-poly rocks: MeshLambertMaterial with no
+  // emissive left every shaded side dark grey, and 12x8 spheres showed
+  // facets. Fix: a white emissive lift (clouds are sunlit, not shaded
+  // grey), smoother 20x14 spheres, more puffs per cloud (4-7) in a wider
+  // size range (2.5-10 units) and flatter (y 0.32-0.45), plus a gentle
+  // vertical bob so they feel alive rather than pasted on.
+  cloudMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.38,
+    transparent: true, opacity: 0.85
+  });
+  const puffGeom = new THREE.SphereGeometry(1, 20, 14);
+  for (let i = 0; i < 24; i++) {
     const cloud = new THREE.Group();
-    const puffs = 3 + Math.floor(Math.random() * 3);
+    const puffs = 4 + Math.floor(Math.random() * 4);
     for (let j = 0; j < puffs; j++) {
       const puff = new THREE.Mesh(puffGeom, cloudMat);
-      puff.position.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 6);
-      const s = 3 + Math.random() * 5;
-      puff.scale.set(s, s * 0.42, s * 0.8);
+      puff.position.set((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 9);
+      const s = 2.5 + Math.random() * 7.5;
+      puff.scale.set(s, s * (0.32 + Math.random() * 0.13), s * (0.7 + Math.random() * 0.25));
       cloud.add(puff);
     }
     const angle = Math.random() * Math.PI * 2;
-    const radius = 30 + Math.random() * 230;
-    cloud.position.set(Math.cos(angle) * radius, 25 + Math.random() * 20, Math.sin(angle) * radius);
+    const radius = 25 + Math.random() * 225;
+    cloud.position.set(Math.cos(angle) * radius, 26 + Math.random() * 22, Math.sin(angle) * radius);
     cloud.userData.speed = 0.25 + Math.random() * 0.45;
     cloud.userData.radius = radius;
     cloud.userData.angle = angle;
+    cloud.userData.baseY = cloud.position.y;
+    cloud.userData.bobPhase = Math.random() * Math.PI * 2;
     cloudGroup.add(cloud);
     clouds.push(cloud);
   }
@@ -171,11 +408,23 @@ export function createSky(sceneRef) {
 
 /** Advance water, clouds and sky every frame. */
 export function updateSky(dt, time) {
-  if (waterMat) waterMat.uniforms.uTime.value = time;
+  if (waterMat) {
+    waterMat.uniforms.uTime.value = time;
+    // Sync the storm zones with the live typhoons (radius 30 units — the
+    // typhoon's rough-sea footprint, far wider than its ~2.4-unit visual).
+    // Only the first 4 live typhoons get a zone; unused slots get strength 0.
+    const storms = waterMat.uniforms.uStorms.value;
+    for (let i = 0; i < 4; i++) {
+      const e = enemies[i];
+      if (e) storms[i].set(e.x, e.z, 30, 1);
+      else storms[i].set(0, 0, 1, 0);
+    }
+  }
   for (const c of clouds) {
     c.userData.angle += (c.userData.speed * dt) / c.userData.radius;
     c.position.x = Math.cos(c.userData.angle) * c.userData.radius;
     c.position.z = Math.sin(c.userData.angle) * c.userData.radius;
+    c.position.y = c.userData.baseY + Math.sin(time * 0.12 + c.userData.bobPhase) * 1.2;
   }
 }
 
@@ -197,16 +446,20 @@ export function setStormMood(f) {
   hemiLight.intensity = 0.85 - t * 0.45;
   ambientLight.intensity = 0.35 - t * 0.15;
   if (waterMat) {
-    waterMat.uniforms.uDeep.value.setHex(0x0d3b52).lerp(new THREE.Color(0x0a1c28), t);
-    waterMat.uniforms.uSky.value.setHex(0x9dc8e0).lerp(new THREE.Color(0x5a6a7a), t);
+    const u = waterMat.uniforms;
+    u.uStorm.value = t;
+    u.uDeep.value.setHex(0x0d3b52).lerp(new THREE.Color(0x0a1c28), t);
+    u.uShallow.value.setHex(0x2e9db0).lerp(new THREE.Color(0x1d5f6e), t);
+    u.uSky.value.setHex(0x9dc8e0).lerp(new THREE.Color(0x5a6a7a), t);
+    u.uFoam.value.setHex(0xeaf6f8).lerp(new THREE.Color(0x9aa8b4), t);
   }
-  // Clouds darken and lower slightly in a storm.
-  cloudGroup.traverse((o) => {
-    if (o.isMesh) {
-      o.material.color.setHex(0xffffff).lerp(new THREE.Color(0x5d6a7d), t * 0.85);
-      o.material.opacity = 0.88 - t * 0.18;
-    }
-  });
+  // Clouds darken and lower slightly in a storm (single shared material).
+  if (cloudMat) {
+    cloudMat.color.setHex(0xffffff).lerp(new THREE.Color(0x5d6a7d), t * 0.85);
+    cloudMat.emissive.setHex(0xffffff).lerp(new THREE.Color(0x4a5568), t);
+    cloudMat.emissiveIntensity = 0.38 - t * 0.26;
+    cloudMat.opacity = 0.85 - t * 0.15;
+  }
 }
 
 /** Brief white-blue flash for lightning; call with intensity 0..3, decays in update. */
