@@ -5,37 +5,60 @@ import { groundHeight } from '../world/map.js';
 // ==================== REGIONAL LANDMARKS (scenery only) ====================
 // Hong Kong–Zhuhai–Macau Bridge, Kwai Chung container port, Chek Lap Kok
 // airport, moving boats/ferries and a circling plane. No gameplay effect.
-// Placement is grounded in the real height field: bridge pylons and quay
-// sit on groundHeight(), the airport is a reclaimed platform in the sea
-// north of Lantau, boats stay on sea waypoints (probed from terrainHeight).
+// Placement is grounded in the real height field AND the round-4 satellite
+// texture (assets/map-satellite.jpg, TPS-warped ESRI World Imagery in
+// map-px space). Method: real lon/lat -> mosaic px (Web-Mercator z9) ->
+// map px via the warp arrays (/tmp/sat/warp_mx_960.npy) -> world coords,
+// divided by the LOCAL warp scale (mosaic px per map px, 2-8 in the HK
+// core) and bias-corrected ~1 km south (the satellite report's HK-core
+// northward bias). Every position below was then checked against
+// terrainHeight(): a runway on a hill or a pylon on dry land where the
+// satellite shows sea is wrong. Results (full table in the commit):
+//   Airport centre (-9.6,-2.5): satellite island centre, bias-corrected;
+//     the round-3 centre (-8.5,-1.8) sat ~1.3 u SE of it, its south runway
+//     0.5 u off the Lantau shore. New footprint all sea, widest channel.
+//   HKBCF (-5.7,-1.8), west island (-11.8,-2.3): on the tunnel line, both
+//     sea in the field. Tunnel 6.1 u (~7.3 km, real 6.7 km).
+//   Terminus (-26.2,11.5): field-land on the Zhuhai coast, 1.5 u from the
+//     satellite Zhuhai/Macau anchor midpoint (-27.9,10.4)/(-29.7,12.2);
+//     the round-3 landfall (-25,8.8) was ~3 u NE of the real coast.
+//     Main bridge 19.9 u (~24 km, real bridge section 22.9 km).
+//   Peaks NOT moved: all five field summits give exactly their real
+//     heights (Vic 1.84, Tai Mo Shan 3.19, Lantau 3.12, Lion Rock 1.66,
+//     Sharp 1.56); the warp's HK-core y-scale is near-degenerate (0.05 at
+//     Lantau Peak) and its raw peak positions land in the sea or on
+//     shoulders, so the satellite does not clearly demand any move.
+//     Taiwan Central Range needs no peak: mask relief already crests
+//     10-15 u at x 251-259, z -60..-20, where the texture shows the range.
 //
 //   Bridge — the real HZMB is NOT Y-shaped: one sea crossing from the Hong
 //     Kong boundary crossing (HKBCF, artificial island east of the airport)
 //     to ONE shared western terminus island in Gongbei Bay (Zhuhai port on
 //     its north half, Macau port on its south half), then link roads on
-//     land to Zhuhai (NW) and Macau (S). Verified against HZMB sources:
-//     total 55 km, main bridge 29.6 km (22.9 km bridge + 6.7 km immersed
-//     tunnel on the eastern section, near the airport, for the shipping
-//     channel and the airport height limit), three cable-stayed bridges.
-//     In-game (the original map compresses the estuary ~2.3x, so the
-//     crossing is shorter than real at game scale): HKBCF (-5.6,-1.4) --
-//     [6.7 km immersed tunnel, no deck, portal markers] --> west
-//     artificial island (-11,-0.2) -- bridge 16.6 u (~20 km) --> terminus
-//     island (-25,8.8, on the mask's Zhuhai coast) -- short link-road
-//     stubs to Zhuhai (-28.5,7.2) and Macau (-30,12).
+//     land to Zhuhai (NW) and Macau (S). Total 55 km, main bridge 29.6 km
+//     (22.9 km bridge + 6.7 km immersed tunnel on the eastern section,
+//     near the airport, for the shipping channel and the airport height
+//     limit), three cable-stayed bridges.
 //   Port          quay at (-2, -5), cranes along x ~-3.4, containers on
 //                 the land east of the quay.
-//   Airport       reclaimed platform centred (-8.5, -1.8) in the sea north
-//                 of Lantau (mask land cluster x -9..-6, z -1..0), TWO
-//                 parallel runways 3.2 u (~3,800 m) on 071/251 deg true
-//                 (ENE-WSW, rotation 0.332 rad), 1.5 u apart, terminal
-//                 between them + control tower. (Real HKIA has had a
-//                 third runway since Nov 2024; the game keeps the classic
-//                 two-runway layout from the brief.)
+//   Airport       reclaimed platform centred (-9.6, -2.5) in the sea north
+//                 of Lantau, TWO parallel runways 3.2 u (~3,800 m) on
+//                 071/251 deg true (ENE-WSW, rotation 0.332 rad), 1.5 u
+//                 apart (real ~1.15 u; 1.5 keeps the terminal + parked
+//                 plane clear of the strips — readability exaggeration,
+//                 like the 0.45 u strip width vs the real 0.05 u),
+//                 terminal between them + control tower + apron.
+//                 (Real HKIA has had a third runway since Nov 2024; the
+//                 game keeps the classic two-runway layout.)
 //   Boats         harbour loop z 1.2..2.2, x -5..5; estuary loop
 //                 x -19..-15, z 0..4 (passes under the bridge deck).
 //   Plane         holding circle around the airport, radius 9, altitude
-//                 2.5 (south, on approach) .. 7 (north).
+//                 2.5 (north leg) .. 7 (south leg). Airliner rebuilt
+//                 round 4: tapered nose/tail, swept tapered wings with
+//                 dihedral, tailplane, fin, under-wing engines, Cathay
+//                 green livery — overall 4.3 u long, 4.1 u span at flying
+//                 scale 2.0 (~40 px at the 121-unit default camera;
+//                 a true-scale 747 would be 0.06 u = sub-pixel).
 
 export let landmarksGroup = null;
 
@@ -67,7 +90,16 @@ const M = {
   cable: new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.4, metalness: 0.8 }),
   craneYellow: new THREE.MeshStandardMaterial({ color: 0xffb300, roughness: 0.55, metalness: 0.35 }),
   craneOrange: new THREE.MeshStandardMaterial({ color: 0xef6c00, roughness: 0.55, metalness: 0.35 }),
-  lamp: new THREE.MeshStandardMaterial({ color: 0xfff9c4, emissive: 0xffee58, emissiveIntensity: 1.6 })
+  lamp: new THREE.MeshStandardMaterial({ color: 0xfff9c4, emissive: 0xffee58, emissiveIntensity: 1.6 }),
+  // Round 4: airline livery (Cathay Pacific green — the HK carrier, reads
+  // as "airline" from the default camera, not a white blob), reclamation
+  // sand rim (artificial islands read as islands, not flat slabs), tunnel
+  // mouth (near-black, unlit — a hole, not a wall), dark glazing.
+  liveryGreen: new THREE.MeshStandardMaterial({ color: 0x00693c, roughness: 0.5, metalness: 0.25 }),
+  sand: new THREE.MeshStandardMaterial({ color: 0xc2b280, roughness: 0.95, metalness: 0 }),
+  tunnelMouth: new THREE.MeshBasicMaterial({ color: 0x0a0a0a }),
+  windshield: new THREE.MeshStandardMaterial({ color: 0x1a237e, roughness: 0.15, metalness: 0.6 }),
+  islandGreen: new THREE.MeshStandardMaterial({ color: 0x558b2f, roughness: 0.95, metalness: 0 })
 };
 const containerMats = [0xe53935, 0x1e88e5, 0x43a047, 0xfb8c00, 0x8e24aa].map(
   (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.7, metalness: 0.25 })
@@ -111,9 +143,18 @@ function lerp2(ax, az, bx, bz, t, out) {
 
 // ==================== HZMB BRIDGE ====================
 // One sea crossing + shared terminus island + two short link-road stubs
-// (see the header comment for the real geography). A deck segment is
-// built from pylons grounded on groundHeight(), a deck slab with rails,
-// lamps, and optionally cable-stayed pylons with fan cables.
+// (see the header comment for the real geography and the satellite
+// re-derivation). A deck segment is built from piers grounded on
+// groundHeight(), a deck slab with rails and a centreline, lamps, and
+// optionally portal-frame cable-stayed pylons with dense fan cables.
+//
+// READABILITY (round-3 failure: pylons at +5.2 with 0.03-radius cables did
+// not read at the 121-unit default camera — 1 unit ≈ 9.4 px there, so a
+// 0.03-radius cable is 0.6 px, sub-pixel): pylons now rise +8 over the
+// deck (~75 px) as twin-column portals with crossbeams, and the fan cables
+// are 0.10 radius (~2 px) in near-white, 6 per column per pylon, fanning
+// from two pylon heights to four deck stations either side. Piers are
+// 0.40 radius every 4 units (~8 px wide).
 const BRIDGE_DECK_Y = 1.1;
 
 function buildDeck(ax, az, bx, bz, cableStayTs) {
@@ -122,39 +163,61 @@ function buildDeck(ax, az, bx, bz, cableStayTs) {
   const angle = Math.atan2(dx, dz); // box depth axis -> line direction
   const deckY = BRIDGE_DECK_Y;
   const midX = (ax + bx) / 2, midZ = (az + bz) / 2;
-  // Deck: one long thin box + edge rails
-  const deck = box(1.5, 0.18, len, M.deckGrey, midX, deckY, midZ);
+  // Deck: one long slab + edge rails + centreline dashes (reads as a road)
+  const deck = box(1.7, 0.22, len, M.deckGrey, midX, deckY, midZ);
   deck.rotation.y = angle;
   const railL = box(0.06, 0.22, len, M.steelLight, 0, 0, 0);
-  railL.position.set(midX - Math.cos(angle) * 0.72, deckY + 0.2, midZ + Math.sin(angle) * 0.72);
+  railL.position.set(midX - Math.cos(angle) * 0.82, deckY + 0.22, midZ + Math.sin(angle) * 0.82);
   railL.rotation.y = angle;
   const railR = box(0.06, 0.22, len, M.steelLight, 0, 0, 0);
-  railR.position.set(midX + Math.cos(angle) * 0.72, deckY + 0.2, midZ - Math.sin(angle) * 0.72);
+  railR.position.set(midX + Math.cos(angle) * 0.82, deckY + 0.22, midZ - Math.sin(angle) * 0.82);
   railR.rotation.y = angle;
-  // Pylons every ~5 units, grounded on groundHeight() (seabed -0.6 / land 0.4)
+  for (let d = 1; d < len - 1; d += 2) {
+    const t = d / len;
+    lerp2(ax, az, bx, bz, t, _v);
+    const dash = box(0.07, 0.02, 0.55, M.runwayMark, _v.x, deckY + 0.12, _v.z);
+    dash.rotation.y = angle;
+  }
+  // Piers every ~4 units, grounded on groundHeight() (seabed -0.6 / land 0.4)
   const pylon = new THREE.Vector3();
-  for (let d = 1.5; d < len - 1; d += 5) {
+  for (let d = 1.5; d < len - 1; d += 4) {
     const t = d / len;
     lerp2(ax, az, bx, bz, t, pylon);
     const baseY = groundHeight(pylon.x, pylon.z);
     const h = deckY - baseY;
-    if (h > 0.05) cyl(0.33, h, M.concrete, pylon.x, baseY + h / 2, pylon.z);
+    if (h > 0.05) cyl(0.40, h, M.concrete, pylon.x, baseY + h / 2, pylon.z);
   }
-  // Cable-stayed spans: tall white pylon + fan cables to the deck either side
-  const spanTops = [];
+  // Cable-stayed spans: portal-frame pylon (twin columns + crossbeams) with
+  // a dense two-plane fan. Lateral unit vector (deck width direction):
+  // (cos angle, -sin angle) in (x, z), matching the rail offsets above.
+  const latX = Math.cos(angle), latZ = -Math.sin(angle);
+  const deckPt = new THREE.Vector3();
+  const topPt = new THREE.Vector3();
   for (const t of cableStayTs) {
     lerp2(ax, az, bx, bz, t, pylon);
     const baseY = groundHeight(pylon.x, pylon.z);
-    const topY = deckY + 5.2;
-    cyl(0.36, topY - baseY, M.white, pylon.x, baseY + (topY - baseY) / 2, pylon.z);
-    spanTops.push({ top: new THREE.Vector3(pylon.x, topY, pylon.z), t });
-  }
-  const deckPt = new THREE.Vector3();
-  for (const { top, t: t0 } of spanTops) {
-    for (const dt of [-0.075, -0.04, 0.04, 0.075]) {
-      lerp2(ax, az, bx, bz, Math.max(0.02, Math.min(0.98, t0 + dt)), deckPt);
-      deckPt.y = deckY;
-      strut(top, deckPt, 0.03, M.cable);
+    const topY = deckY + 8.0;
+    // Twin columns at the deck edges + crossbeams (top + deck level)
+    for (const side of [-1, 1]) {
+      const cx = pylon.x + latX * 0.55 * side, cz = pylon.z + latZ * 0.55 * side;
+      cyl(0.35, topY - baseY, M.white, cx, baseY + (topY - baseY) / 2, cz);
+    }
+    const beamT = box(0.45, 0.5, 2.0, M.white, pylon.x, topY - 0.7, pylon.z);
+    beamT.rotation.y = angle;
+    const beamD = box(0.4, 0.45, 1.9, M.white, pylon.x, deckY + 0.6, pylon.z);
+    beamD.rotation.y = angle;
+    cyl(0.37, 0.35, M.steelDark, pylon.x, topY + 0.1, pylon.z); // cap
+    // Fan: from two pylon heights down to four deck stations either side,
+    // in both cable planes (one per column). 12 cables per pylon.
+    for (const side of [-1, 1]) {
+      for (const [pylonH, stations] of [[7.0, [-0.06, -0.12, 0.06, 0.12]], [4.5, [-0.06, 0.06]]]) {
+        topPt.set(pylon.x + latX * 0.55 * side, deckY + pylonH, pylon.z + latZ * 0.55 * side);
+        for (const dt of stations) {
+          lerp2(ax, az, bx, bz, Math.max(0.02, Math.min(0.98, t + dt)), deckPt);
+          deckPt.set(deckPt.x + latX * 0.65 * side, deckY + 0.1, deckPt.z + latZ * 0.65 * side);
+          strut(topPt, deckPt, 0.10, M.cable);
+        }
+      }
     }
   }
   // Deck lamps
@@ -169,43 +232,97 @@ function buildDeck(ax, az, bx, bz, cableStayTs) {
   return len;
 }
 
+/** Artificial island that reads as an island, not a flat slab: a sand
+ * reclamation rim (wider, low, pale against the sea) + a main concrete
+ * platform + a low green mound. Base bottom sits below the waterline, so
+ * no floating gap. Returns the platform top y (0.6) for structures. */
+function buildIsland(cx, cz, w, d) {
+  box(w + 0.7, 0.3, d + 0.7, M.sand, cx, 0.12, cz); // rim, top 0.27
+  box(w, 0.5, d, M.concrete, cx, 0.35, cz); // platform, top 0.6
+  const mound = new THREE.Mesh(G.sphere, M.islandGreen);
+  mound.scale.set(w * 0.28, 0.22, d * 0.28);
+  mound.position.set(cx - w * 0.22, 0.62, cz + d * 0.2);
+  landmarksGroup.add(mound);
+  return 0.6;
+}
+
+/** Immersed-tunnel portal: tall concrete frame with a dark mouth (a hole,
+ * not a wall), amber lamps and a striped cap, facing along `angle`
+ * (the tunnel direction). 1.8 tall ≈ 17 px at the default camera, so the
+ * gap between the two portals reads as a tunnel, not a broken bridge. */
+function buildPortal(px, pz, angle) {
+  const g = new THREE.Group();
+  g.position.set(px, 0, pz);
+  g.rotation.y = angle;
+  landmarksGroup.add(g);
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(G.box, M.concrete);
+    post.scale.set(0.35, 1.8, 0.9);
+    post.position.set(side * 0.65, 0.9, 0);
+    g.add(post);
+  }
+  const beam = new THREE.Mesh(G.box, M.concrete);
+  beam.scale.set(1.65, 0.45, 0.9);
+  beam.position.set(0, 1.85, 0);
+  g.add(beam);
+  const stripe = new THREE.Mesh(G.box, M.craneYellow);
+  stripe.scale.set(1.7, 0.12, 0.95);
+  stripe.position.set(0, 2.12, 0);
+  g.add(stripe);
+  const mouth = new THREE.Mesh(G.box, M.tunnelMouth);
+  mouth.scale.set(0.95, 1.35, 0.12);
+  mouth.position.set(0, 0.68, 0.42);
+  g.add(mouth);
+  for (const side of [-1, 1]) {
+    const lamp = new THREE.Mesh(G.sphere, M.lamp);
+    lamp.scale.setScalar(0.12);
+    lamp.position.set(side * 0.65, 2.25, 0);
+    g.add(lamp);
+  }
+}
+
 function buildBridge() {
   // HKBCF — Hong Kong boundary-crossing artificial island, east of the
-  // airport platform, in the sea (terrainHeight -0.25 there).
-  box(1.8, 0.3, 1.4, M.concrete, -5.6, 0.15, -1.4);
-  box(1.1, 0.5, 0.8, M.white, -5.6, 0.55, -1.4); // boundary-crossing building
-  box(1.2, 0.08, 0.9, M.steelDark, -5.6, 0.84, -1.4);
+  // airport platform, in the sea (terrainHeight -0.26 there).
+  const hkTop = buildIsland(-5.7, -1.8, 2.0, 1.6);
+  box(1.1, 0.5, 0.8, M.white, -5.7, hkTop + 0.25, -1.8); // boundary-crossing building
+  box(1.2, 0.08, 0.9, M.steelDark, -5.7, hkTop + 0.54, -1.8);
   // Short stub deck joining HKBCF to the airport platform's east edge.
-  buildDeck(-5.6, -1.4, -6.4, -1.5, []);
+  buildDeck(-5.7, -1.8, -7.0, -2.4, []);
   // Immersed tunnel (real: 6.7 km, eastern section, under the shipping
   // channel south of the airport): deliberately NO deck — the road dives
   // at HKBCF and resurfaces at the western artificial island. Portal
-  // markers at both ends so the gap reads as a tunnel, not a broken bridge.
-  for (const [px, pz] of [[-5.9, -1.3], [-10.7, -0.3]]) {
-    box(0.5, 0.7, 0.9, M.concrete, px, 0.35, pz);
-    box(0.56, 0.12, 0.96, M.steelDark, px, 0.75, pz);
-  }
+  // frames at both ends so the gap reads as a tunnel, not a broken bridge.
+  // Tunnel overall (-5.7,-1.8) -> (-11.8,-2.3): 6.1 u (~7.3 km).
+  const tunnelAngle = Math.atan2(-11.8 - -5.7, -2.3 - -1.8);
+  buildPortal(-7.1, -2.0, tunnelAngle);
+  buildPortal(-10.4, -2.28, tunnelAngle + Math.PI);
   // Western artificial island (tunnel -> bridge transition), in the sea
-  // just NW of Lantau (terrainHeight -0.22 there).
-  box(1.6, 0.3, 1.2, M.concrete, -11, 0.15, -0.2);
+  // just NW of Lantau (terrainHeight -0.23 there).
+  const westTop = buildIsland(-11.8, -2.3, 2.0, 1.6);
+  box(0.9, 0.45, 0.7, M.white, -11.8, westTop + 0.22, -2.3); // transition building
+  box(1.0, 0.07, 0.8, M.steelDark, -11.8, westTop + 0.48, -2.3);
   // Main bridge: western artificial island -> Zhuhai-Macau terminus island.
-  // 16.6 units (~20 km at game scale; the real western bridge section is
+  // 19.9 units (~24 km at game scale; the real western bridge section is
   // 22.9 km). Three cable-stayed spans, as on the real main bridge.
-  buildDeck(-11, -0.2, -25, 8.8, [0.3, 0.55, 0.8]);
+  buildDeck(-11.8, -2.3, -26.2, 11.5, [0.3, 0.55, 0.8]);
   // Terminus island — ONE shared island (real: ~1,930 x 930 m, Zhuhai port
-  // north half, Macau port south half), on the mask's Zhuhai coast.
-  // Slab rides slightly above the coastal terrain (0.26..0.6 there).
-  box(2.6, 0.35, 2.2, M.concrete, -25, 0.5, 8.8);
-  box(1.6, 0.6, 0.8, M.white, -25, 1.05, 8.35); // Zhuhai port (north half)
-  box(1.6, 0.3, 0.8, M.glass, -25, 1.1, 8.35);
-  box(1.6, 0.6, 0.8, M.white, -25, 1.05, 9.25); // Macau port (south half)
-  box(1.6, 0.3, 0.8, M.glass, -25, 1.1, 9.25);
-  box(2.7, 0.08, 2.3, M.steelDark, -25, 1.39, 8.8);
+  // north half, Macau port south half), on the field-land of the Zhuhai
+  // coast (terrainHeight 0.27 there; the satellite Zhuhai/Macau anchors
+  // sit ~1.5 u SW, in the field's shore flats).
+  const termTop = buildIsland(-26.2, 11.5, 2.6, 2.2);
+  box(1.6, 0.6, 0.8, M.white, -26.2, termTop + 0.3, 11.05); // Zhuhai port (north half)
+  box(1.6, 0.3, 0.8, M.glass, -26.2, termTop + 0.35, 11.05);
+  box(1.6, 0.6, 0.8, M.white, -26.2, termTop + 0.3, 11.95); // Macau port (south half)
+  box(1.6, 0.3, 0.8, M.glass, -26.2, termTop + 0.35, 11.95);
+  box(2.7, 0.08, 2.3, M.steelDark, -26.2, termTop + 0.64, 11.5);
   // Link-road stubs on land (real Zhuhai Link Road 13.4 km; in-game they
-  // run a few units into Zhuhai / Macau and stop — the rest is off-map).
-  // Kept short so the 1.1 deck clears the rising inland terrain.
-  buildDeck(-25, 8.8, -28.5, 7.2, []); // to Zhuhai / Gongbei (NW)
-  buildDeck(-25, 8.8, -30, 12, []); // to Macau (S)
+  // run a few units onto Zhuhai / Macau and stop — the rest is off-map).
+  // Zhuhai stub runs NW onto rising ground (0.37 at the end, deck 1.1
+  // clears it). Macau stub runs SW across a 2-unit sea gap onto Macau
+  // land (0.45 at the end; the old stub ended in the sea at (-30,12)).
+  buildDeck(-26.2, 11.5, -28.2, 9.5, []); // to Zhuhai / Gongbei (NW)
+  buildDeck(-26.2, 11.5, -31.0, 14.3, []); // to Macau (SW)
 }
 
 // ==================== CONTAINER PORT ====================
@@ -254,15 +371,20 @@ function buildPort() {
 // Real HKIA: reclaimed island north of Lantau, two parallel runways
 // 07L/25R + 07R/25L, each 3,800 m, on 071/251 deg true (ENE-WSW).
 // At 1.2 km/unit: runway 3.2 units, heading 19 deg north of east ->
-// rotation.y = 0.332 rad. Runway separation 1.5 units (real ~1.6 km).
-// Platform centre (-8.5, -1.8): the mask's island cluster north of
-// Lantau (x -9..-6, z -1..0), moved a touch north so a real sea channel
-// (~0.6 u) stays open between the platform and Lantau's north shore;
-// the whole footprint is sea in the height field (terrainHeight
-// -0.10..-0.30, verified). Runway strips are drawn wide (0.45 u; the
-// real 60 m width would be 0.05 u and invisible) — a readability
-// exaggeration, like the peaks' vertical x4.
-const AIRPORT_CENTRE = { x: -8.5, z: -1.8 };
+// rotation.y = 0.332 rad. Runway separation 1.5 units (real ~1.15 u;
+// 1.5 keeps the terminal + parked plane clear of the strips —
+// readability exaggeration, like the 0.45 u strip width vs the real
+// 0.05 u). Platform centre (-9.6, -2.5): re-derived round 4 from the
+// satellite texture (warp-forward + local Jacobian, bias-corrected;
+// the round-3 centre (-8.5,-1.8) sat ~1.3 u SE of the texture island
+// and its south runway ran 0.5 u off the Lantau shore). The whole
+// footprint is sea in the height field (terrainHeight -0.19..-0.30,
+// verified, including all four corners of the rotated platform).
+// The platform is rotated to the runway heading (the real island's long
+// axis IS the runway direction) and sits on a wider dark base rim, so
+// the island reads as a dark reclaimed platform against the sea — the
+// one thing round-3 live verification called credible, kept here.
+const AIRPORT_CENTRE = { x: -9.6, z: -2.5 };
 const RUNWAY_ANGLE = 0.332; // 071 deg true: 19 deg north of east
 const RUNWAY_LEN = 3.2; // 3,800 m at 1.2 km/unit
 const RUNWAY_SEP = 1.5;
@@ -308,9 +430,19 @@ function buildRunway(cx, cz) {
 
 function buildAirport() {
   const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
-  // Reclaimed-land platform in the sea north of Lantau (top y = 0.30,
-  // clear of the seabed at -0.10..-0.30 underneath).
-  box(4.6, 0.3, 2.6, M.concrete, cx, 0.15, cz);
+  // Reclaimed-land platform in the sea north of Lantau, rotated to the
+  // runway heading: dark base rim (4.8 x 2.8, top 0.20) wider than the
+  // pale concrete platform (4.4 x 2.4, top 0.30), so the island reads as
+  // a dark reclaimed platform against the sea. Both sit clear of the
+  // seabed at -0.19..-0.30 underneath; the rim's bottom (-0.05) is below
+  // the waterline, so no floating gap.
+  const rim = box(4.8, 0.25, 2.8, M.steelDark, cx, 0.075, cz);
+  rim.rotation.y = RUNWAY_ANGLE;
+  const plat = box(4.4, 0.3, 2.4, M.concrete, cx, 0.15, cz);
+  plat.rotation.y = RUNWAY_ANGLE;
+  // Apron slab under the terminal, between the runways.
+  const apron = box(2.2, 0.06, 1.0, M.asphalt, cx, 0.33, cz);
+  apron.rotation.y = RUNWAY_ANGLE;
   // Two parallel runways, offset perpendicular to the runway axis.
   // Axis u = (cos19, -sin19) = (0.946, -0.326); south perpendicular
   // (0.326, 0.946), so the north runway is centre - 0.75 * perp.
@@ -375,29 +507,104 @@ function makeBoat(mat, len = 1.2) {
   return g;
 }
 
+// ---------- Airliner (round 4 rebuild) ----------
+// A real airliner, not a white blob: tapered nose and tail cones on a
+// constant-section fuselage, swept TAPERED wings (real planform via
+// ExtrudeGeometry, 30 deg sweep) with slight dihedral and winglets,
+// swept tailplane, vertical fin in airline livery, two engines slung
+// under the wings, dark windshield, green cheatline.
+// Proportions at scale 1 (per the brief): fuselage length 2.05 ≈ 3x the
+// 0.67 root chord; wingspan 2.0 ≈ fuselage length. The flying plane uses
+// scale 2.0 (length 4.1, span 4.0, ~40 px at the 121-unit default
+// camera — a true-scale 747 would be 0.06 u, sub-pixel); the parked
+// plane keeps scale 0.45. Forward is +X, as updateLandmarks assumes.
+/** Swept tapered wing planform, extruded thin. (x = chordwise, +fwd;
+ *  y = spanwise out, sign picks the side.) Root chord 0.67, tip 0.34. */
+function makeWingGeometry(halfSpan, rootLE, rootTE, tipLE, tipTE, sign, thickness) {
+  const s = new THREE.Shape();
+  s.moveTo(rootLE, 0);
+  s.lineTo(rootTE, 0);
+  s.lineTo(tipTE, sign * halfSpan);
+  s.lineTo(tipLE, sign * halfSpan);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: thickness, bevelEnabled: false });
+  g.rotateX(-Math.PI / 2); // shape +Y (span) -> -Z for sign +1, thickness -> +Y
+  g.translate(0, -thickness / 2, 0);
+  return g;
+}
+
 function makePlane(mat, scale = 1) {
   const g = new THREE.Group();
-  const fus = new THREE.Mesh(G.cyl, mat);
+  // Fuselage: constant section + tapered nose + tapered tail cone.
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 1.35, 12), mat);
   fus.rotation.z = Math.PI / 2;
-  fus.scale.set(0.22 * scale, 1.6 * scale, 0.22 * scale);
   g.add(fus);
-  const nose = new THREE.Mesh(G.cone, mat);
-  nose.rotation.z = -Math.PI / 2;
-  nose.scale.set(0.22 * scale, 0.4 * scale, 0.22 * scale);
-  nose.position.x = 1.0 * scale;
+  const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.11, 0.35, 12), mat);
+  nose.rotation.z = -Math.PI / 2; // small end forward (+X)
+  nose.position.x = 0.85;
   g.add(nose);
-  const wing = new THREE.Mesh(G.box, mat);
-  wing.scale.set(0.5 * scale, 0.05 * scale, 2.2 * scale);
-  wing.position.set(0.1 * scale, 0, 0);
-  g.add(wing);
-  const tail = new THREE.Mesh(G.box, mat);
-  tail.scale.set(0.4 * scale, 0.05 * scale, 0.9 * scale);
-  tail.position.set(-0.7 * scale, 0.08 * scale, 0);
-  g.add(tail);
-  const fin = new THREE.Mesh(G.box, mat);
-  fin.scale.set(0.35 * scale, 0.45 * scale, 0.05 * scale);
-  fin.position.set(-0.7 * scale, 0.25 * scale, 0);
+  const tailCone = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.11, 0.35, 12), mat);
+  tailCone.rotation.z = Math.PI / 2; // small end aft (-X)
+  tailCone.position.x = -0.85;
+  g.add(tailCone);
+  // Dark windshield on the nose.
+  const shield = new THREE.Mesh(G.box, M.windshield);
+  shield.scale.set(0.10, 0.05, 0.15);
+  shield.position.set(0.68, 0.075, 0);
+  shield.rotation.z = -0.35;
+  g.add(shield);
+  // Green cheatline along both flanks (Cathay livery).
+  for (const side of [-1, 1]) {
+    const stripe = new THREE.Mesh(G.box, M.liveryGreen);
+    stripe.scale.set(1.45, 0.035, 0.012);
+    stripe.position.set(0.05, 0.01, side * 0.108);
+    g.add(stripe);
+  }
+  // Main wings: swept, tapered, slight dihedral, winglets.
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(makeWingGeometry(1.0, 0.30, -0.37, -0.28, -0.62, side, 0.035), mat);
+    wing.position.set(0.05, -0.03, 0);
+    wing.rotation.x = side * 0.10; // dihedral: tips rise
+    g.add(wing);
+    const winglet = new THREE.Mesh(G.box, M.liveryGreen);
+    winglet.scale.set(0.10, 0.16, 0.03);
+    winglet.position.set(-0.40, 0.12, side * 1.0);
+    winglet.rotation.x = side * -0.2;
+    g.add(winglet);
+    // Engine slung under the wing + dark intake + pylon.
+    const nacelle = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.32, 10), mat);
+    nacelle.rotation.z = Math.PI / 2;
+    nacelle.position.set(0.08, -0.14, side * 0.55);
+    g.add(nacelle);
+    const intake = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.03, 10), M.steelDark);
+    intake.rotation.z = Math.PI / 2;
+    intake.position.set(0.25, -0.14, side * 0.55);
+    g.add(intake);
+    const pylon = new THREE.Mesh(G.box, mat);
+    pylon.scale.set(0.08, 0.09, 0.05);
+    pylon.position.set(0.08, -0.08, side * 0.55);
+    g.add(pylon);
+  }
+  // Tailplane: smaller swept tapered wings at the tail, slight dihedral.
+  for (const side of [-1, 1]) {
+    const tail = new THREE.Mesh(makeWingGeometry(0.45, 0.12, -0.16, -0.10, -0.25, side, 0.03), mat);
+    tail.position.set(-0.80, 0.06, 0);
+    tail.rotation.x = side * 0.08;
+    g.add(tail);
+  }
+  // Vertical fin: swept, in airline green (the livery read).
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0.10, 0);
+  finShape.lineTo(-0.22, 0);
+  finShape.lineTo(-0.34, 0.42);
+  finShape.lineTo(-0.14, 0.42);
+  finShape.closePath();
+  const finGeom = new THREE.ExtrudeGeometry(finShape, { depth: 0.04, bevelEnabled: false });
+  finGeom.translate(0, 0, -0.02);
+  const fin = new THREE.Mesh(finGeom, M.liveryGreen);
+  fin.position.set(-0.78, 0.05, 0);
   g.add(fin);
+  g.scale.setScalar(scale);
   return g;
 }
 
@@ -437,8 +644,10 @@ export function initLandmarks() {
   // Speedboat circling south of Hong Kong Island
   addBoat(M.hullWhite, 1.0, [[2, 5.5], [6, 4.5], [6, 7], [2, 7]], 0.9, 0.1);
 
-  // Airliner on a holding / approach pattern around the airport
-  plane = makePlane(M.hullWhite, 1.4);
+  // Airliner on a holding / approach pattern around the airport.
+  // Scale 2.0: fuselage 4.1 u, wingspan 4.1 u — ~40 px at the 121-unit
+  // default camera, so the silhouette + green livery read as a plane.
+  plane = makePlane(M.hullWhite, 2.0);
   plane.rotation.order = 'YXZ'; // yaw, then bank into the turn
   const lamp = new THREE.Mesh(G.sphere, M.lamp);
   lamp.scale.setScalar(0.12);
@@ -471,8 +680,8 @@ export function updateLandmarks(dt) {
     b.mesh.rotation.z = Math.sin(clock * 1.8 + nz) * 0.02;
   }
 
-  // Plane: elliptical holding circle, low (2.5) on the south approach leg,
-  // climbing to 7 on the north leg, banked into the turn
+  // Plane: elliptical holding circle, low (2.5) on the north leg,
+  // climbing to 7 on the south leg, banked into the turn
   if (plane) {
     planeAngle += dt * 0.11;
     const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
