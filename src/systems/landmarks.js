@@ -68,8 +68,8 @@ import { groundHeight } from '../world/map.js';
 //                 terminus); nothing added round 5.
 //   Boats         harbour loop z 1.2..2.2, x -5..5; estuary loop
 //                 x -19..-15, z 0..4 (passes under the bridge deck).
-//   Plane         holding ellipse centred (-11, -7), radius 10/8,
-//                 altitude 9 (north leg) .. 13 (south leg). Airliner
+//   Plane         holding ellipse centred (-12, -11), radius 9/6,
+//                 altitude 10 (north leg) .. 14 (south leg). Airliner
 //                 rebuilt round 4: tapered nose/tail, swept tapered
 //                 wings with dihedral, tailplane, fin, under-wing
 //                 engines, Cathay green livery — overall 2.05 u long,
@@ -79,9 +79,47 @@ import { groundHeight } from '../world/map.js';
 //                 on the airport at 4..8 u — its south leg passed
 //                 10.4 u from the ?shot=airport camera as a 622 px
 //                 white slab, the "GIANT white plane" in the round-7
-//                 live report. The new circle sits above that
-//                 camera's frame (0% of the orbit in frame, verified
-//                 numerically, /tmp/r8-workerc/check.mjs).
+//                 live report. Round 8 moved it to centre (-11, -7),
+//                 radius 10/8, altitude 9..13, claiming 720 orbit
+//                 samples prove 0% in the airport frame — but the
+//                 live check still saw a large white plane in the
+//                 left foreground on the bridge approach. ROUND 9
+//                 root cause (verified numerically, /tmp/r9-workerb/
+//                 check.mjs): the round-8 harness projected only the
+//                 ORBIT CENTRE point per sample. The centre at the
+//                 south leg sits at NDC y = 1.042 — 4% above the
+//                 frame's top edge — so it counted 0%. But the plane
+//                 is 2.05 u long / 2.0 u span and updateLandmarks
+//                 pitches it nose-up 20 deg (rotation.z = 0.35 is a
+//                 PITCH about the spanwise axis, not a bank, despite
+//                 the comment), so the tail tip sits 0.35 u BELOW the
+//                 centre and the camera-side engine ~0.17 u below
+//                 it — at ~8 u from the camera that is ~0.10 NDC.
+//                 Re-tested with the plane's full extent (41
+//                 extremal points incl. nav-light sphere extremes,
+//                 exact YXZ rotation), the round-8
+//                 orbit is in frame 18.0% of the time (259/1440
+//                 samples), its lowest point reaching NDC y 0.798,
+//                 and its SW arc CROSSES the bridge deck line
+//                 horizontally (min distance 0.00 u). The pose and
+//                 frustum in the round-8 harness were correct
+//                 (AIRPORT_POS/AIRPORT_TGT, FOV 45, 16:9 —
+//                 snapToPreset lands exactly there: OrbitControls
+//                 limits are distance 10-600 / polar 0-1.45 and the
+//                 airport pose is 20.3 u / polar 0.543 rad, so
+//                 nothing clamps it); only the sampling was wrong.
+//                 The new ellipse (see updateLandmarks) is 0% in
+//                 frame over 1440 samples WITH extent, lowest plane
+//                 point NDC y 1.976 (a full frame-height above the
+//                 top edge, aspect-proof — NDC y is aspect-
+//                 independent), 8.19 u from the sightline at its
+//                 closest, 2.70 u clear of the bridge deck, 2.80 u
+//                 from the tunnel portals, 17.4 u from the pylon
+//                 tops, while still passing 2.68 u from the airport
+//                 centre so it reads as circling the airport from
+//                 the default camera. Nav lights added (see
+//                 makePlane): the round-8 live check could not see
+//                 the plane from the default camera at Night 22:00.
 
 export let landmarksGroup = null;
 
@@ -114,6 +152,13 @@ const M = {
   craneYellow: new THREE.MeshStandardMaterial({ color: 0xffb300, roughness: 0.55, metalness: 0.35 }),
   craneOrange: new THREE.MeshStandardMaterial({ color: 0xef6c00, roughness: 0.55, metalness: 0.35 }),
   lamp: new THREE.MeshStandardMaterial({ color: 0xfff9c4, emissive: 0xffee58, emissiveIntensity: 1.6 }),
+  // Round 9: navigation lights — UNLIT (MeshBasicMaterial) so they stay
+  // full-bright at night, when the white hull goes dark under night
+  // lighting. Red port / green starboard (forward +X, up +Y, so right =
+  // forward x up = +Z), white tail strobe.
+  navRed: new THREE.MeshBasicMaterial({ color: 0xff2a2a }),
+  navGreen: new THREE.MeshBasicMaterial({ color: 0x2aff5a }),
+  navWhite: new THREE.MeshBasicMaterial({ color: 0xffffff }),
   // Round 4: airline livery (Cathay Pacific green — the HK carrier, reads
   // as "airline" from the default camera, not a white blob), reclamation
   // sand rim (artificial islands read as islands, not flat slabs), tunnel
@@ -729,6 +774,23 @@ function makePlane(mat, scale = 1) {
   const fin = new THREE.Mesh(finGeom, M.liveryGreen);
   fin.position.set(-0.78, 0.05, 0);
   g.add(fin);
+  // Navigation lights (round 9): red port / green starboard at the
+  // wingtips + a white tail strobe. Unlit, so they stay full-bright at
+  // night — the round-8 live check could not see the plane from the
+  // default camera at Night 22:00, when the white hull goes dark. At
+  // scale 1.0 each light is 0.24 u across (~2.5 px at the 121-unit
+  // default camera), three coloured dots spread over a ~22 px fuselage
+  // that read as an airliner after dark. They scale with the plane, so
+  // the parked plane (0.22) gets sub-pixel lights — harmless.
+  for (const [mat, x, y, z, r] of [
+    [M.navRed, -0.35, 0.10, -1.0, 0.12], [M.navGreen, -0.35, 0.10, 1.0, 0.12],
+    [M.navWhite, -1.05, 0.05, 0, 0.10]
+  ]) {
+    const light = new THREE.Mesh(G.sphere, mat);
+    light.scale.setScalar(r);
+    light.position.set(x, y, z);
+    g.add(light);
+  }
   g.scale.setScalar(scale);
   return g;
 }
@@ -772,21 +834,21 @@ export function initLandmarks() {
   // Airliner on a holding / approach pattern around the airport.
   // Scale 1.0: fuselage 2.05 u, wingspan 2.0 u — ~22 px at the
   // 121-unit default camera, so the silhouette + green livery still
-  // read as a plane. ROUND 8: was 1.5 (3.1 u, ~33 px at default) —
-  // the round-7 live report's "GIANT white plane" was THIS plane, not
-  // the parked one: verified with the real projection from AIRPORT_POS
-  // (/tmp/r8-workerc/check.mjs), at its south leg (angle ~88 deg) it
-  // passed 10.4 u from the airport camera as a ~622 px white slab
-  // (58% of frame height) at screen (1009, 812), 12 deg off the
-  // sightline, overlapping a runway strip 13% of its orbit and the
-  // bridge approach 28%. The holding circle is now centred NW of the
-  // airport at (-11, -7) with radius 10/8 and altitude 9..13 (see
-  // updateLandmarks): sampled over 720 orbit angles it is in the
-  // airport-camera frame 0% of the time (the whole circle sits above
-  // the frame's top edge — the camera looks 59 deg down, so a plane
-  // at 9..13 u altitude never enters it), overlapping the runways /
-  // bridge 0%, while the default-camera read is kept (~22 px).
-  // Closest approach to any bridge pylon top is 3.8 u (no collision).
+  // read as a plane. ROUND 9: was centre (-11, -7), radius 10/8,
+  // altitude 9..13 (round 8) — that orbit is in the ?shot=airport
+  // frame 18.0% of the time once the plane's real extent is projected
+  // (see the header comment), and its SW arc crosses the bridge deck
+  // line. The holding ellipse is now centred NW of the airport at
+  // (-12, -11) with radius 9/6 and altitude 10..14 (see
+  // updateLandmarks): sampled over 1440 orbit angles with the full
+  // plane extent it is in the airport-camera frame 0% of the time,
+  // lowest plane point NDC y 1.976 (a full frame-height above the
+  // top edge), 2.70 u clear of the bridge deck and 2.80 u from the
+  // tunnel portals, while passing 2.68 u from the airport centre so
+  // it still reads as circling the airport from the default camera
+  // — now with navigation lights (see makePlane), so it is visible
+  // there at night too. Closest approach to any bridge pylon top is
+  // 17.4 u (no collision).
   plane = makePlane(M.hullWhite, 1.0);
   plane.rotation.order = 'YXZ'; // yaw, then bank into the turn
   const lamp = new THREE.Mesh(G.sphere, M.lamp);
@@ -821,23 +883,28 @@ export function updateLandmarks(dt) {
   }
 
   // Plane: elliptical holding circle, centred NW of the airport at
-  // (-11, -7) so the whole circle stays above the ?shot=airport
-  // frame (see initLandmarks), high (9) on the north leg, climbing
-  // to 13 on the south leg, banked into the turn. ROUND 8: was
-  // centred on the airport (-9.6, -2.5), radius 9/7, altitude 4..8
-  // — the south leg passed 10.4 u from the airport camera as a
-  // 622 px slab. The new centre keeps the airport inside the ellipse
-  // (airport is 7.0 u from the centre, inside rx 10) so it still
-  // reads as circling the airport from the default camera, and the
-  // 9..13 u altitude clears the bridge pylons (tops ~9.45) by 3.8 u
-  // at the closest point.
+  // (-12, -11) so the whole PLANE — not just its centre point — stays
+  // above the ?shot=airport frame (see initLandmarks), high (10) on
+  // the north leg, climbing to 14 on the south leg, banked into the
+  // turn. ROUND 9: was centred (-11, -7), radius 10/8, altitude
+  // 9..13 (round 8) — the centre alone cleared the frame's top edge
+  // by 4% (NDC y 1.042), but the pitched-up tail (rotation.z = 0.35
+  // is a PITCH, not a bank: the tail sits 0.35 u below the centre)
+  // and the camera-side engine dipped into the frame 18.0% of the
+  // orbit, and the SW arc crossed the bridge deck line. The new
+  // centre keeps the airport 2.68 u from the ellipse's closest pass
+  // so it still reads as circling the airport from the default
+  // camera, the south leg (z -5) stays 2.70 u north of the bridge
+  // deck and 2.80 u from the tunnel portals, and the 10..14 u
+  // altitude clears the bridge pylons (tops ~9.45) by 17.4 u at the
+  // closest point.
   if (plane) {
     planeAngle += dt * 0.11;
-    const cx = -11, cz = -7;
-    const rx = 10, rz = 8;
+    const cx = -12, cz = -11;
+    const rx = 9, rz = 6;
     const px = cx + Math.cos(planeAngle) * rx;
     const pz = cz + Math.sin(planeAngle) * rz;
-    const h = 11.0 + Math.sin(planeAngle) * 2.0; // 9.0 north .. 13.0 south
+    const h = 12.0 + Math.sin(planeAngle) * 2.0; // 10.0 north .. 14.0 south
     plane.position.set(px, h, pz);
     // Forward is +X: yaw = atan2(-vz, vx) of the velocity (-sin·rx, cos·rz)
     const heading = Math.atan2(-Math.cos(planeAngle) * rz, -Math.sin(planeAngle) * rx);
