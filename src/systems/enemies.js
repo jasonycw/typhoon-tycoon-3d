@@ -213,18 +213,29 @@ function createSpiralCloudTexture() {
 }
 const spiralCloudTexture = createSpiralCloudTexture();
 
-// ROUND 4 — VOLUMETRIC CLOUD PUFFS: real 3D geometry, not billboards.
-// The round-3 sprite puffs always faced the camera, so from the default
-// ~38°-down view they read as flat discs pasted on the deck — a major
-// reason the storm looked flat. These are low-poly icosahedra with
-// flat-shaded Lambert material, so the existing sun (warm, 2.4, from the
-// west-southwest) lights their tops and shades their undersides: genuine
-// solid cloud lumps with light and shadow. OPAQUE, so they occlude each
-// other and the decks correctly — a solid core, not a stack of
-// transparencies. Three shades so neighbouring puffs don't merge into
-// one white mass.
-const puffMats = [0xffffff, 0xe9eff5, 0xd3dde9].map(color =>
-  new THREE.MeshLambertMaterial({ color, flatShading: true }));
+// ROUND 5 — SOFT WHITE CLOUD (the round-4 puffs read as brown/grey rocks):
+// the diagnosis is in the material/lighting path, not the colours — the
+// three base colours were already near-white. (1) flatShading on
+// IcosahedronGeometry(1,1) gives every triangular face one uniform shade:
+// 80 hard facets = rock. (2) MeshLambertMaterial is pure cosine diffuse,
+// so each facet is either sunlit warm-white (warm sun 0xffd9a8, 2.4, from
+// three-setup.js) or lit only by the hemisphere GROUND colour (0x3d5a3a
+// green-brown, 0.85) + dim ambient — the shadow-side facets render dark
+// olive-brown-grey, and ACES tone mapping (exposure 1.15) crushes that
+// low end further toward brown/grey. (3) At night / in a storm, sky.js
+// applyLighting() dims the sun to 0.12, hemi to 0.22, ambient to 0.18, so
+// the Lambert puffs go near-black. The fix: smooth-shaded spheres (real
+// normals, no facets) in MeshStandardMaterial, roughness 1, with a white
+// emissive lift (0.5) that survives night and storm — the lit side stays
+// white, the shaded side stays pale grey, never brown, never black.
+// Per-storm CLONES of these templates are made in spawnEnemy (below) so
+// the whole storm can fade over HK; the templates themselves are never
+// attached to a mesh.
+const puffMats = [0xffffff, 0xf2f6fa, 0xe6edf4].map(color =>
+  new THREE.MeshStandardMaterial({
+    color, roughness: 1, metalness: 0,
+    emissive: 0xdfe8f2, emissiveIntensity: 0.5
+  }));
 
 // Dark storm shadow: a radial-gradient disc that sits on the sea under the
 // storm (world y ~0.55, above the +0.32 wave crests) and grounds the huge
@@ -258,14 +269,17 @@ const stormShadowMat = new THREE.MeshBasicMaterial({
 });
 // Tall cloud wall: a translucent open cylinder hugging the deck cone, so
 // the storm has a real vertical face from low angles instead of a stack
-// of flat discs. ROUND 4: MeshBasic -> MeshLambert, opacity 0.38 -> 0.55:
-// a Basic wall is uniformly pale from every angle (flat); a Lambert wall
-// is sunlit on one side and shaded on the other, which is the vertical
-// volume cue. Shared material (static opacity; the funnel pulses).
+// of flat discs. ROUND 5: opacity 0.55 -> 0.70 and a white emissive lift
+// (0.45), same brown/grey diagnosis as the puffs — a Lambert wall with no
+// emissive goes dark slate on its shaded side and in storms, which read
+// as a dark band around the storm. With the lift it stays a bright, soft,
+// continuous wall. Per-storm clones are made in spawnEnemy (below) so the
+// wall can fade with the storm over HK.
 const wallGeom = new THREE.CylinderGeometry(1.45, 1.6, 2.0, 48, 1, true);
 const wallMatShared = new THREE.MeshLambertMaterial({
-  color: 0xe9eff5, transparent: true, opacity: 0.55,
-  side: THREE.DoubleSide, depthWrite: false
+  color: 0xe9eff5, transparent: true, opacity: 0.7,
+  side: THREE.DoubleSide, depthWrite: false,
+  emissive: 0xdfe8f2, emissiveIntensity: 0.45
 });
 const hpBarBgMat = new THREE.MeshBasicMaterial({ color: 0x222222, depthTest: false, depthWrite: false });
 const hpBarBgGeom = new THREE.BoxGeometry(0.8, 0.05, 0.06);
@@ -297,7 +311,8 @@ const eyewallGeom = new THREE.TorusGeometry(0.32, 0.20, 12, 40);
 const eyewallWallGeom = new THREE.CylinderGeometry(0.34, 0.46, 1.5, 32, 1, true);
 const eyeWellGeom = new THREE.CylinderGeometry(0.20, 0.20, 1.4, 20, 1, true);
 const texPlaneGeom = new THREE.PlaneGeometry(3.4, 3.4);
-const puffGeom = new THREE.IcosahedronGeometry(1, 1);
+const puffGeom = new THREE.SphereGeometry(1, 16, 12); // ROUND 5: smooth
+// sphere, not the flat-shaded icosahedron — see the puffMats comment above.
 const rainGeom = new THREE.SphereGeometry(0.02, 4, 4);
 
 const deckMatShared = new THREE.MeshBasicMaterial({
@@ -340,6 +355,15 @@ export function spawnEnemy() {
 
   const allTyphoonMats = [];
   const decks = [];
+  // ROUND 5 — over-HK translucency: { mat, base } for every per-storm
+  // material whose opacity is STATIC (animated ones — funnel, eyewall
+  // torus, rainband arms — multiply by e.clarity in their own per-frame
+  // lines in updateEnemies instead). updateEnemies sets
+  // mat.opacity = base * e.clarity every frame, so the whole storm fades
+  // as one over HK and dissolves after crossing. Opaque parts (puff
+  // clones, eyewall wall, eye well) are created transparent:true with
+  // depthWrite:true, so at clarity 1 they look exactly as before.
+  const fadeMats = [];
 
   // --- 5 stacked spiral cloud decks, each tilted slightly and rotating at
   //     its own speed (differential rotation, like a real cyclone).
@@ -353,7 +377,9 @@ export function spawnEnemy() {
     const mat = deckMatShared.clone();
     mat.opacity = deckOpacities[i];
     mat.color.setHex(deckColors[i]);
+    mat._bop = deckOpacities[i];
     allTyphoonMats.push(mat);
+    fadeMats.push({ mat, base: deckOpacities[i] });
     const deck = new THREE.Mesh(deckGeoms[i], mat);
     deck.rotation.x = -Math.PI / 2 + (Math.random() - 0.5) * 0.06;
     deck.position.y = deckHeights[i];
@@ -382,7 +408,9 @@ export function spawnEnemy() {
     map: typhoonSpriteTexture, transparent: true, opacity: 0.95,
     side: THREE.DoubleSide, depthWrite: false
   });
+  faceMat._bop = 0.95;
   allTyphoonMats.push(faceMat);
+  fadeMats.push({ mat: faceMat, base: 0.95 });
   const facePlane = new THREE.Mesh(texPlaneGeom, faceMat);
   facePlane.rotation.x = -Math.PI / 2;
   facePlane.position.y = 2.30;
@@ -394,7 +422,9 @@ export function spawnEnemy() {
     map: spiralCloudTexture, transparent: true, opacity: 0.9,
     side: THREE.DoubleSide, depthWrite: false
   });
+  spiralMat._bop = 0.9;
   allTyphoonMats.push(spiralMat);
+  fadeMats.push({ mat: spiralMat, base: 0.9 });
   const spiralPlane = new THREE.Mesh(texPlaneGeom, spiralMat);
   spiralPlane.rotation.x = -Math.PI / 2;
   spiralPlane.position.y = 2.14;
@@ -408,7 +438,9 @@ export function spawnEnemy() {
     map: typhoonSpriteTexture, transparent: true, opacity: 0.5,
     side: THREE.DoubleSide, depthWrite: false
   });
+  midFaceMat._bop = 0.5;
   allTyphoonMats.push(midFaceMat);
+  fadeMats.push({ mat: midFaceMat, base: 0.5 });
   const midFace = new THREE.Mesh(texPlaneGeom, midFaceMat);
   midFace.rotation.x = -Math.PI / 2;
   midFace.position.y = 1.05;
@@ -416,23 +448,38 @@ export function spawnEnemy() {
   typhoonGroup.add(midFace);
   decks.push(midFace);
 
-  // --- Volumetric cloud puffs (ROUND 4): solid Lambert icosahedra placed
-  //     ALONG the 6 spiral arms (angle winds with radius, like the canvas
-  //     spiral), at heights 0.25..2.1, so the arms rise out of the deck as
-  //     3D ridges of cloud. Flattened (sy x 0.55) like real stratiform
-  //     cloud lumps; sizes 0.28..0.55 local -> 2.4..4.8 world units at
-  //     full scale. Direct children of the group and orbited by the
-  //     particle loop in updateEnemies — the group itself also rotates,
-  //     so inner puffs lap the outer ones (differential rotation).
-  //     Radii + sizes cap at ~1.8 local, inside the storm shadow disc. ---
+  // --- Volumetric cloud puffs (ROUND 4 geometry, ROUND 5 material): solid
+  //     smooth-shaded Standard spheres placed ALONG the 6 spiral arms
+  //     (angle winds with radius, like the canvas spiral), at heights
+  //     0.25..2.1, so the arms rise out of the deck as 3D ridges of cloud.
+  //     Flattened (sy x 0.55) like real stratiform cloud lumps; sizes
+  //     0.28..0.55 local -> 2.4..4.8 world units at full scale. Direct
+  //     children of the group and orbited by the particle loop in
+  //     updateEnemies — the group itself also rotates, so inner puffs lap
+  //     the outer ones (differential rotation). Radii + sizes cap at
+  //     ~1.8 local, inside the storm shadow disc.
+  //     ROUND 5: per-storm CLONES of the shared puff templates (transparent
+  //     + depthWrite, base opacity 1), so the puffs fade with the rest of
+  //     the storm over HK instead of staying opaque lumps over a faded
+  //     deck. Clones are NOT in sharedEnemyMats, so removeEnemy's traverse
+  //     disposes them with the storm.
   const particleData = [];
+  const puffMatsStorm = puffMats.map(m => {
+    const c = m.clone();
+    c.transparent = true;
+    c.depthWrite = true;
+    c._bop = 1;
+    allTyphoonMats.push(c);
+    fadeMats.push({ mat: c, base: 1 });
+    return c;
+  });
   const puffCount = state.quality === 'low' ? 16 : 26;
   for (let i = 0; i < puffCount; i++) {
     const r = 0.35 + Math.random() * 0.9;
     const arm = Math.floor(Math.random() * 6);
     const theta = (arm / 6) * Math.PI * 2 + Math.log(r / 0.32) / 0.55 + (Math.random() - 0.5) * 0.5;
     const s = 0.28 + Math.random() * 0.27;
-    const puff = new THREE.Mesh(puffGeom, puffMats[Math.floor(Math.random() * puffMats.length)]);
+    const puff = new THREE.Mesh(puffGeom, puffMatsStorm[Math.floor(Math.random() * puffMatsStorm.length)]);
     puff.scale.set(s, s * 0.55, s);
     puff.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
     puff.position.set(Math.cos(theta) * r, 0.25 + Math.random() * 1.85, Math.sin(theta) * r);
@@ -458,14 +505,18 @@ export function spawnEnemy() {
     color: 0xb9c8d8, transparent: true, opacity: 0.30,
     side: THREE.DoubleSide, depthWrite: false
   });
+  innerFunnelMat._bop = 0.30;
   allTyphoonMats.push(innerFunnelMat);
+  fadeMats.push({ mat: innerFunnelMat, base: 0.30 });
   const innerFunnel = new THREE.Mesh(innerFunnelGeom, innerFunnelMat);
   innerFunnel.position.y = -0.7;
   typhoonGroup.add(innerFunnel);
 
   // Spiral band rings hugging the funnel give the column visible twist.
   const bandMat = new THREE.MeshBasicMaterial({ color: 0xe8eef4, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
+  bandMat._bop = 0.3;
   allTyphoonMats.push(bandMat);
+  fadeMats.push({ mat: bandMat, base: 0.3 });
   for (let i = 0; i < 3; i++) {
     const band = new THREE.Mesh(funnelBandGeom, bandMat);
     band.rotation.x = Math.PI / 2;
@@ -487,7 +538,9 @@ export function spawnEnemy() {
   const eyeMat = new THREE.MeshBasicMaterial({
     color: 0x0d1b2e, transparent: true, opacity: 0.95, side: THREE.DoubleSide
   });
+  eyeMat._bop = 0.95;
   allTyphoonMats.push(eyeMat);
+  fadeMats.push({ mat: eyeMat, base: 0.95 });
   const eye = new THREE.Mesh(eyeGeom, eyeMat);
   eye.rotation.x = -Math.PI / 2;
   eye.position.y = 0.92;
@@ -503,13 +556,25 @@ export function spawnEnemy() {
   typhoonGroup.add(eyewall);
 
   // Opaque Lambert eyewall: solid, sunlit on one side, shaded on the other.
-  const eyewallWallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+  // ROUND 5: white emissive lift (0.5) — same brown/grey diagnosis as the
+  // puffs: without it the shaded side reads as a dark band around the eye.
+  // transparent:true + depthWrite:true so it can fade with the storm over
+  // HK while still occluding like a solid wall at clarity 1.
+  const eyewallWallMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff, side: THREE.DoubleSide,
+    emissive: 0xe8eef4, emissiveIntensity: 0.5,
+    transparent: true, depthWrite: true
+  });
+  eyewallWallMat._bop = 1;
   allTyphoonMats.push(eyewallWallMat);
+  fadeMats.push({ mat: eyewallWallMat, base: 1 });
   const eyewallWall = new THREE.Mesh(eyewallWallGeom, eyewallWallMat);
   eyewallWall.position.y = 1.55; // spans 0.80–2.30
   typhoonGroup.add(eyewallWall);
-  const eyeWellMat = new THREE.MeshBasicMaterial({ color: 0x0a1626, side: THREE.DoubleSide });
+  const eyeWellMat = new THREE.MeshBasicMaterial({ color: 0x0a1626, side: THREE.DoubleSide, transparent: true, depthWrite: true });
+  eyeWellMat._bop = 1;
   allTyphoonMats.push(eyeWellMat);
+  fadeMats.push({ mat: eyeWellMat, base: 1 });
   const eyeWell = new THREE.Mesh(eyeWellGeom, eyeWellMat);
   eyeWell.position.y = 1.60; // spans 0.90–2.30, hidden inside the cloud stack
   typhoonGroup.add(eyeWell);
@@ -523,10 +588,25 @@ export function spawnEnemy() {
   // automatically — only its height needs counter-scaling (see
   // updateShadowDisc) so it stays at world y 0.55, above the +0.32 wave
   // crests, while the group scales with HP.
-  const wall = new THREE.Mesh(wallGeom, wallMatShared);
+  // ROUND 5: per-storm clone of the shared wall (see wallMatShared) so it
+  // fades with the storm over HK instead of staying a dark band over a
+  // faded deck. Clone is NOT in sharedEnemyMats, so removeEnemy's
+  // traverse disposes it with the storm.
+  const wallMat = wallMatShared.clone();
+  wallMat._bop = 0.7;
+  allTyphoonMats.push(wallMat);
+  fadeMats.push({ mat: wallMat, base: 0.7 });
+  const wall = new THREE.Mesh(wallGeom, wallMat);
   wall.position.y = 1.05; // spans 0.05..2.05 local
   typhoonGroup.add(wall);
-  const shadowDisc = new THREE.Mesh(stormShadowGeom, stormShadowMat);
+  // ROUND 5: per-storm clone of the shared shadow disc, same reason — the
+  // dark disc on the sea under the storm must fade with it, or the island
+  // stays blacked out under a translucent storm.
+  const shadowDiscMat = stormShadowMat.clone();
+  shadowDiscMat._bop = 0.5;
+  allTyphoonMats.push(shadowDiscMat);
+  fadeMats.push({ mat: shadowDiscMat, base: 0.5 });
+  const shadowDisc = new THREE.Mesh(stormShadowGeom, shadowDiscMat);
   shadowDisc.rotation.x = -Math.PI / 2;
   shadowDisc.scale.setScalar(1.84); // world radius = visual radius x 1.15
   shadowDisc.renderOrder = -1; // draw before the other transparent storm parts
@@ -564,7 +644,9 @@ export function spawnEnemy() {
     const curve = new THREE.CatmullRomCurve3(pts);
     const aMat = new THREE.MeshLambertMaterial({
       color: 0xfafafa, transparent: true, opacity: cfg.opacity,
-      side: THREE.DoubleSide, depthWrite: false
+      side: THREE.DoubleSide, depthWrite: false,
+      emissive: 0xffffff, emissiveIntensity: 0.25 // ROUND 5: same
+      // brown/grey lift as the puffs — thin Lambert tubes go slate in storms
     });
     armMats.push(aMat);
     allTyphoonMats.push(aMat);
@@ -596,7 +678,9 @@ export function spawnEnemy() {
     color: 0x9fc8e8, size: 0.15, transparent: true, opacity: 0.9,
     depthWrite: false, sizeAttenuation: true
   });
+  rainMat._bop = 0.9;
   allTyphoonMats.push(rainMat);
+  fadeMats.push({ mat: rainMat, base: 0.9 });
   const rain = new THREE.Points(rainBufferGeom, rainMat);
   typhoonGroup.add(rain);
 
@@ -634,6 +718,9 @@ export function spawnEnemy() {
     funnelMat,
     armMats,
     allTyphoonMats,
+    fadeMats, // ROUND 5: { mat, base } list, faded by e.clarity (below)
+    clarity: 1, // ROUND 5: 1 = full storm, lower = see-through over HK
+    dissolving: false, // ROUND 5: true once clearedHK — storm fades out
     decks,
     spawnScale: initScale, // full-HP group scale; updateEnemies shrinks toward 60% of this as HP falls
     hpBar: { group: hpBarGroup, bg: hpBg, fill: hpFill },
@@ -723,6 +810,12 @@ export function updateEnemies(dt) {
     }
 
     let spd = e.speed * dt;
+    // ROUND 5: a SPENT storm (clearedHK — it has left the drain zone, so
+    // the HSI drain (gated on clearedHK in the drain block below) has
+    // already stopped) leaves twice as fast. This only shortens the time
+    // a giant cloud sits near HK after its pass; drain, HP and kill
+    // rewards are untouched.
+    if (e.clearedHK) spd *= 2;
     const slowed = e.isSlowed > 0;
     if (slowed) {
       spd *= (1 - e.slowFactor);
@@ -825,6 +918,41 @@ export function updateEnemies(dt) {
       e.clearedHK = true;
     }
 
+    // --- ROUND 5: over-HK translucency + post-crossing dissolve ---
+    // DWELL MECHANISM (for the waves.js year-timer work): a storm homes on
+    // HK every frame (desired = atan2 toward the origin + zero-mean weave;
+    // throughHK freezes the heading at <12 units so it flies straight
+    // through instead of U-turning; clearedHK steers radially outward
+    // after it leaves the drain zone). It still LINGERS because (a) the
+    // drain zone is huge — islandRadius 74.25 + hitRadius, ~80-90 units —
+    // so a storm is "over HK" for ~180 units of travel, and (b) repel
+    // towers push at 40 u/s (config repelForce), FASTER than the storm's
+    // own ~27-40 u/s, while freeze towers halve its speed — a storm gets
+    // bounced around the HK vicinity, re-homing each time, instead of
+    // passing through. (c) After clearing, it used to drift at full size
+    // and full opacity all the way to the map edge (~7 s+ of giant cloud
+    // near HK). The fixes below are visual / post-drain movement ONLY:
+    // the drain itself (gated on clearedHK above), HP, damage and kill
+    // rewards are untouched.
+    //   * Inside the drain zone the whole storm fades to 0.55 clarity, so
+    //     the island shows through it while it drains (visual only).
+    //   * Once the centre has passed HK (throughHK) it fades to 0.45.
+    //   * Once it has cleared the zone (drain over) it dissolves to 0
+    //     and despawns instead of drifting on at full size.
+    if (e.clearedHK && !e.dissolving) e.dissolving = true;
+    const overHK = distToCenter < CONFIG.islandRadius + e.mesh.userData.hitRadius;
+    let clarityTarget = 1;
+    if (e.dissolving) clarityTarget = 0;
+    else if (e.throughHK) clarityTarget = 0.45;
+    else if (overHK) clarityTarget = 0.55;
+    e.clarity += (clarityTarget - e.clarity) * Math.min(1, dt * 1.5);
+    for (const f of e.fadeMats) f.mat.opacity = f.base * e.clarity;
+    e.hpBar.group.visible = e.clarity > 0.05;
+    if (e.dissolving && e.clarity < 0.03) {
+      removeEnemy(i);
+      continue;
+    }
+
     // --- 3D storm animation ---
     // Decks rotate counterclockwise at different speeds (differential rotation)
     for (const deck of e.decks) {
@@ -838,10 +966,10 @@ export function updateEnemies(dt) {
       funnel.rotation.z = Math.sin(state.gameTime * 1.3 + e.wobblePhase) * 0.05;
     }
     // Eyewall pulses with storm intensity
-    e.eyewallMat.opacity = 0.9 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1);
-    e.funnelMat.opacity = 0.38 * (0.3 + hpRatio * 0.7);
+    e.eyewallMat.opacity = 0.9 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1) * e.clarity;
+    e.funnelMat.opacity = 0.38 * (0.3 + hpRatio * 0.7) * e.clarity;
     for (const am of e.armMats) {
-      am.opacity = (am._bop || 0.2) * (0.3 + hpRatio * 0.7);
+      am.opacity = (am._bop || 0.2) * (0.3 + hpRatio * 0.7) * e.clarity;
     }
     // Wind streak particles orbit (differential: inner faster)
     if (e.mesh.userData.particles) {

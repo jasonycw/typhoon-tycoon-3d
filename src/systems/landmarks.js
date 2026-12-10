@@ -50,6 +50,23 @@ import { groundHeight } from '../world/map.js';
 //                 terminal between them + control tower + apron.
 //                 (Real HKIA has had a third runway since Nov 2024; the
 //                 game keeps the classic two-runway layout.)
+//                 ROUND 5: live, only a grey strip showed — no runways.
+//                 Position was NOT the cause (node check vs the real
+//                 terrainHeight(): all 8 strip corners sea, -0.245..-0.302;
+//                 whole platform footprint sea, 375/375 samples, min
+//                 -0.322 max -0.186). The causes were vertical: white
+//                 markings coplanar with the strip top (z-fight), strip
+//                 only 0.05 proud and 0.45 wide in mid-grey asphalt,
+//                 threshold bars overhanging the strip, edge lights off
+//                 the strip, and storm waves (crest ~0.52) washing over
+//                 the old strip top (0.35). Fixed: platform top 0.55,
+//                 strip top 0.645 (0.55 wide, near-black asphalt, white
+//                 edge lines), all markings 0.01 clear of the strip top,
+//                 bars/lights on the strip. See buildRunway/buildAirport.
+//   Bridge        kept as is (round-4 live verification: three grey
+//                 towers, fan cables read well). Tunnel portals +
+//                 artificial islands already exist (HKBCF, west island,
+//                 terminus); nothing added round 5.
 //   Boats         harbour loop z 1.2..2.2, x -5..5; estuary loop
 //                 x -19..-15, z 0..4 (passes under the bridge deck).
 //   Plane         holding circle around the airport, radius 9, altitude
@@ -81,7 +98,7 @@ const M = {
   white: new THREE.MeshStandardMaterial({ color: 0xeceff1, roughness: 0.5, metalness: 0.2 }),
   steelDark: new THREE.MeshStandardMaterial({ color: 0x37474f, roughness: 0.5, metalness: 0.6 }),
   steelLight: new THREE.MeshStandardMaterial({ color: 0x90a4ae, roughness: 0.4, metalness: 0.7 }),
-  asphalt: new THREE.MeshStandardMaterial({ color: 0x37474f, roughness: 0.95, metalness: 0 }),
+  asphalt: new THREE.MeshStandardMaterial({ color: 0x20262b, roughness: 0.95, metalness: 0 }), // ROUND 5: 0x37474f -> near-black so the strips read against the pale concrete platform at 121 units
   runwayMark: new THREE.MeshBasicMaterial({ color: 0xffffff }),
   glass: new THREE.MeshStandardMaterial({ color: 0x4fc3f7, emissive: 0x4fc3f7, emissiveIntensity: 0.5, roughness: 0.2, metalness: 0.4 }),
   hullBlue: new THREE.MeshStandardMaterial({ color: 0x1565c0, roughness: 0.6, metalness: 0.3 }),
@@ -390,38 +407,68 @@ const RUNWAY_LEN = 3.2; // 3,800 m at 1.2 km/unit
 const RUNWAY_SEP = 1.5;
 
 /** One runway: asphalt strip + threshold bars + centreline dashes,
- *  in a group rotated to the real runway heading. */
+ *  in a group rotated to the real runway heading.
+ *  ROUND 5 — why the runways were invisible live (verified, not guessed):
+ *  the POSITION was right (node check against terrainHeight(): all 8 strip
+ *  corners sea, -0.245..-0.302; whole platform footprint sea, 375/375
+ *  samples). The defects were vertical: (1) the white markings sat with
+ *  their bottom face EXACTLY on the strip top (0.35 = 0.35) — coplanar,
+ *  so the dashes/threshold bars z-fought and vanished at distance;
+ *  (2) the strip was only 0.05 proud of the platform and 0.45 wide
+ *  (~4 px at the 121-unit default camera) in mid-grey asphalt; (3) the
+ *  threshold bars (span +-0.30) overhung the 0.45 strip (+-0.225) and the
+ *  edge lights (z +-0.26) sat OFF the strip; (4) storm waves crest
+ *  ~0.52 over the airport (wave ampScale 0.68 calm, x2.45 in a storm,
+ *  sky.js) — above the old strip top 0.35, so the runways were awash
+ *  whenever a storm was near. Fix: everything raised (strip top 0.645,
+ *  markings 0.01 clear of it, platform top 0.55 — above the worst storm
+ *  crest), strip widened to 0.55, bars/lights moved onto the strip, white
+ *  edge lines added so the strip has an outline at distance. Every
+ *  horizontal surface is >= 0.01 clear of the one below it (camera near
+ *  0.5 / far 2200 gives ~0.002 depth resolution at 121 units, so 0.01 is
+ *  ~5x the z-fight threshold); no two visible horizontal faces share a
+ *  height. (Undersides that coincide — e.g. the hall base inside the
+ *  apron slab — face down and are never seen from above the horizon.) */
 function buildRunway(cx, cz) {
   const g = new THREE.Group();
   g.position.set(cx, 0, cz);
   g.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(g);
   const strip = new THREE.Mesh(G.box, M.asphalt);
-  strip.scale.set(RUNWAY_LEN, 0.06, 0.45);
-  strip.position.y = 0.32;
+  strip.scale.set(RUNWAY_LEN, 0.10, 0.55);
+  strip.position.y = 0.595; // spans 0.545..0.645: bottom embedded 0.005
+  // into the platform (no coplanar face), top 0.095 proud of it
   g.add(strip);
-  // Threshold bars at both ends (4 bars each)
+  // Threshold bars at both ends (4 bars each, inside the strip width)
   for (const end of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
       const bar = new THREE.Mesh(G.box, M.runwayMark);
-      bar.scale.set(0.08, 0.02, 0.3);
-      bar.position.set(end * (RUNWAY_LEN / 2 - 0.25), 0.36, -0.15 + i * 0.1);
+      bar.scale.set(0.08, 0.03, 0.12);
+      bar.position.set(end * (RUNWAY_LEN / 2 - 0.25), 0.67, -0.18 + i * 0.12);
       g.add(bar);
     }
   }
-  // Centreline dashes
+  // Centreline dashes (0.01 clear of the strip top 0.645)
   for (let i = 0; i < 7; i++) {
     const dash = new THREE.Mesh(G.box, M.runwayMark);
-    dash.scale.set(0.4, 0.02, 0.07);
-    dash.position.set(-1.2 + i * 0.4, 0.36, 0);
+    dash.scale.set(0.4, 0.03, 0.07);
+    dash.position.set(-1.2 + i * 0.4, 0.67, 0);
     g.add(dash);
   }
-  // Edge lights
+  // Edge lines: long white strips along both runway edges — the outline
+  // that makes the strip read as a runway at 100+ units.
+  for (const side of [-1, 1]) {
+    const edge = new THREE.Mesh(G.box, M.runwayMark);
+    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.05);
+    edge.position.set(0, 0.67, side * 0.245);
+    g.add(edge);
+  }
+  // Edge lights (on the strip now, z +-0.26 inside the 0.275 half-width)
   for (let i = 0; i < 8; i++) {
     for (const side of [-1, 1]) {
       const lamp = new THREE.Mesh(G.sphere, M.lamp);
       lamp.scale.setScalar(0.06);
-      lamp.position.set(-1.4 + i * 0.4, 0.36, side * 0.26);
+      lamp.position.set(-1.4 + i * 0.4, 0.67, side * 0.26);
       g.add(lamp);
     }
   }
@@ -431,17 +478,25 @@ function buildRunway(cx, cz) {
 function buildAirport() {
   const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
   // Reclaimed-land platform in the sea north of Lantau, rotated to the
-  // runway heading: dark base rim (4.8 x 2.8, top 0.20) wider than the
-  // pale concrete platform (4.4 x 2.4, top 0.30), so the island reads as
+  // runway heading: dark base rim (4.8 x 2.8, top 0.35) wider than the
+  // pale concrete platform (4.4 x 2.4, top 0.55), so the island reads as
   // a dark reclaimed platform against the sea. Both sit clear of the
   // seabed at -0.19..-0.30 underneath; the rim's bottom (-0.05) is below
   // the waterline, so no floating gap.
-  const rim = box(4.8, 0.25, 2.8, M.steelDark, cx, 0.075, cz);
+  // ROUND 5 — raised 0.25 (rim top 0.20 -> 0.35, platform top 0.30 ->
+  // 0.55): storm waves crest ~0.52 over the airport (see buildRunway),
+  // so the old platform was awash whenever a storm was near, and the old
+  // apron bottom (0.30) was exactly coplanar with the platform top.
+  // Platform top 0.55 stays above the worst storm crest; every surface
+  // above it is >= 0.01 clear (see buildRunway for the depth math).
+  const rim = box(4.8, 0.40, 2.8, M.steelDark, cx, 0.15, cz);
   rim.rotation.y = RUNWAY_ANGLE;
-  const plat = box(4.4, 0.3, 2.4, M.concrete, cx, 0.15, cz);
+  const plat = box(4.4, 0.3, 2.4, M.concrete, cx, 0.40, cz);
   plat.rotation.y = RUNWAY_ANGLE;
-  // Apron slab under the terminal, between the runways.
-  const apron = box(2.2, 0.06, 1.0, M.asphalt, cx, 0.33, cz);
+  // Apron slab under the terminal, between the runways (0.56..0.62, 0.01
+  // clear of the platform top 0.55; narrowed to 0.9 so it does not
+  // overlap the widened 0.55 runway strips).
+  const apron = box(2.2, 0.06, 0.9, M.asphalt, cx, 0.59, cz);
   apron.rotation.y = RUNWAY_ANGLE;
   // Two parallel runways, offset perpendicular to the runway axis.
   // Axis u = (cos19, -sin19) = (0.946, -0.326); south perpendicular
@@ -457,28 +512,30 @@ function buildAirport() {
   landmarksGroup.add(term);
   const hall = new THREE.Mesh(G.box, M.white);
   hall.scale.set(1.8, 0.8, 0.7);
-  hall.position.y = 0.7;
+  hall.position.y = 0.96; // spans 0.56..1.36: base embedded in the apron
+  // slab (top 0.62), so no coplanar visible face at its foot
   term.add(hall);
   const glass = new THREE.Mesh(G.box, M.glass);
   glass.scale.set(1.6, 0.35, 0.06);
-  glass.position.set(0, 0.75, 0.38);
+  glass.position.set(0, 1.01, 0.38);
   term.add(glass);
   const roof = new THREE.Mesh(G.box, M.steelDark);
   roof.scale.set(1.9, 0.08, 0.8);
-  roof.position.y = 1.14;
+  roof.position.y = 1.41; // spans 1.37..1.45: 0.01 clear of hall top 1.36
   term.add(roof);
   // Control tower: shaft + glass cab + antenna + beacon, east of terminal.
+  // Re-based on the raised platform top (0.55).
   const tx = cx + 1.35 * 0.946, tz = cz - 1.35 * 0.326;
-  cyl(0.26, 1.6, M.white, tx, 1.1, tz);
-  cyl(0.36, 0.4, M.glass, tx, 2.05, tz);
-  cyl(0.03, 0.5, M.steelLight, tx, 2.45, tz);
+  cyl(0.26, 1.6, M.white, tx, 1.36, tz);
+  cyl(0.36, 0.4, M.glass, tx, 2.30, tz);
+  cyl(0.03, 0.5, M.steelLight, tx, 2.70, tz);
   const towerLamp = new THREE.Mesh(G.sphere, M.lamp);
   towerLamp.scale.setScalar(0.08);
-  towerLamp.position.set(tx, 2.73, tz);
+  towerLamp.position.set(tx, 2.98, tz);
   landmarksGroup.add(towerLamp);
   // Parked plane at the terminal's west end, between the runways.
   const parked = makePlane(M.hullWhite, 0.45);
-  parked.position.set(cx - 1.6 * 0.946, 0.32, cz + 1.6 * 0.326);
+  parked.position.set(cx - 1.6 * 0.946, 0.58, cz + 1.6 * 0.326);
   parked.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(parked);
 }
