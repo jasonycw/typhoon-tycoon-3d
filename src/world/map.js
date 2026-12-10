@@ -176,20 +176,37 @@ function smoothstep(a, b, x) {
 // vegetation nearly black under the texture. Sea stops stay near-white so
 // the texture's dark-blue sea shows through where the terrain peeks out
 // of the ocean shader (shallows, seabed at the coast).
+// ROUND-5 ROOT CAUSE (satellite does not read live, /tmp/chain.mjs):
+// the 0.55 floor was still a crush, because EVERYTHING multiplies in
+// LINEAR space and the texture itself is dark (mainland forest is sRGB
+// (48,67,31), linear green 0.057). The chain for a mid-slope mainland
+// texel in Autumn, the worst case — season tint blue 0.35 sRGB = 0.10
+// linear (setHex converts hex to linear) x vertex 0.55 x hillshade 0.7
+// = 0.038 of the texture's blue channel, and the forest texel came out
+// of ACES at sRGB (0.01, 0.12, 0.00): at the 550-unit Region camera
+// ~90% of the pixel's red channel was fog colour, not terrain. The
+// texture was never the problem — the multipliers were. So the floor is
+// now 0.82 and the whole ramp spans only 0.82-0.97: the height ->
+// brightness cue survives as a ~15% variation (valley floors still
+// darker than summits) but no stop can darken the satellite by more
+// than ~18% on its own. (Companion fixes: the season tint is near-white
+// and half-strength in seasons.js, the hillshade clamp is +-0.15, the
+// texture gets a gamma-0.8 lift at load, and the terrain halves its own
+// fog factor — see createMap.)
 const COLOR_STOPS = [
-  [-0.60, 0.82, 0.88, 0.94],
-  [0.00, 0.92, 0.95, 0.98],
-  [0.06, 0.88, 0.88, 0.88],
-  [0.30, 0.78, 0.78, 0.78],
-  [1.00, 0.70, 0.70, 0.70],
-  [2.50, 0.62, 0.62, 0.62],
-  [4.00, 0.56, 0.56, 0.56],
-  [5.00, 0.55, 0.55, 0.55],
-  [6.00, 0.62, 0.62, 0.62],
-  [7.50, 0.72, 0.72, 0.72],
-  [9.00, 0.80, 0.80, 0.80],
-  [12.00, 0.88, 0.88, 0.88],
-  [16.00, 0.92, 0.92, 0.92]
+  [-0.60, 0.90, 0.94, 0.97],
+  [0.00, 0.95, 0.97, 0.99],
+  [0.06, 0.93, 0.93, 0.93],
+  [0.30, 0.90, 0.90, 0.90],
+  [1.00, 0.87, 0.87, 0.87],
+  [2.50, 0.84, 0.84, 0.84],
+  [4.00, 0.82, 0.82, 0.82],
+  [5.00, 0.82, 0.82, 0.82],
+  [6.00, 0.85, 0.85, 0.85],
+  [7.50, 0.89, 0.89, 0.89],
+  [9.00, 0.92, 0.92, 0.92],
+  [12.00, 0.95, 0.95, 0.95],
+  [16.00, 0.97, 0.97, 0.97]
 ];
 
 /** Write the vertex colour for height h into out[0..2]. */
@@ -499,6 +516,63 @@ export function getTerrainMesh() { return terrainMesh; }
 // the pieces meet without gaps.
 let terrainMat = null;
 
+// ---------- satellite texture status (round 5) ----------
+// createMap() loads assets/map-satellite.jpg asynchronously, and until
+// round 5 nothing in the game could tell whether it had arrived: a
+// failed load silently fell back to the flat 0x5a6b62 colour, which reads
+// live as the same dark-green low-poly terrain as a crushed texture.
+// getSatelliteTextureStatus() exposes the loader state (and the image's
+// natural size on success) so the start screen can show it, and the
+// same object is mirrored to window.__TEXSTATUS on every state change
+// for live debugging. The object is mutated in place, never replaced,
+// so a reference held from an earlier read stays current.
+const _satStatus = { state: 'loading', width: 0, height: 0 };
+if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
+export function getSatelliteTextureStatus() { return _satStatus; }
+
+// Gamma lift for the satellite texture (round 5): Esri imagery of
+// vegetated land is dark — mainland forest is ~sRGB (48,67,31), linear
+// green 0.057 — and the old multiplier chain took it to near-black (see
+// the COLOR_STOPS comment). A gamma-0.8 lift on the sRGB bytes (~1.5x on
+// forest mids, ~1.2x on pale urban grey) restores the texture's own
+// contrast before any multiplier touches it. 256-entry LUT, one pass at
+// load; any failure falls back to the unlifted texture, never to nothing.
+const SAT_GAMMA_LUT = (() => {
+  const lut = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.pow(i / 255, 0.8));
+  return lut;
+})();
+
+/** Return a gamma-lifted CanvasTexture of the loaded image, or null. */
+function liftSatelliteTexture(tex) {
+  try {
+    const img = tex.image;
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h);
+    const px = data.data;
+    for (let i = 0; i < px.length; i += 4) {
+      px[i] = SAT_GAMMA_LUT[px[i]];
+      px[i + 1] = SAT_GAMMA_LUT[px[i + 1]];
+      px[i + 2] = SAT_GAMMA_LUT[px[i + 2]];
+    }
+    ctx.putImageData(data, 0, 0);
+    const out = new THREE.CanvasTexture(canvas);
+    out.colorSpace = THREE.SRGBColorSpace;
+    out.anisotropy = 4;
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+
 function axisCoords(min, max, step) {
   const n = Math.round((max - min) / step);
   const pts = [];
@@ -531,17 +605,21 @@ function buildGridGeometry(xs, zs) {
       // be carried by the vertex colours themselves. Each vertex is
       // shaded against its own height 6 units away in each direction
       // (a pure function of x/z, so the local patch and the distant
-      // strips agree exactly on shared edge vertices): crests up to 30%
-      // lighter, valley floors up to 30% darker. Sun- and fog-independent.
+      // strips agree exactly on shared edge vertices): crests up to 15%
+      // lighter, valley floors up to 15% darker. Sun- and fog-independent.
       // 6 units (not 3): the relief wavelengths are ~13 / ~40 units, so a
       // 3-unit baseline barely sees the ridges (mainland h-rMean sd 0.08)
       // while 6 units does (sd 0.25; Taiwan sd 2.43, so it saturates the
-      // clamp there — appropriate for the tallest land). Gain 0.35 puts
-      // the mainland texture at ~9% and saturates Taiwan at the clamp.
+      // clamp there — appropriate for the tallest land). Gain 0.18 / clamp
+      // +-0.15 (round 5; was gain 0.35 / +-0.30): the old +-30% could
+      // multiply the satellite texture by 0.7 on valley floors, and
+      // stacked on the 0.55 vertex floor and the season tint that crushed
+      // some channels to ~0.04 of the texture. The ridge/valley cue
+      // survives at ~5% on the mainland; Taiwan still saturates the clamp.
       // Cost: 4 extra terrainHeight calls per vertex, ~0.2 s at load.
       const rMean = (terrainHeight(x + 6, z) + terrainHeight(x - 6, z)
         + terrainHeight(x, z + 6) + terrainHeight(x, z - 6)) * 0.25;
-      const shade = 1 + Math.max(-0.30, Math.min(0.30, (h - rMean) * 0.35));
+      const shade = 1 + Math.max(-0.15, Math.min(0.15, (h - rMean) * 0.18));
       colors[p - 3] = col[0] * shade;
       colors[p - 2] = col[1] * shade;
       colors[p - 1] = col[2] * shade;
@@ -613,17 +691,43 @@ export function createMap(scene) {
   // texture. They are neutral near-white greys (see COLOR_STOPS), so the
   // satellite colours show through true while the height -> brightness
   // cue and the baked hillshade still read.
+  // Round 5: the loaded image gets a gamma-0.8 lift (see
+  // liftSatelliteTexture) so the dark Esri imagery survives the
+  // multiplier chain, and the terrain material halves its own fog factor
+  // (the fog range itself lives in seasons.js / sky.js, not this file):
+  // at the 550-unit Region camera full fog mixed 25% (Spring) to 40%
+  // (Summer) of flat fog colour into the terrain, and most of a forest
+  // pixel was fog, not texture. Halving keeps the aerial-perspective cue
+  // while the texture dominates the pixel. The fog change is a string
+  // replace on the stock fog chunk — if the chunk ever changes it
+  // silently no-ops and the terrain just gets full fog again.
   terrainMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, vertexColors: true });
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );',
+      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor * 0.5 );'
+    );
+  };
   const tex = new THREE.TextureLoader().load(
     'assets/map-satellite.jpg',
     (t) => {
+      _satStatus.state = 'loaded';
+      if (t.image) {
+        _satStatus.width = t.image.naturalWidth || t.image.width || 0;
+        _satStatus.height = t.image.naturalHeight || t.image.height || 0;
+      }
+      if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
       t.colorSpace = THREE.SRGBColorSpace;
       t.anisotropy = 4;
-      terrainMat.map = t;
+      terrainMat.map = liftSatelliteTexture(t) || t;
       terrainMat.needsUpdate = true;
     },
     undefined,
-    () => { terrainMat.color.setHex(0x5a6b62); }
+    () => {
+      _satStatus.state = 'failed';
+      if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
+      terrainMat.color.setHex(0x5a6b62);
+    }
   );
 
   // Fine local patch: +-20 units at 0.4 steps (raycast target for placement).

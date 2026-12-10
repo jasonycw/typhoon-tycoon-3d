@@ -54,14 +54,19 @@ import { setEnvironment } from '../world/sky.js';
 // it re-colours the whole region without touching map.js). Season colours
 // blend over ~3 s at a year change instead of snapping.
 //
-// TERRAIN TINT STRENGTH (round 4): the round-3 tints were all pale and
-// close together (spring 0xc2e6ae vs winter 0xc9d6e8 differ by ~0.05 per
-// channel), so over the already strongly coloured map texture the seasons
-// barely read — the HUD rotated but the land did not. The round-4 tints
-// are hue-separated (green -> gold -> rust -> cold blue-grey) while every
-// channel stays >= 0.35 and luminance stays >= ~0.65, so the incoming
-// satellite imagery keeps its structure and hue and only shifts
-// seasonally; nothing is crushed to black or bleached to white.
+// TERRAIN TINT STRENGTH (round 5): the round-4 tints were hue-separated
+// (green -> gold -> rust -> cold blue-grey) with every sRGB channel >=
+// 0.35 — but material.color multiplies the texture in LINEAR space, and
+// setHex converts the hex to linear first: Autumn's blue 0.35 sRGB is
+// 0.10 linear, so on a mid-slope vertex (0.55) in a valley (hillshade
+// 0.7) the texture's blue channel was multiplied by 0.038 — the
+// satellite rendered as dark green murk, and at the Region camera most
+// of a forest pixel was fog colour, not terrain (see map.js, /tmp/chain.mjs).
+// The round-5 tints are pale near-whites (every sRGB channel >= 0.80)
+// and are applied at half strength toward white, so the combined tint
+// multiplier stays >= ~0.56 on every channel: the satellite keeps its
+// own colours, and the seasons read through the sky / fog / sun palette
+// and the HUD instead of through the ground.
 //
 // NIGHT READABILITY: at night the sun light becomes pale moonlight
 // (intensity 0.15, never below 0.12 even in a storm), hemisphere 0.30 and
@@ -77,10 +82,10 @@ import { setEnvironment } from '../world/sky.js';
 export const DAY_LENGTH = 48; // seconds per full day/night cycle
 
 export const SEASONS = [
-  { name: 'Spring', icon: '🌸', terrain: 0x9ee08c, skyTop: 0x4a90d8, skyHor: 0xc4e6f2, sun: 0xffe9b8, fog: 0xa8c8d8, hemiSky: 0xcfe0ff, sunI: 1.0, fogNear: 80, fogFar: 2000 },
-  { name: 'Summer', icon: '🌻', terrain: 0xffd98c, skyTop: 0x3a7cc8, skyHor: 0xd8e8e8, sun: 0xfff2cc, fog: 0xb8c8c0, hemiSky: 0xd8e8ff, sunI: 1.05, fogNear: 55, fogFar: 1300 },
-  { name: 'Autumn', icon: '🍂', terrain: 0xe69959, skyTop: 0x4a7ab8, skyHor: 0xf2c890, sun: 0xffd28a, fog: 0xc8b098, hemiSky: 0xffe0b8, sunI: 0.95, fogNear: 70, fogFar: 1700 },
-  { name: 'Winter', icon: '❄️', terrain: 0xb8cceb, skyTop: 0x5a7fb8, skyHor: 0xd0dce8, sun: 0xe8f0ff, fog: 0xb8c8d8, hemiSky: 0xd8e0f0, sunI: 0.85, fogNear: 110, fogFar: 2400 }
+  { name: 'Spring', icon: '🌸', terrain: 0xe2f0d8, skyTop: 0x4a90d8, skyHor: 0xc4e6f2, sun: 0xffe9b8, fog: 0xa8c8d8, hemiSky: 0xcfe0ff, sunI: 1.0, fogNear: 80, fogFar: 2000 },
+  { name: 'Summer', icon: '🌻', terrain: 0xf7ecd2, skyTop: 0x3a7cc8, skyHor: 0xd8e8e8, sun: 0xfff2cc, fog: 0xb8c8c0, hemiSky: 0xd8e8ff, sunI: 1.05, fogNear: 55, fogFar: 1300 },
+  { name: 'Autumn', icon: '🍂', terrain: 0xf3e3cc, skyTop: 0x4a7ab8, skyHor: 0xf2c890, sun: 0xffd28a, fog: 0xc8b098, hemiSky: 0xffe0b8, sunI: 0.95, fogNear: 70, fogFar: 1700 },
+  { name: 'Winter', icon: '❄️', terrain: 0xdde8f2, skyTop: 0x5a7fb8, skyHor: 0xd0dce8, sun: 0xe8f0ff, fog: 0xb8c8d8, hemiSky: 0xd8e0f0, sunI: 0.85, fogNear: 110, fogFar: 2400 }
 ];
 
 // Night palette (shared by all seasons; the season tint fades out at night).
@@ -131,6 +136,8 @@ const _env = {
 };
 // Scratch colour (never allocated in the hot loop).
 const _c1 = new THREE.Color();
+// White target for the half-strength terrain tint (round 5, see below).
+const _WHITE = new THREE.Color(0xffffff);
 
 // HUD cache: read by ui.js, updated in place (no allocation).
 const _hud = {
@@ -375,8 +382,11 @@ export function updateSeasons(dt) {
   setEnvironment(_env);
 
   // --- terrain tint (season only; night darkening comes from the lights) ---
+  // Round 5: applied at half strength toward white (see TERRAIN TINT
+  // STRENGTH above) — the full season colour would crush the satellite
+  // texture's channels in linear space.
   const terrain = getTerrainMesh();
-  if (terrain) terrain.material.color.copy(_cur.terrain);
+  if (terrain) terrain.material.color.copy(_cur.terrain).lerp(_WHITE, 0.5);
 
   // --- city lights fade in with the night ---
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
