@@ -65,14 +65,30 @@ function isBeyondDespawnBounds(x, z) {
 // sits over HK from Year 7 to Year 13" (the state machine itself is
 // fine in game-time: median drain-zone dwell 6.1 s, see the dissolve
 // comment in updateEnemies). The step below recovers the real elapsed
-// time (capped at 1.0 game-second per frame, re-anchored after gaps
-// > 5 s so a pause/resume never banks a jump) and engages ONLY when the
-// tab is actually throttled (wall gap > 0.06 s, i.e. below ~17 fps); at a
-// normal 60 fps it returns dt unchanged, so full-rate play is
-// bit-identical. It also ignores the 0.6 s post-kill slow-mo (game.js
-// local, invisible here) — enemies move at full speed through it, a
-// negligible 0.6 s per kill. towers.js has the same helper for the laser
-// cooldown so fire rate keeps up with wall-paced movement.
+// time (re-anchored after gaps > 5 s so a pause/resume never banks a
+// jump) and engages ONLY when the tab is actually throttled (wall gap >
+// 0.06 s, i.e. below ~17 fps); at a normal 60 fps it returns dt
+// unchanged, so full-rate play is bit-identical. It also ignores the
+// 0.6 s post-kill slow-mo (game.js local, invisible here) — enemies move
+// at full speed through it, a negligible 0.6 s per kill. towers.js has
+// the same helper for the laser cooldown so fire rate keeps up with
+// wall-paced movement.
+//
+// ROUND 7 — the recovery cap is now 5.0 s, not 1.0 s. The 1.0 s cap was
+// the second half of the throttled-tab DPS collapse (see towers.js):
+// at the verification browser's ~2 s/frame the year timer advances 2
+// wall-seconds per frame while enemies only ever moved 1.0, so storms
+// crawled at half wall pace relative to the spawn cadence AND the laser
+// (capped at one shot per frame) fired at a quarter of its full-rate
+// shots-per-year. The > 5 s re-anchor above is the real hitch guard —
+// a tab restore never banks a jump — so the 1.0 cap only ever discarded
+// real time in a sustained slow tab. A 2 s step moves a storm ~54
+// units, which can jump clean over the <12 throughHK point trigger, so
+// updateEnemies now also checks the movement SEGMENT against the
+// 12-unit circle (see below); without it a storm oscillates on HK and
+// drains for the full 25 s backstop (verified in /tmp/r7-sim.mjs:
+// after-noseg variant, median dwell 26 s, game over year 6-7 with the
+// laser killing 48-61% of storms).
 let _lastEnemyWall = -1;
 function gameStep(dt) {
   const now = performance.now();
@@ -81,7 +97,20 @@ function gameStep(dt) {
   _lastEnemyWall = now;
   if (wdt < 0 || wdt > 5) return dt; // first frame / after pause: no catch-up
   if (wdt <= 0.06) return dt; // full-rate tab: use the game's dt exactly
-  return Math.min(wdt * (state.timeScale || 1), 1.0); // throttled: recover real time
+  return Math.min(wdt * (state.timeScale || 1), 5.0); // throttled: recover real time
+}
+
+// Distance from the origin (HK centre) to the segment (x1,z1)->(x2,z2):
+// the round-7 throughHK tunnelling guard (see gameStep above).
+function segDistToOrigin(x1, z1, x2, z2) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const lenSq = dx * dx + dz * dz;
+  let t = lenSq === 0 ? 0 : (-(x1 * dx + z1 * dz)) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const cx = x1 + t * dx;
+  const cz = z1 + t * dz;
+  return Math.hypot(cx, cz);
 }
 
 // ==================== SHARED TYPHOON RESOURCES ====================
@@ -867,10 +896,24 @@ export function updateEnemies(dt) {
       for (const am of e.armMats) am.color.setHex(0xfafafa);
     }
 
+    // ROUND 7: position before the move, for the segment throughHK guard below.
+    const prevX = e.x;
+    const prevZ = e.z;
     e.mesh.position.x += moveX * spd;
     e.mesh.position.z += moveZ * spd;
     e.x = e.mesh.position.x;
     e.z = e.mesh.position.z;
+
+    // ROUND 7 — SEGMENT throughHK GUARD: the point check above (distNow
+    // < 12, before the move) can be jumped clean over when one frame
+    // moves the storm ~54 units (2 s/frame x 27 u/s, now that gameStep
+    // recovers the full wall gap). If the storm's movement segment passed
+    // within 12 units of the centre, it crossed HK — freeze the heading
+    // so it flies straight through instead of U-turning and oscillating
+    // on the centre, draining HSI until the 25 s backstop.
+    if (!e.throughHK && segDistToOrigin(prevX, prevZ, e.x, e.z) < 12) {
+      e.throughHK = true;
+    }
 
     const distToCenter = Math.sqrt(e.x * e.x + e.z * e.z);
     if (distToCenter < minDistToHK) minDistToHK = distToCenter;
@@ -1131,6 +1174,12 @@ export function damageEnemy(enemy, damage) {
   if (enemy.hp <= 0) {
     state.hsi += CONFIG.killRewardHSI;
     state.enemiesKilled++;
+    // ROUND 7 — laser kills only: damageEnemy is called ONLY from
+    // fireLaser (towers.js), never from freeze / repel / land decay /
+    // post-crossing dissolve / map-edge exit, so this counts exactly the
+    // storms the lasers destroyed. Read by the persistent HUD "Laser
+    // kills" counter (ui.js) and the game-over / win stat strings.
+    state.laserKills++;
     spawnExplosion(enemy.x, 2.5, enemy.z, 0xffab00);
     playExplosionSound();
     playHitSound();

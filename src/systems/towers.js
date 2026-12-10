@@ -766,6 +766,21 @@ export function createBuildingMesh(type) {
 // clamped time while storms (now wall-paced) cross in real seconds — the
 // laser would fire fewer shots per pass than at full rate. Engages only
 // below ~17 fps (wall gap > 0.06 s); at 60 fps returns dt unchanged.
+//
+// ROUND 7 — the recovery cap is now 5.0 s, not 1.0 s, and updateTowers
+// fires CATCH-UP shots (see below). The 1.0 s cap was the throttled-tab
+// DPS collapse: at the verification browser's ~2 s/frame the year timer
+// advances 2 wall-seconds per frame while the cooldown only ever
+// recovered 1.0, AND the loop fired at most once per frame — so the
+// laser managed 1 shot per 2 wall-seconds (0.5 shots per game-second)
+// against 2 shots per game-second at full rate, i.e. a quarter of its
+// full-rate shots-per-year. Sim (/tmp/r7-sim.mjs, throttled mode):
+// 1 laser, before fix — 42 beams in the whole game, 5 kills, game over
+// year 6, reproducing the live year 6-7 collapses exactly; after fix —
+// 677 beams, 37 kills, game over year 15. The > 5 s re-anchor above is
+// the real hitch guard, so the 1.0 cap only ever discarded real time in
+// a sustained slow tab. At full rate nothing changes: sdt is dt, the
+// catch-up loop fires exactly one shot, and the cap never engages.
 let _lastTowerWall = -1;
 function towerStep(dt) {
   const now = performance.now();
@@ -774,7 +789,26 @@ function towerStep(dt) {
   _lastTowerWall = now;
   if (wdt < 0 || wdt > 5) return dt; // first frame / after pause: no catch-up
   if (wdt <= 0.06) return dt; // full-rate tab: use the game's dt exactly
-  return Math.min(wdt * (state.timeScale || 1), 1.0); // throttled: recover real time
+  return Math.min(wdt * (state.timeScale || 1), 5.0); // throttled: recover real time
+}
+
+// Weakest storm in range — the round-6 targeting rule (see updateTowers).
+// Factored out so the round-7 catch-up burst can re-acquire after a
+// mid-burst kill instead of firing at a corpse.
+function acquireLaserTarget(t) {
+  let best = null;
+  let lowHp = Infinity;
+  const rangeSq = t.range * t.range;
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const dx = e.x - t.wx;
+    const dz = e.z - t.wz;
+    if (dx * dx + dz * dz < rangeSq && e.hp < lowHp) {
+      lowHp = e.hp;
+      best = e;
+    }
+  }
+  return best;
 }
 
 function fireLaser(tower) {
@@ -849,17 +883,7 @@ export function updateTowers(dt) {
     // threat, not finishing kills.
     let nearest = null;
     if (t.type === 'LaserTower') {
-      let lowHp = Infinity;
-      const rangeSq = t.range * t.range;
-      for (const e of enemies) {
-        if (!e.alive) continue;
-        const dx = e.x - t.wx;
-        const dz = e.z - t.wz;
-        if (dx * dx + dz * dz < rangeSq && e.hp < lowHp) {
-          lowHp = e.hp;
-          nearest = e;
-        }
-      }
+      nearest = acquireLaserTarget(t);
     } else {
       let nearDistSq = t.range * t.range;
       for (const e of enemies) {
@@ -957,8 +981,30 @@ export function updateTowers(dt) {
     }
 
     if (nearest && t.cooldown <= 0) {
-      t.cooldown = getStructConfig(t.type).attackInterval;
-      fireLaser(t);
+      // ROUND 7 — CATCH-UP FIRE (see towerStep above): one frame can span
+      // several attack intervals in a throttled tab, so fire once per
+      // interval elapsed instead of once per frame, or DPS collapses to
+      // 1 shot per frame (0.5 shots/game-second at 2 s/frame vs 2.0 at
+      // full rate). The cooldown remainder is preserved across the burst,
+      // so the long-run rate is exactly attackInterval per shot at any
+      // frame rate; at 60 fps sdt < interval, so this fires exactly one
+      // shot, identical to before. Bounded at 10 shots — the 5 s
+      // re-anchor in towerStep means at most 10 intervals can ever be
+      // owed (5.0 / 0.5); the fallback below guards a future shorter
+      // interval. A kill mid-burst re-acquires the weakest storm still
+      // in range for the next shot.
+      const interval = getStructConfig(t.type).attackInterval;
+      let shots = 0;
+      while (nearest && t.cooldown <= 0 && shots < 10) {
+        t.cooldown += interval;
+        fireLaser(t);
+        shots++;
+        if (nearest && !nearest.alive) {
+          nearest = acquireLaserTarget(t);
+          t.target = nearest;
+        }
+      }
+      if (shots === 10 && t.cooldown <= 0) t.cooldown = interval;
     }
   }
 }

@@ -6,18 +6,29 @@ import { playYearChime } from './audio.js';
 import { getPlayingWallSeconds } from './seasons.js';
 
 function getSpawnInterval(year) {
-  return Math.max(0.3, 0.8 - year * 0.03) + Math.random() * 0.3;
+  // ROUND 7 — spawn-cadence relief (round 6 deliberately skipped this):
+  // base 0.8 -> 1.0, floor 0.3 -> 0.5. The conveyor belt was the other
+  // half of the year 6-7 collapses: at ~0.7 s between spawns vs a ~6 s
+  // drain-zone transit, up to 11 storms sat in the zone at once and HK
+  // was covered ~75% of the time. The relief cuts the concurrent-storm
+  // peak (11 -> 9-10) and stretches each year, so there is breathing
+  // room between waves and more passive income per year. Sim-verified
+  // (/tmp/r7-sim.mjs, 3 seeds, full rate): 1 laser survives to year
+  // 10-11 -> 11-12, 4 lasers to year 17-18 -> 19-20, and a full-tree
+  // build (6 lasers + freeze + university + research) wins all 3 seeds
+  // with final HSI 17.8k-19.5k vs 1.5k-11.0k without the relief.
+  return Math.max(0.5, 1.0 - year * 0.03) + Math.random() * 0.3;
 }
 
 // A year lasts long enough for its typhoons to be spawned AND mostly arrive
 // at Hong Kong inside the year: spawn duration + travel allowance. Travel
 // edge->HK at base speed 27 u/s is 6.1 s (south) to 9.7 s (east), so the
-// allowance is 10 s. Resulting 20-year game: ~497 s (~8.3 min); see
-// /tmp/balance-sim.mjs for the per-year table.
+// allowance is 10 s. Resulting 20-year game: ~574 s (~9.6 min); see
+// /tmp/r7-sim.mjs for the per-year table.
 const TRAVEL_ALLOWANCE = 10; // seconds
 
 function getYearDuration(year, enemiesPerYear) {
-  const maxSpawnInterval = Math.max(0.3, 0.8 - year * 0.03) + 0.3;
+  const maxSpawnInterval = Math.max(0.5, 1.0 - year * 0.03) + 0.3;
   const spawnDuration = Math.max(0, enemiesPerYear - 1) * maxSpawnInterval + 0.5;
   return spawnDuration + TRAVEL_ALLOWANCE;
 }

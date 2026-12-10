@@ -15,6 +15,10 @@ export const state = {
   gameTime: 0,
   year: 0,
   enemiesKilled: 0,
+  laserKills: 0, // round 7: laser kills ONLY (incremented on the laser-kill
+  // path in damageEnemy, which is called only from fireLaser) — shown as
+  // the persistent HUD "Laser kills" counter, separate from enemiesDissipated
+  // (which counts every storm that leaves the board, kills included).
   enemiesDissipated: 0, // round 6: every storm that leaves the board (kill / decay / dissolve / exit)
 
   // Tech tree

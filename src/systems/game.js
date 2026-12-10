@@ -182,6 +182,21 @@ function watchCombat(rawDt) {
 // ==================== GAME LOOP ====================
 function gameLoop() {
   requestAnimationFrame(gameLoop);
+  // AUTO-PAUSE BACKSTOP (round 7): the visibilitychange handler below is
+  // the primary trigger, but the round-6 live check showed the game
+  // advancing ~1 year while hidden before pausing — the event did not
+  // pause the game at hide in that (throttled/headless) browser, while
+  // throttled rAF frames kept running and the wall-clock year timer
+  // (waves.js, fed by the updateSeasons heartbeat) kept consuming
+  // them. So the loop itself checks every frame, BEFORE any simulation
+  // runs: if the document is hidden and the game is playing, pause now.
+  // If rAF is fully stopped while hidden, no frame runs at all and
+  // nothing advances; if throttled frames run, the first one pauses —
+  // either way the hidden interval contributes exactly zero game time,
+  // because updateSeasons only accumulates the playing-wall heartbeat
+  // while phase is 'playing' and updateYears only runs while playing.
+  // No auto-resume: the game stays paused until the player resumes.
+  if (document.hidden && state.phase === 'playing') togglePause();
   // WALL-CLOCK DT (round 6): the old `Math.min(0.05, clock.getDelta())`
   // silently discarded real time whenever a frame took longer than
   // 50 ms, so under a throttled / occluded tab (~1 fps, as the
@@ -284,6 +299,18 @@ gameLoop();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && state.phase === 'playing') togglePause();
 });
+// ROUND 7 backstops for hide paths that do not deliver visibilitychange
+// promptly (headless tab-switch, window minimise): window blur and
+// pagehide pause the same way. All three funnel through the same guard
+// (phase 'playing' only; togglePause() itself is a no-op outside
+// playing/paused), so they cannot fight the pause button, and the
+// in-loop check in gameLoop() above covers even a missed event.
+window.addEventListener('blur', () => {
+  if (state.phase === 'playing') togglePause();
+});
+window.addEventListener('pagehide', () => {
+  if (state.phase === 'playing') togglePause();
+});
 
 // ==================== START / RESTART ====================
 export function startGame() {
@@ -306,6 +333,7 @@ export function startGame() {
   state.year = 0;
   state.enemiesKilled = 0;
   state.enemiesDissipated = 0; // round 6: every storm that leaves the board (see enemies.js removeEnemy)
+  state.laserKills = 0; // round 7: laser kills only (see enemies.js damageEnemy; HUD counter in ui.js)
   state.gameTime = 0;
   state.yearTimer = CONFIG.waveInitDelay;
   state.spawnTimer = 0;

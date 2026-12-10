@@ -38,7 +38,7 @@ export function setStatus(msg, color) {
 }
 
 // ---------- HSI gauge + year timeline (change-checked) ----------
-const _gaugeCache = { hsi: -1, hsiMax: -1, year: -1, enemyCount: -1, powerOutage: null };
+const _gaugeCache = { hsi: -1, hsiMax: -1, year: -1, enemyCount: -1, powerOutage: null, laserKills: -1 };
 function updateGauges() {
   const hsiRounded = Math.round(state.hsi);
   if (hsiRounded !== _gaugeCache.hsi) {
@@ -65,6 +65,34 @@ function updateGauges() {
   if (enemyEl && state.enemyCount !== _gaugeCache.enemyCount) {
     _gaugeCache.enemyCount = state.enemyCount;
     enemyEl.textContent = state.enemyCount;
+  }
+  // ROUND 7 — persistent "Laser kills" counter (state.laserKills, counted
+  // only on the laser-kill path in damageEnemy — not on freeze / repel /
+  // land decay / dissolve / exit, which is what "Typhoons dissipated"
+  // counts). The line is created lazily inside the Typhoons HUD box so
+  // no index.html change is needed; it reuses the .hud-box-sub /
+  // .hud-box-sub-value styles of the Year box. Persistent by design: the
+  // kill toast is a 1.4 s CSS animation, so at the verification browser's
+  // ~2 s/frame it is gone between frames and screenshots mostly miss it
+  // — this counter is the durable record of laser kills instead.
+  if (state.laserKills !== _gaugeCache.laserKills) {
+    _gaugeCache.laserKills = state.laserKills;
+    let killsEl = el('laserKillsValue');
+    if (!killsEl) {
+      const box = document.querySelector('.enemy-box');
+      if (box) {
+        const label = document.createElement('div');
+        label.className = 'hud-box-sub';
+        label.textContent = 'Laser kills';
+        const value = document.createElement('div');
+        value.className = 'hud-box-sub-value';
+        value.id = 'laserKillsValue';
+        box.appendChild(label);
+        box.appendChild(value);
+        killsEl = value;
+      }
+    }
+    if (killsEl) killsEl.textContent = state.laserKills;
   }
   const powerEl = el('powerDisplay');
   if (powerEl && state.powerOutage !== _gaugeCache.powerOutage) {
@@ -354,7 +382,7 @@ export function gameOver() {
   stopBGM();
   showOverlay('gameover');
   document.getElementById('gameoverStat').textContent =
-    `Year ${state.year} | Typhoons dissipated: ${state.enemiesDissipated} | Time: ${Math.floor(state.gameTime)}s`;
+    `Year ${state.year} | Typhoons dissipated: ${state.enemiesDissipated} | Laser kills: ${state.laserKills} | Time: ${Math.floor(state.gameTime)}s`;
   playGameOverSound();
 }
 
@@ -364,7 +392,7 @@ export function winGame() {
   stopBGM();
   showOverlay('winoverlay');
   document.getElementById('winStat').textContent =
-    `Final year: ${state.year} | Typhoons dissipated: ${state.enemiesDissipated} | Final HSI: ${Math.round(state.hsi)}`;
+    `Final year: ${state.year} | Typhoons dissipated: ${state.enemiesDissipated} | Laser kills: ${state.laserKills} | Final HSI: ${Math.round(state.hsi)}`;
   playWinSound();
 }
 
