@@ -104,6 +104,8 @@ canvas { display: block; }
 .hud-box-sub-value { font-size: 15px; font-weight: 700; color: #ffd54f; font-variant-numeric: tabular-nums; }
 .sub-unit { font-size: 11px; color: #7fb8dd; margin-left: 2px; }
 .hsi-value { color: #69f0ae; }
+.season-box { min-width: 118px; }
+.season-box .hud-box-value { font-size: 20px; }
 .hsi-box { min-width: 150px; }
 .hsi-box.low { animation: hsiLowPulse 0.9s ease-in-out infinite; border-color: rgba(255, 82, 82, 0.75); }
 .hsi-box.low .hsi-value { color: #ff5252; }

@@ -3,6 +3,7 @@ import { CONFIG, WIN_YEAR } from '../core/config.js';
 import { stopBGM, playGameOverSound, playWinSound, syncAudioButtons } from './audio.js';
 import { applyQuality } from '../core/three-setup.js';
 import { goPreset } from './camera-controls.js';
+import { getSeasonHudState } from './seasons.js';
 import { WORLD_MIN_X, WORLD_MAX_X, WORLD_MIN_Z, WORLD_MAX_Z } from '../world/map.js';
 import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 
@@ -92,6 +93,31 @@ export function updateBuildButtonStates() {
   });
 }
 
+// ---------- season + time-of-day indicator (change-checked) ----------
+const _seasonCache = { season: '', phase: '', clock: '' };
+function updateSeasonHud() {
+  const s = getSeasonHudState();
+  if (s.seasonName !== _seasonCache.season) {
+    _seasonCache.season = s.seasonName;
+    const iconEl = el('seasonIcon');
+    const nameEl = el('seasonName');
+    if (iconEl) iconEl.textContent = s.seasonIcon;
+    if (nameEl) nameEl.textContent = s.seasonName;
+  }
+  if (s.phaseName !== _seasonCache.phase) {
+    _seasonCache.phase = s.phaseName;
+    const labelEl = el('timeOfDayLabel');
+    const iconEl = el('timeIcon');
+    if (labelEl) labelEl.textContent = s.phaseName;
+    if (iconEl) iconEl.textContent = s.phaseIcon;
+  }
+  if (s.clockLabel !== _seasonCache.clock) {
+    _seasonCache.clock = s.clockLabel;
+    const clockEl = el('clockLabel');
+    if (clockEl) clockEl.textContent = s.clockLabel;
+  }
+}
+
 // ---------- per-frame HUD tick (throttled inside) ----------
 let _hudTimer = 0;
 export function updateHud(dt, enemies, towers, buildings) {
@@ -100,6 +126,7 @@ export function updateHud(dt, enemies, towers, buildings) {
   if (_hudTimer < 0.1) return; // radar + button states at ~10 Hz
   _hudTimer = 0;
   updateBuildButtonStates();
+  updateSeasonHud(); // season / phase / clock, change-checked
   updateRadar(enemies, towers, buildings);
 }
 

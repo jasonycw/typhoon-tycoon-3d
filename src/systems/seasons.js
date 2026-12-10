@@ -1,0 +1,292 @@
+import * as THREE from 'three';
+import { state } from '../core/state.js';
+import { getTerrainMesh, terrainHeight, groundHeight, isSeaAt } from '../world/map.js';
+import { setEnvironment } from '../world/sky.js';
+
+// ==================== SEASONS + DAY/NIGHT ====================
+//
+// One visible day/night cycle every DAY_LENGTH seconds of play, and one
+// season per game year, cycling spring -> summer -> autumn -> winter.
+//
+// TIMING (why 48 s, not one day per year): a game year lasts ~12.6 s in
+// year 1 and ~25 s in later years (see waves.js getYearDuration), so a
+// day-per-year cycle would strobe through night every ~6 s in year 1 and
+// change speed as the game progresses. A fixed 48 s cycle is steady and
+// readable: dawn ~4 s, day ~16 s, dusk ~4 s, night ~24 s, ~10 full days
+// across the 20-year game, and the player sees the sky change within
+// seconds of starting. The cycle runs on real time (rawDt) so slow-mo
+// kills and the 2x speed toggle do not warp it; it freezes while paused.
+//
+// SEASON MAPPING (year -> season, (year - 1) % 4; year 0 / menu = Spring):
+//   years 1, 5, 9, 13, 17  -> Spring   (fresh green)
+//   years 2, 6, 10, 14, 18 -> Summer  (bright, hazy — typhoon season)
+//   years 3, 7, 11, 15, 19 -> Autumn  (warm golden)
+//   years 4, 8, 12, 16, 20 -> Winter  (cooler, drier, paler)
+// Each season is unmistakable: its own sky / fog / sun palette plus a
+// terrain tint applied at runtime through getTerrainMesh().material.color
+// (the terrain material multiplies its map texture by .color, so tinting
+// it re-colours the whole region without touching map.js). Season colours
+// blend over ~3 s at a year change instead of snapping.
+//
+// NIGHT READABILITY: at night the sun light becomes pale moonlight
+// (intensity 0.15, never below 0.12 even in a storm), hemisphere 0.30 and
+// ambient 0.22 (floors 0.22 / 0.18 under storm darkening). Typhoons,
+// laser beams, range rings and HP bars are all MeshBasicMaterial (unlit),
+// towers carry emissive parts, and the HUD is DOM — none of them dim at
+// night. City lights (below) make the night skyline read clearly.
+//
+// PERFORMANCE: one Points draw call per lights layer (two layers share one
+// geometry), no per-frame allocations — every colour / vector below is a
+// preallocated module temp, and setEnvironment() copies into sky.js temps.
+
+export const DAY_LENGTH = 48; // seconds per full day/night cycle
+
+export const SEASONS = [
+  { name: 'Spring', icon: '🌸', terrain: 0xc2e6ae, skyTop: 0x4a90d8, skyHor: 0xc4e6f2, sun: 0xffe9b8, fog: 0xa8c8d8, hemiSky: 0xcfe0ff, sunI: 1.0, fogNear: 80, fogFar: 2000 },
+  { name: 'Summer', icon: '🌻', terrain: 0xffe9b0, skyTop: 0x3a7cc8, skyHor: 0xd8e8e8, sun: 0xfff2cc, fog: 0xb8c8c0, hemiSky: 0xd8e8ff, sunI: 1.05, fogNear: 55, fogFar: 1300 },
+  { name: 'Autumn', icon: '🍂', terrain: 0xe2a860, skyTop: 0x4a7ab8, skyHor: 0xf2c890, sun: 0xffd28a, fog: 0xc8b098, hemiSky: 0xffe0b8, sunI: 0.95, fogNear: 70, fogFar: 1700 },
+  { name: 'Winter', icon: '❄️', terrain: 0xc9d6e8, skyTop: 0x5a7fb8, skyHor: 0xd0dce8, sun: 0xe8f0ff, fog: 0xb8c8d8, hemiSky: 0xd8e0f0, sunI: 0.85, fogNear: 110, fogFar: 2400 }
+];
+
+// Night palette (shared by all seasons; the season tint fades out at night).
+const NIGHT = {
+  skyTop: new THREE.Color(0x0a1226), skyHor: new THREE.Color(0x1c2a44),
+  fog: new THREE.Color(0x0e1626), hemiSky: new THREE.Color(0x1a2440),
+  hemiGround: new THREE.Color(0x0a0f0c), ambient: new THREE.Color(0x2a3648),
+  moon: new THREE.Color(0x9db8e8), moonDisc: new THREE.Color(0xe8eefc)
+};
+const DAY = {
+  hemiGround: new THREE.Color(0x3d5a3a), ambient: new THREE.Color(0x8899bb)
+};
+const DUSK = {
+  skyTop: new THREE.Color(0x6a5a9a), skyHor: new THREE.Color(0xff9a50),
+  fog: new THREE.Color(0xe89868), sunDisc: new THREE.Color(0xff8a3c)
+};
+const SUN_DISC_DAY = new THREE.Color(0xffe9c4);
+
+export function seasonForYear(year) {
+  if (year <= 0) return 0; // menu / pre-start: Spring
+  return (year - 1) % 4;
+}
+
+// ---------- runtime state (module temps: zero per-frame allocation) ----------
+let dayTime = 0; // seconds into the day/night cycle (0 = 06:00 sunrise)
+let _seasonIdx = 0;
+// Smoothed season palette: lerps toward the target season so a year
+// change blends over ~3 s instead of snapping.
+const _cur = {
+  terrain: new THREE.Color(0xc2e6ae), skyTop: new THREE.Color(0x4a90d8),
+  skyHor: new THREE.Color(0xc4e6f2), sun: new THREE.Color(0xffe9b8),
+  fog: new THREE.Color(0xa8c8d8), hemiSky: new THREE.Color(0xcfe0ff),
+  sunI: 1.0, fogNear: 80, fogFar: 2000
+};
+const _env = {
+  sunDir: new THREE.Vector3(0, 0.4, 0.3), sunColor: new THREE.Color(0xffe9b8),
+  sunIntensity: 2.4, hemiSky: new THREE.Color(0xcfe0ff),
+  hemiGround: new THREE.Color(0x3d5a3a), hemiIntensity: 0.85,
+  ambientColor: new THREE.Color(0x8899bb), ambientIntensity: 0.35,
+  skyTop: new THREE.Color(0x4a90d8), skyHor: new THREE.Color(0xc4e6f2),
+  sunDiscColor: new THREE.Color(0xffe9c4), discDir: new THREE.Vector3(0, 0.4, 0.3),
+  fogColor: new THREE.Color(0xa8c8d8), fogNear: 80, fogFar: 2000,
+  nightF: 0, waterSunDir: new THREE.Vector3(0, 0.4, 0.3)
+};
+// Scratch colour (never allocated in the hot loop).
+const _c1 = new THREE.Color();
+
+// HUD cache: read by ui.js, updated in place (no allocation).
+const _hud = {
+  seasonName: 'Spring', seasonIcon: '🌸',
+  phaseName: 'Day', phaseIcon: '☀️', clockLabel: '06:00', nightF: 0
+};
+export function getSeasonHudState() { return _hud; }
+
+function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+// ---------- city lights ----------
+// Own lights layer: two THREE.Points sharing one static geometry — warm
+// core dots (lit windows) plus a larger soft halo. No per-frame work
+// beyond opacity. Positions mirror the city definitions in scenery.js
+// (DISTANT_CITIES + the HK harbour skyline bands) without editing it:
+//   Shenzhen (0,-12)  Guangzhou (-55,-55)  Zhuhai (-31,2)  Taipei (257,-70)
+//   HK Island shore x -5.5..5.5, z 1.9..4.2; Kowloon shore x -3.5..3.5, z -2.4..-0.2
+// Counts: Shenzhen 130, Guangzhou 90, Zhuhai 70, Taipei 110, HK 140 = 540.
+export const CITY_LIGHT_COUNT = 540;
+let _lightsCoreMat = null;
+let _lightsHaloMat = null;
+
+const CITY_LIGHT_DEFS = [
+  { cx: 0, cz: -12, rx: 12, rz: 6, count: 130 },    // Shenzhen
+  { cx: -55, cz: -55, rx: 10, rz: 10, count: 90 },  // Guangzhou
+  { cx: -31, cz: 2, rx: 9, rz: 7, count: 70 },      // Zhuhai / Macau
+  { cx: 257, cz: -70, rx: 5, rz: 14, count: 110 },  // Taipei
+  { hk: true, count: 140 }                           // Hong Kong harbour shores
+];
+
+function sampleCityLights() {
+  const pos = new Float32Array(CITY_LIGHT_COUNT * 3);
+  let i = 0;
+  for (const def of CITY_LIGHT_DEFS) {
+    let placed = 0;
+    let attempts = 0;
+    while (placed < def.count && attempts < def.count * 20) {
+      attempts++;
+      let wx, wz;
+      if (def.hk) {
+        const island = Math.random() < 0.55;
+        wx = island ? -5.5 + Math.random() * 11 : -3.5 + Math.random() * 7;
+        wz = island ? 1.9 + Math.random() * 2.3 : -2.4 + Math.random() * 2.2;
+      } else {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.sqrt(Math.random());
+        wx = def.cx + Math.cos(a) * rr * def.rx;
+        wz = def.cz + Math.sin(a) * rr * def.rz;
+      }
+      if (isSeaAt(wx, wz)) continue;
+      // Window height: 0.15..0.7 above the ground (city towers are 0.12..0.95 tall).
+      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.15 + Math.random() * 0.55;
+      pos[i * 3] = wx;
+      pos[i * 3 + 1] = y;
+      pos[i * 3 + 2] = wz;
+      i++;
+      placed++;
+    }
+  }
+  return { positions: pos, count: i };
+}
+
+export function initSeasons(scene) {
+  const { positions, count } = sampleCityLights();
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
+  _lightsCoreMat = new THREE.PointsMaterial({
+    color: 0xffc46b, size: 0.7, sizeAttenuation: true,
+    transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  _lightsHaloMat = new THREE.PointsMaterial({
+    color: 0xffb84d, size: 2.4, sizeAttenuation: true,
+    transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const core = new THREE.Points(geom, _lightsCoreMat);
+  const halo = new THREE.Points(geom, _lightsHaloMat);
+  core.name = 'cityLights';
+  halo.name = 'cityLightsHalo';
+  core.frustumCulled = false;
+  halo.frustumCulled = false;
+  scene.add(core);
+  scene.add(halo);
+  // Place any shortfall (sea-skipped samples) at the origin, hidden below
+  // the terrain — count is exact in practice, this is just a guard.
+  if (count < CITY_LIGHT_COUNT) {
+    for (let k = count; k < CITY_LIGHT_COUNT; k++) {
+      positions[k * 3 + 1] = -10;
+    }
+    geom.attributes.position.needsUpdate = true;
+  }
+  return count;
+}
+
+/** Restart: back to dawn on a spring morning. Called from startGame(). */
+export function resetSeasons() {
+  dayTime = 0;
+  _seasonIdx = seasonForYear(state.year);
+  const s = SEASONS[_seasonIdx];
+  _cur.terrain.setHex(s.terrain);
+  _cur.skyTop.setHex(s.skyTop);
+  _cur.skyHor.setHex(s.skyHor);
+  _cur.sun.setHex(s.sun);
+  _cur.fog.setHex(s.fog);
+  _cur.hemiSky.setHex(s.hemiSky);
+  _cur.sunI = s.sunI;
+  _cur.fogNear = s.fogNear;
+  _cur.fogFar = s.fogFar;
+}
+
+/** Per-frame tick: advance the cycle, blend the season, push env to sky.js. */
+export function updateSeasons(dt) {
+  if (state.phase === 'paused') return;
+  dayTime += dt;
+
+  // --- season: target palette + slow blend toward it ---
+  const targetIdx = seasonForYear(state.year);
+  if (targetIdx !== _seasonIdx) _seasonIdx = targetIdx;
+  const s = SEASONS[targetIdx];
+  const k = Math.min(1, dt * 0.6); // ~3 s to mostly arrive
+  _cur.terrain.lerp(_c1.setHex(s.terrain), k);
+  _cur.skyTop.lerp(_c1.setHex(s.skyTop), k);
+  _cur.skyHor.lerp(_c1.setHex(s.skyHor), k);
+  _cur.sun.lerp(_c1.setHex(s.sun), k);
+  _cur.fog.lerp(_c1.setHex(s.fog), k);
+  _cur.hemiSky.lerp(_c1.setHex(s.hemiSky), k);
+  _cur.sunI += (s.sunI - _cur.sunI) * k;
+  _cur.fogNear += (s.fogNear - _cur.fogNear) * k;
+  _cur.fogFar += (s.fogFar - _cur.fogFar) * k;
+
+  // --- day/night: t=0 sunrise (06:00), 0.25 noon, 0.5 sunset (18:00), 0.75 midnight ---
+  const t = (dayTime % DAY_LENGTH) / DAY_LENGTH;
+  const ang = t * Math.PI * 2;
+  const sunY = Math.sin(ang) * 0.75; // -0.75..0.75 (sun elevation proxy)
+  _env.sunDir.set(Math.cos(ang), sunY, 0.35).normalize();
+  const dayF = clamp01(sunY * 2.0 + 0.12); // 0 = night, 1 = day
+  const nightF = 1 - dayF;
+  const duskF = sunY > 0 ? clamp01(1 - sunY * 4.5) : 0; // warm glow near the horizon
+  const sunUp = sunY > -0.02;
+
+  // Sun / moon light: day sun 2.4 * season factor, night moonlight 0.15.
+  _env.sunIntensity = sunUp
+    ? 0.15 + (2.4 * _cur.sunI - 0.15) * dayF
+    : 0.15;
+  _env.sunColor.copy(NIGHT.moon).lerp(_cur.sun, dayF);
+  _env.hemiIntensity = 0.30 + (0.85 - 0.30) * dayF;
+  _env.hemiSky.copy(NIGHT.hemiSky).lerp(_cur.hemiSky, dayF);
+  _env.hemiGround.copy(NIGHT.hemiGround).lerp(DAY.hemiGround, dayF);
+  _env.ambientIntensity = 0.22 + (0.35 - 0.22) * dayF;
+  _env.ambientColor.copy(NIGHT.ambient).lerp(DAY.ambient, dayF);
+
+  // Sky + fog: night palette -> season palette by dayF, then dusk warmth.
+  _env.skyTop.copy(NIGHT.skyTop).lerp(_cur.skyTop, dayF);
+  _env.skyHor.copy(NIGHT.skyHor).lerp(_cur.skyHor, dayF);
+  _env.fogColor.copy(NIGHT.fog).lerp(_cur.fog, dayF);
+  if (duskF > 0) {
+    _env.skyTop.lerp(DUSK.skyTop, duskF * 0.6);
+    _env.skyHor.lerp(DUSK.skyHor, duskF);
+    _env.fogColor.lerp(DUSK.fog, duskF * 0.5);
+  }
+  // Sky-dome disc: sun by day, orange near the horizon, moon at night.
+  if (sunUp) {
+    _env.discDir.copy(_env.sunDir);
+    _env.sunDiscColor.copy(SUN_DISC_DAY).lerp(_cur.sun, dayF * 0.5);
+    if (duskF > 0) _env.sunDiscColor.lerp(DUSK.sunDisc, duskF);
+  } else {
+    _env.discDir.copy(_env.sunDir).negate(); // moon opposite the sun
+    _env.sunDiscColor.copy(NIGHT.moonDisc);
+  }
+  _env.waterSunDir.copy(_env.discDir);
+  _env.fogNear = _cur.fogNear;
+  _env.fogFar = _cur.fogFar;
+  _env.nightF = nightF;
+
+  setEnvironment(_env);
+
+  // --- terrain tint (season only; night darkening comes from the lights) ---
+  const terrain = getTerrainMesh();
+  if (terrain) terrain.material.color.copy(_cur.terrain);
+
+  // --- city lights fade in with the night ---
+  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.30;
+
+  // --- HUD cache ---
+  _hud.seasonName = s.name;
+  _hud.seasonIcon = s.icon;
+  _hud.nightF = nightF;
+  if (t < 0.08) { _hud.phaseName = 'Dawn'; _hud.phaseIcon = '🌅'; }
+  else if (t < 0.42) { _hud.phaseName = 'Day'; _hud.phaseIcon = '☀️'; }
+  else if (t < 0.50) { _hud.phaseName = 'Dusk'; _hud.phaseIcon = '🌇'; }
+  else { _hud.phaseName = 'Night'; _hud.phaseIcon = '🌙'; }
+  // Game clock: 06:00 at sunrise, 12:00 noon, 18:00 sunset, 00:00 midnight.
+  // Rounded to the nearest hour (one game-hour = 2 s of play).
+  const hours = (6 + t * 24) % 24;
+  const hh = Math.floor(hours + 0.5) % 24;
+  _hud.clockLabel = `${String(hh).padStart(2, '0')}:00`;
+}

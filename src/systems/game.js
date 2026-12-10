@@ -14,6 +14,7 @@ import { placeDefaultBuildings, updatePlacement, clearPreviewGhost } from './pla
 import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
 import { setStormMood, updateSky, updateLightning } from '../world/sky.js';
+import { initSeasons, updateSeasons, resetSeasons } from './seasons.js';
 import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, cancelTween } from './camera-controls.js';
 import { createMap } from '../world/map.js';
 import { createSky } from '../world/sky.js';
@@ -23,6 +24,7 @@ import { initLandmarks, updateLandmarks } from './landmarks.js';
 // ==================== WORLD INIT ====================
 createMap(scene);
 createSky(scene);
+initSeasons(scene); // seasons + day/night cycle + city lights (src/systems/seasons.js)
 setupScenery();
 initLandmarks(); // src/systems/landmarks.js (landmarks agent's module)
 initCameraControls();
@@ -227,6 +229,7 @@ function gameLoop() {
 
   updateScenery(rawDt);
   updateLandmarks(rawDt);
+  updateSeasons(rawDt); // day/night + season cycle (real time; freezes when paused)
   updateSky(rawDt, clock.elapsedTime);
   updateLightning(rawDt);
   updateStormMood(rawDt);
@@ -273,6 +276,7 @@ export function startGame() {
   state.defaultBuildingsPlaced = false;
   state.sceneryPlaced = false;
   setStormMood(0);
+  resetSeasons(); // back to dawn on a spring morning
 
   clearEffects();
 

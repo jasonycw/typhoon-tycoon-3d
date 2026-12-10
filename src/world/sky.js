@@ -16,12 +16,29 @@ let cloudMat = null;
 const clouds = [];
 const cloudGroup = new THREE.Group();
 let flashLight = null;
+let starMat = null; // night stars (opacity driven by applyLighting)
 
 // Colour stops: [day, storm] — lerped by storm mood 0..1
 const SKY_TOP = [new THREE.Color(0x3f7fd0), new THREE.Color(0x1a2233)];
 const SKY_HORIZON = [new THREE.Color(0xbfe0f2), new THREE.Color(0x4a5568)];
 const FOG_COL = [new THREE.Color(0x9db8cc), new THREE.Color(0x2c3542)];
 const SUN_COL = [new THREE.Color(0xffd9a8), new THREE.Color(0x8a93a8)]; // golden-hour day sun
+// Night water colours (lerped in from the day set by nightF, then stormed).
+const WATER_NIGHT = {
+  deep: new THREE.Color(0x06121f), shallow: new THREE.Color(0x0e3a4a),
+  sky: new THREE.Color(0x2a3a4c), foam: new THREE.Color(0x5a6a78)
+};
+const WATER_STORM = {
+  deep: new THREE.Color(0x0a1c28), shallow: new THREE.Color(0x1d5f6e),
+  sky: new THREE.Color(0x5a6a7a), foam: new THREE.Color(0x9aa8b4)
+};
+const WATER_DAY = {
+  deep: new THREE.Color(0x0d3b52), shallow: new THREE.Color(0x2e9db0),
+  sky: new THREE.Color(0x9dc8e0), foam: new THREE.Color(0xeaf6f8)
+};
+const CLOUD_STORM = new THREE.Color(0x5d6a7d);
+const CLOUD_STORM_EMISSIVE = new THREE.Color(0x4a5568);
+const CLOUD_NIGHT = new THREE.Color(0x1a2233);
 
 function lerpColor(a, b, t, out) {
   out.copy(a).lerp(b, t);
@@ -160,6 +177,29 @@ export function createSky(sceneRef) {
   const sky = new THREE.Mesh(skyGeom, skyMat);
   sky.name = 'skyDome';
   sceneRef.add(sky);
+
+  // --- Night stars: ~500 points on the upper dome, opacity = nightF ---
+  // (one draw call, no per-frame allocation; applyLighting drives opacity).
+  const starCount = 500;
+  const starPos = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const e = Math.asin(Math.random() * 0.98 + 0.02); // elevation 1..80 deg
+    const r = 950;
+    starPos[i * 3] = Math.cos(a) * Math.cos(e) * r;
+    starPos[i * 3 + 1] = Math.sin(e) * r;
+    starPos[i * 3 + 2] = Math.sin(a) * Math.cos(e) * r;
+  }
+  const starGeom = new THREE.BufferGeometry();
+  starGeom.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  starMat = new THREE.PointsMaterial({
+    color: 0xffffff, size: 2.0, sizeAttenuation: false,
+    transparent: true, opacity: 0, depthWrite: false, fog: false
+  });
+  const stars = new THREE.Points(starGeom, starMat);
+  stars.name = 'stars';
+  stars.frustumCulled = false;
+  sceneRef.add(stars);
 
   // --- ONE region-wide ocean (replaces the old 80x80 harbour plane) ---
   // A single 432x270 surface centred on the region (x -169.6..+262.4,
@@ -429,37 +469,124 @@ export function updateSky(dt, time) {
 }
 
 /**
- * Day-to-dusk mood: 0 = clear day, 1 = storm dark.
- * Darkens the sun, sky, fog and hemisphere light as typhoons close in.
+ * SEASONS + DAY/NIGHT ENVIRONMENT (src/systems/seasons.js drives this).
+ *
+ * sky.js owns every light / sky / fog / water uniform, and seasons.js owns
+ * the cycle that computes them. Two inputs combine in applyLighting():
+ *   - _env: the season + day/night base state (setEnvironment, every frame)
+ *   - _storm: the typhoon storm mood 0..1 (setStormMood, on change)
+ * Final = base, darkened by the storm, with hard readability floors so
+ * night + storm can never go pitch black: sun >= 0.12, hemi >= 0.22,
+ * ambient >= 0.18. The fill light in three-setup.js (0.35, warm) is
+ * untouched — it is a fixed readability floor on top of all of this.
+ * No per-frame allocation: _env is preallocated and copied into.
  */
 const _tmpColor = new THREE.Color();
-export function setStormMood(f) {
-  const t = Math.min(1, Math.max(0, f));
+const _tmpColor2 = new THREE.Color();
+const _storm = { f: 0 };
+const _env = {
+  sunDir: new THREE.Vector3(26, 14, 12).normalize(),
+  sunColor: new THREE.Color(0xffd9a8), sunIntensity: 2.4,
+  hemiSky: new THREE.Color(0xbfd8ff), hemiGround: new THREE.Color(0x3d5a3a),
+  hemiIntensity: 0.85, ambientColor: new THREE.Color(0x8899bb),
+  ambientIntensity: 0.35, skyTop: new THREE.Color(0x3f7fd0),
+  skyHor: new THREE.Color(0xbfe0f2), sunDiscColor: new THREE.Color(0xffe9c4),
+  discDir: new THREE.Vector3(26, 14, 12).normalize(),
+  fogColor: new THREE.Color(0x9db8cc), fogNear: 80, fogFar: 2000,
+  nightF: 0, waterSunDir: new THREE.Vector3(26, 14, 12).normalize()
+};
+
+/** Seasons system pushes the day/night + season base state every frame. */
+export function setEnvironment(env) {
+  _env.sunDir.copy(env.sunDir);
+  _env.sunColor.copy(env.sunColor);
+  _env.sunIntensity = env.sunIntensity;
+  _env.hemiSky.copy(env.hemiSky);
+  _env.hemiGround.copy(env.hemiGround);
+  _env.hemiIntensity = env.hemiIntensity;
+  _env.ambientColor.copy(env.ambientColor);
+  _env.ambientIntensity = env.ambientIntensity;
+  _env.skyTop.copy(env.skyTop);
+  _env.skyHor.copy(env.skyHor);
+  _env.sunDiscColor.copy(env.sunDiscColor);
+  _env.discDir.copy(env.discDir);
+  _env.fogColor.copy(env.fogColor);
+  _env.fogNear = env.fogNear;
+  _env.fogFar = env.fogFar;
+  _env.nightF = env.nightF;
+  _env.waterSunDir.copy(env.waterSunDir);
+  applyLighting();
+}
+
+function applyLighting() {
+  const t = _storm.f; // storm mood 0..1
+  const nightF = _env.nightF;
+
+  // --- sun / moon directional light (positioned along the disc dir) ---
+  sunLight.position.copy(_env.sunDir).multiplyScalar(40);
+  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.12);
+  sunLight.color.copy(lerpColor(_env.sunColor, SUN_COL[1], t, _tmpColor));
+
+  // --- hemisphere + ambient (floors keep night readable) ---
+  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.22);
+  hemiLight.color.copy(lerpColor(_env.hemiSky, _tmpColor2.setHex(0x2c3542), t * 0.6, _tmpColor));
+  hemiLight.groundColor.copy(lerpColor(_env.hemiGround, _tmpColor2.setHex(0x141a14), t * 0.6, _tmpColor));
+  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.18);
+  ambientLight.color.copy(_env.ambientColor);
+
+  // --- sky dome: season/day base, storm-darkened; disc = sun by day, moon at night ---
   if (skyMat) {
-    skyMat.uniforms.topColor.value.copy(lerpColor(SKY_TOP[0], SKY_TOP[1], t, _tmpColor));
-    skyMat.uniforms.horizonColor.value.copy(lerpColor(SKY_HORIZON[0], SKY_HORIZON[1], t, _tmpColor));
-    skyMat.uniforms.sunColor.value.setHex(t > 0.6 ? 0x9aa8c0 : 0xffe9c4).lerp(new THREE.Color(0x9aa8c0), t);
+    skyMat.uniforms.topColor.value.copy(lerpColor(_env.skyTop, SKY_TOP[1], t, _tmpColor));
+    skyMat.uniforms.horizonColor.value.copy(lerpColor(_env.skyHor, SKY_HORIZON[1], t, _tmpColor));
+    skyMat.uniforms.sunDir.value.copy(_env.discDir);
+    skyMat.uniforms.sunColor.value.copy(lerpColor(_env.sunDiscColor, _tmpColor2.setHex(0x9aa8c0), t * 0.5, _tmpColor));
   }
-  if (scene.fog) scene.fog.color.copy(lerpColor(FOG_COL[0], FOG_COL[1], t, _tmpColor));
-  sunLight.intensity = 2.4 - t * 1.7;
-  sunLight.color.copy(lerpColor(SUN_COL[0], SUN_COL[1], t, _tmpColor));
-  hemiLight.intensity = 0.85 - t * 0.45;
-  ambientLight.intensity = 0.35 - t * 0.15;
+
+  // --- fog: season/day base, storm-darkened and closed in ---
+  if (scene.fog) {
+    scene.fog.color.copy(lerpColor(_env.fogColor, FOG_COL[1], t, _tmpColor));
+    scene.fog.near = _env.fogNear + (50 - _env.fogNear) * t;
+    scene.fog.far = _env.fogFar + (900 - _env.fogFar) * t;
+  }
+
+  // --- ocean: day -> night by nightF, then storm-darkened; glitter follows the disc ---
   if (waterMat) {
     const u = waterMat.uniforms;
     u.uStorm.value = t;
-    u.uDeep.value.setHex(0x0d3b52).lerp(new THREE.Color(0x0a1c28), t);
-    u.uShallow.value.setHex(0x2e9db0).lerp(new THREE.Color(0x1d5f6e), t);
-    u.uSky.value.setHex(0x9dc8e0).lerp(new THREE.Color(0x5a6a7a), t);
-    u.uFoam.value.setHex(0xeaf6f8).lerp(new THREE.Color(0x9aa8b4), t);
+    u.uSunDir.value.copy(_env.waterSunDir);
+    u.uDeep.value.copy(_tmpColor.copy(WATER_DAY.deep).lerp(WATER_NIGHT.deep, nightF))
+      .lerp(WATER_STORM.deep, t);
+    u.uShallow.value.copy(_tmpColor.copy(WATER_DAY.shallow).lerp(WATER_NIGHT.shallow, nightF))
+      .lerp(WATER_STORM.shallow, t);
+    u.uSky.value.copy(_tmpColor.copy(WATER_DAY.sky).lerp(WATER_NIGHT.sky, nightF))
+      .lerp(WATER_STORM.sky, t);
+    u.uFoam.value.copy(_tmpColor.copy(WATER_DAY.foam).lerp(WATER_NIGHT.foam, nightF))
+      .lerp(WATER_STORM.foam, t);
   }
-  // Clouds darken and lower slightly in a storm (single shared material).
+
+  // --- clouds: darken + lower emissive in storms and at night ---
   if (cloudMat) {
-    cloudMat.color.setHex(0xffffff).lerp(new THREE.Color(0x5d6a7d), t * 0.85);
-    cloudMat.emissive.setHex(0xffffff).lerp(new THREE.Color(0x4a5568), t);
-    cloudMat.emissiveIntensity = 0.38 - t * 0.26;
-    cloudMat.opacity = 0.85 - t * 0.15;
+    cloudMat.color.copy(_tmpColor.setHex(0xffffff).lerp(CLOUD_STORM, t * 0.85))
+      .lerp(CLOUD_NIGHT, nightF * 0.75);
+    cloudMat.emissive.copy(_tmpColor.setHex(0xffffff).lerp(CLOUD_STORM_EMISSIVE, t))
+      .lerp(CLOUD_NIGHT, nightF * 0.8);
+    cloudMat.emissiveIntensity = (0.38 - t * 0.26) * (1 - nightF * 0.7);
+    cloudMat.opacity = 0.85 - t * 0.15 - nightF * 0.15;
   }
+
+  // --- stars: night only, hidden by storms ---
+  if (starMat) starMat.opacity = nightF * 0.9 * (1 - t * 0.8);
+}
+
+/**
+ * Day-to-dusk mood: 0 = clear day, 1 = storm dark.
+ * Darkens the sun, sky, fog and hemisphere light as typhoons close in.
+ * (Now just stores the storm factor; applyLighting() combines it with the
+ * season + day/night environment from seasons.js.)
+ */
+export function setStormMood(f) {
+  _storm.f = Math.min(1, Math.max(0, f));
+  applyLighting();
 }
 
 /** Brief white-blue flash for lightning; call with intensity 0..3, decays in update. */
