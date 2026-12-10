@@ -73,8 +73,18 @@ export function goPreset(name) {
   endIntro(); // a preset click ends the intro, not just its tween (see endIntro)
   const c = new THREE.Vector3(0, 0.4, 0);
   if (name === 'cinematic') {
-    // Low, dramatic angle across the harbour
-    flyTo(new THREE.Vector3(16, 5.5, 20), c, 1.8);
+    // Low, dramatic angle down Victoria Harbour: the intro's verified
+    // opening shot — low over the harbour's east end (12, 4.5, 1), looking
+    // WEST down the channel at (-5, 1.6, 1), water down the middle of frame,
+    // skyline on both sides. The old (16, 5.5, 20) -> (0, 0.4, 0) framing
+    // was the discredited round-3 intro start: south-east over open sea,
+    // its sightline to HK centre crossed the north-shore skyline band at
+    // height 0.54-0.74 while tower tops reach 1.02, so the harbour hid
+    // behind rooftops. This shot's sightline stays 1.7-3.9 above the water
+    // (intro spline check, /tmp/introcheck/check.mjs; re-verified here in
+    // /tmp/camcheck/check.mjs: ray clearance 1.73 min, polar 1.402 rad
+    // inside the 1.45 clamp, distance 17.2 inside 10-600).
+    flyTo(new THREE.Vector3(12, 4.5, 1), new THREE.Vector3(-5, 1.6, 1), 1.8);
   } else if (name === 'top') {
     // TRUE top-down over HK: camera directly above the centre, polar angle 0
     // (needs controls.minPolarAngle = 0 in three-setup.js — the old 0.08
@@ -286,10 +296,33 @@ export function addShake(amount) {
 export function initCameraControls() {
   const canvas = renderer.domElement;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  // Any manual drag cancels the intro / preset tween so the user is in control.
-  // endIntro (not just cancelTween): a drag during the intro must also disarm
-  // the click/key skip listeners, or the next click would snap the camera
-  // to the default view after the user just took control.
-  canvas.addEventListener('pointerdown', () => endIntro());
+  // A manual DRAG cancels the intro / preset tween so the user is in
+  // control — but a plain pointerdown does NOT. The old handler cancelled
+  // on ANY canvas pointerdown, so a normal map click (e.g. to place a
+  // tower) during a 1.8 s preset flight killed the tween mid-way and
+  // stranded the camera at a low oblique intermediate pose, with no
+  // resume: the reported "Top sometimes shows a low oblique view".
+  // Reproduced headless with real OrbitControls r165 (/tmp/camcheck):
+  // Top from Low, clicked at t=0.3 s, froze at (-12.76, 4.86, 12.76),
+  // polar 76 deg. OrbitControls only moves the camera on pointermove,
+  // so cancelling on the first real drag (same >6 px click-vs-drag line
+  // as placement.js's 7 px click test) keeps the user in control without
+  // killing flights on clicks. During the intro this changes nothing: a
+  // pointerdown anywhere still fires the document-level skip listener
+  // first and snaps to the default view.
+  let downPos = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    downPos = { x: e.clientX, y: e.clientY };
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!downPos) return;
+    if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) {
+      downPos = null;
+      endIntro();
+    }
+  });
+  const clearDown = () => { downPos = null; };
+  canvas.addEventListener('pointerup', clearDown);
+  canvas.addEventListener('pointercancel', clearDown);
   // Pinch zoom is handled natively by OrbitControls touch support.
 }
