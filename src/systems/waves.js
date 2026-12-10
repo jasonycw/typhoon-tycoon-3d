@@ -8,11 +8,17 @@ function getSpawnInterval(year) {
   return Math.max(0.3, 0.8 - year * 0.03) + Math.random() * 0.3;
 }
 
+// A year lasts long enough for its typhoons to be spawned AND mostly arrive
+// at Hong Kong inside the year: spawn duration + travel allowance. Travel
+// edge->HK at base speed 27 u/s is 6.1 s (south) to 9.7 s (east), so the
+// allowance is 10 s. Resulting 20-year game: ~497 s (~8.3 min); see
+// /tmp/balance-sim.mjs for the per-year table.
+const TRAVEL_ALLOWANCE = 10; // seconds
+
 function getYearDuration(year, enemiesPerYear) {
-  const baseDuration = CONFIG.waveSpawnInterval + Math.max(0, 10 - year * 0.5);
   const maxSpawnInterval = Math.max(0.3, 0.8 - year * 0.03) + 0.3;
   const spawnDuration = Math.max(0, enemiesPerYear - 1) * maxSpawnInterval + 0.5;
-  return Math.max(baseDuration, spawnDuration);
+  return spawnDuration + TRAVEL_ALLOWANCE;
 }
 
 // ==================== YEAR SYSTEM ====================

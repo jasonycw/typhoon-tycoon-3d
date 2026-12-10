@@ -20,8 +20,9 @@ import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 // World mapping (uniform scale, yellow-patch centroid -> world origin):
 //   0.45 world units per map pixel; patch centroid (376.9, 233.9) is (0, 0).
 //   Plane: x in [-169.6, +262.4], z in [-105.3, +164.7] (432 x 270 units).
-//   Playable area stays 30 units (CONFIG.mapSize); the scenery world is
-//   bigger. Hong Kong detail (Victoria Harbour, Kowloon peninsula, the
+//   The placement grid covers the whole region (GRID_CELL 4, 108 x 68);
+//   the original 30-unit playable area is just where the game starts.
+//   Hong Kong detail (Victoria Harbour, Kowloon peninsula, the
 //   islands) comes from an analytic blob field blended in over the map
 //   within ~14 units of the centre — the regional map cannot resolve a
 //   1 km-wide harbour, so the harbour is carved analytically and the
@@ -74,24 +75,50 @@ const PEAKS = [
   [7.5, -3.0, 1.0, 0.60] // Sai Kung peak
 ];
 
-// Broad, low mainland hills (real-scale relief far from Hong Kong).
-// Land-masked and only outside r=15, so they never touch the play area.
-const HILLS = [
-  // cx, cz, rx, rz, amp
-  [-60, -60, 20, 15, 0.55],
-  [-100, -40, 25, 18, 0.80],
-  [20, -75, 18, 14, 0.60],
-  [-45, -95, 22, 16, 0.70],
-  [252, -45, 7, 35, 0.90], // Taiwan central ridge
-  [-120, 30, 20, 15, 0.50]
-];
-
 const SEA = 0.32; // height-field value below which is water
 const LAND_EPS = 0.06; // terrainHeight() above this counts as land
 
 function smoothstep(a, b, x) {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
+}
+
+// ---------- height-based vertex colours ----------
+// Stops: [height, r, g, b]. The terrain material uses vertexColors, so these
+// multiply the map texture: sand at the waterline, green lowland, darker
+// green/brown hillsides, rocky grey summits. Sea keeps a near-white tint so
+// the texture's dark-blue sea shows through unchanged.
+const COLOR_STOPS = [
+  [-0.60, 0.82, 0.88, 0.94],
+  [0.00, 0.92, 0.95, 0.98],
+  [0.06, 0.98, 0.90, 0.68],
+  [0.15, 0.78, 0.94, 0.62],
+  [0.50, 0.60, 0.76, 0.44],
+  [1.00, 0.55, 0.48, 0.36],
+  [1.80, 0.58, 0.56, 0.55],
+  [3.00, 0.74, 0.74, 0.76]
+];
+
+/** Write the vertex colour for height h into out[0..2]. */
+function terrainColor(h, out) {
+  const stops = COLOR_STOPS;
+  if (h <= stops[0][0]) {
+    out[0] = stops[0][1]; out[1] = stops[0][2]; out[2] = stops[0][3];
+    return;
+  }
+  for (let i = 1; i < stops.length; i++) {
+    if (h <= stops[i][0]) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      const t = (h - a[0]) / (b[0] - a[0]);
+      out[0] = a[1] + (b[1] - a[1]) * t;
+      out[1] = a[2] + (b[2] - a[2]) * t;
+      out[2] = a[3] + (b[3] - a[3]) * t;
+      return;
+    }
+  }
+  const s = stops[stops.length - 1];
+  out[0] = s[1]; out[1] = s[2]; out[2] = s[3];
 }
 
 // ---------- map mask (bit = 1 means SEA) + distance transforms ----------
@@ -182,12 +209,61 @@ function sampleMaskLand(x, z) {
   return 1 - sea;
 }
 
-/** Height from the regional map alone: gentle beach ramp on land, seabed offshore. */
+// ---------- Relief noise (self-contained; uniquely named so it cannot
+// collide with anything else in this file) ----------
+// The old smooth Gaussian HILLS blobs read as grey pyramids on the coarse
+// distant mesh (radially symmetric, one smooth slope, flat map texture), so
+// relief is multi-octave RIDGED noise instead: sharp crests and varied
+// valleys, like real terrain. Wavelengths ~40 / ~13 units: the coarsest
+// distant mesh (1.5-unit steps) samples both cleanly, so no aliasing lumps.
+function reliefHash(ix, iz) {
+  let h = (ix * 374761393 + iz * 668265263) | 0;
+  h = (h ^ (h >> 13)) | 0;
+  h = Math.imul(h, 1274126177);
+  h = (h ^ (h >> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+function reliefNoise(x, z) {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sz = fz * fz * (3 - 2 * fz);
+  const a = reliefHash(ix, iz);
+  const b = reliefHash(ix + 1, iz);
+  const c = reliefHash(ix, iz + 1);
+  const d = reliefHash(ix + 1, iz + 1);
+  return (a * (1 - sx) + b * sx) * (1 - sz) + (c * (1 - sx) + d * sx) * sz;
+}
+
+/** Ridged relief in 0..~1 (mean ~0.5): 1 on crests, 0 in valleys. */
+function ridgedRelief(x, z) {
+  const o1 = 1 - Math.abs(2 * reliefNoise(x * 0.025, z * 0.025) - 1); // ~40 u
+  const o2 = 1 - Math.abs(2 * reliefNoise(x * 0.077 + 13.7, z * 0.077 + 7.3) - 1); // ~13 u
+  return 0.65 * o1 + 0.35 * o2;
+}
+
+/** Height from the regional map alone. Land reads as LAND, not sea: the beach
+ *  bench sits at +0.25 (clear of the harbour water plane, whose waves crest
+ *  at +0.11), the coastal plain rises to ~+1.0 a few units inland, and the
+ *  ridged relief above adds height inland — mainland hills 1–3 units
+ *  (mean ~2), Taiwan roughly double (peaks ~5). Seabed stays below the
+ *  waterline. Relief lives ONLY here; do not add a second relief pass. */
 function maskHeight(x, z) {
   const landness = sampleMaskLand(x, z);
   if (landness > 0.5) {
-    const dSea = sampleBilinear(distToSea, x, z) * MASK_CELL;
-    return 0.10 + 0.30 * smoothstep(0, 3, dSea);
+    const dSea = sampleBilinear(distToSea, x, z) * MASK_CELL; // units from the coast
+    const r = Math.hypot(x, z);
+    const inland = smoothstep(1.5, 8, dSea); // 0 on the beach -> 1 well inland
+    // Fade relief in away from Hong Kong so the analytic HK blobs blend into
+    // the regional terrain without a ring step at r ~ 10-14.
+    const farFade = smoothstep(12, 24, r);
+    // Taiwan (eastern edge, x > ~205) gets roughly double the relief.
+    const taiwan = smoothstep(205, 230, x);
+    const amp = (1.9 + 2.1 * taiwan) * inland * farFade;
+    return 0.25 + 0.75 * smoothstep(0, 8, dSea) + amp * ridgedRelief(x, z);
   }
   const dLand = sampleBilinear(distToLand, x, z) * MASK_CELL;
   return -0.60 + 0.45 * smoothstep(0, 2, dLand);
@@ -228,20 +304,9 @@ export function terrainHeight(x, z) {
   const r = Math.hypot(x, z);
   const w = 1 - smoothstep(10, 14, r); // 1 near HK, 0 out on the regional map
   let h = w * blobHeight(x, z) + (1 - w) * maskHeight(x, z);
-  // Broad mainland / Taiwan relief, land only, well outside the play area.
-  if (r > 15) {
-    const landness = sampleMaskLand(x, z);
-    const lf = smoothstep(0.4, 0.6, landness);
-    if (lf > 0) {
-      for (let i = 0; i < HILLS.length; i++) {
-        const hl = HILLS[i];
-        const dx = (x - hl[0]) / hl[2];
-        const dz = (z - hl[1]) / hl[3];
-        const d2 = dx * dx + dz * dz;
-        if (d2 < 9) h += hl[4] * Math.exp(-d2) * lf;
-      }
-    }
-  }
+  // (Regional relief lives inside maskHeight now — ridged noise, land-only,
+  //  faded in away from Hong Kong. No Gaussian hill blobs: they rendered as
+  //  smooth grey pyramids on the coarse distant mesh.)
   // Gentle flattening along the two skyline shoreline strips only, so towers
   // sit on level ground. Masked to land: it can never fill the harbour.
   const landMask = smoothstep(LAND_EPS, 0.15, h);
@@ -263,20 +328,26 @@ export function isSeaAt(wx, wz) {
   return terrainHeight(wx, wz) < LAND_EPS;
 }
 
-/** Check if a world position falls inside the playable map bounds. */
+/** Check if a world position falls inside the regional map bounds. */
 export function isOnMap(wx, wz) {
-  const half = CONFIG.mapSize / 2;
-  return wx >= -half && wx <= half && wz >= -half && wz <= half;
+  return wx >= WORLD_MIN_X && wx <= WORLD_MAX_X
+    && wz >= WORLD_MIN_Z && wz <= WORLD_MAX_Z;
 }
 
-// Grid cells (invisible — placement logic only), classified from the height field.
+// Rectangular placement grid over the WHOLE world bounds (the old ±7-cell
+// square only covered the harbour). Row-major, index = ix * GRID_NZ + iz,
+// ix = floor((wx - WORLD_MIN_X) / GRID_CELL), iz likewise; wx/wz are cell
+// CENTRES. Cells are classified from the height field in createMap().
+export const GRID_CELL = 4;
+export const GRID_NX = Math.ceil((WORLD_MAX_X - WORLD_MIN_X) / GRID_CELL); // 108
+export const GRID_NZ = Math.ceil((WORLD_MAX_Z - WORLD_MIN_Z) / GRID_CELL); // 68
 export const gridCells = [];
-export const cellHalf = CONFIG.cellSize / 2;
-export const halfCells = 7; // -7 to +7
 
-export const MAP_PLANE_SIZE = CONFIG.mapSize;
-export const MAP_OFFSET_X = 0;
-export const MAP_OFFSET_Z = 0;
+// Spawn-bounds exports (region plane, centre = middle of the world bounds).
+export const MAP_PLANE_SIZE = 432; // region width (x)
+export const MAP_PLANE_DEPTH = 270; // region depth (z)
+export const MAP_OFFSET_X = 46.4; // (WORLD_MIN_X + WORLD_MAX_X) / 2
+export const MAP_OFFSET_Z = 29.7; // (WORLD_MIN_Z + WORLD_MAX_Z) / 2
 
 let terrainMesh = null;
 export function getTerrainMesh() { return terrainMesh; }
@@ -301,7 +372,9 @@ function buildGridGeometry(xs, zs) {
   const nx = xs.length;
   const nz = zs.length;
   const positions = new Float32Array(nx * nz * 3);
+  const colors = new Float32Array(nx * nz * 3);
   const uvs = new Float32Array(nx * nz * 2);
+  const col = [0, 0, 0];
   let p = 0;
   let u = 0;
   for (let j = 0; j < nz; j++) {
@@ -312,6 +385,10 @@ function buildGridGeometry(xs, zs) {
       positions[p++] = x;
       positions[p++] = Math.max(h, -0.6);
       positions[p++] = z;
+      terrainColor(h, col);
+      colors[p - 3] = col[0];
+      colors[p - 2] = col[1];
+      colors[p - 1] = col[2];
       uvs[u++] = Math.max(0, Math.min(1, (MAP_PX + x / MAP_SCALE) / 960));
       uvs[u++] = Math.max(0, Math.min(1, 1 - (MAP_PY + z / MAP_SCALE) / 600));
     }
@@ -330,6 +407,7 @@ function buildGridGeometry(xs, zs) {
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(new THREE.BufferAttribute(indices, 1));
   geom.computeVertexNormals();
@@ -345,6 +423,7 @@ function mergeGeometries(geoms) {
   }
   const positions = new Float32Array(vCount * 3);
   const normals = new Float32Array(vCount * 3);
+  const colors = new Float32Array(vCount * 3);
   const uvs = new Float32Array(vCount * 2);
   const indices = new Uint32Array(iCount);
   let vOff = 0;
@@ -353,6 +432,7 @@ function mergeGeometries(geoms) {
     const n = g.attributes.position.count;
     positions.set(g.attributes.position.array, vOff * 3);
     normals.set(g.attributes.normal.array, vOff * 3);
+    colors.set(g.attributes.color.array, vOff * 3);
     uvs.set(g.attributes.uv.array, vOff * 2);
     const src = g.index.array;
     for (let i = 0; i < src.length; i++) indices[iOff + i] = src[i] + vOff;
@@ -363,6 +443,7 @@ function mergeGeometries(geoms) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(new THREE.BufferAttribute(indices, 1));
   return geom;
@@ -371,7 +452,9 @@ function mergeGeometries(geoms) {
 export function createMap(scene) {
   // Ground texture: the corrected original map. If it fails to load, fall
   // back to a flat muted green-grey so the terrain still reads as land.
-  terrainMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
+  // vertexColors: true — the per-vertex height colours multiply the map
+  // texture (sand beach, green lowland, brown hillsides, grey summits).
+  terrainMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, vertexColors: true });
   const tex = new THREE.TextureLoader().load(
     'assets/map-texture.png',
     (t) => {
@@ -445,12 +528,14 @@ export function createMap(scene) {
   targetRing.name = 'hkTargetRing';
   scene.add(targetRing);
 
-  // Initialise grid cells from the height field
-  for (let cx = -halfCells; cx <= halfCells; cx++) {
-    for (let cz = -halfCells; cz <= halfCells; cz++) {
-      const wx = cx * CONFIG.cellSize;
-      const wz = cz * CONFIG.cellSize;
-      gridCells.push({ cx, cz, wx, wz, isLand: !isSeaAt(wx, wz), occupied: null });
+  // Initialise the whole-region grid from the height field (row-major,
+  // index = ix * GRID_NZ + iz; wx/wz are cell centres).
+  gridCells.length = 0;
+  for (let ix = 0; ix < GRID_NX; ix++) {
+    for (let iz = 0; iz < GRID_NZ; iz++) {
+      const wx = WORLD_MIN_X + (ix + 0.5) * GRID_CELL;
+      const wz = WORLD_MIN_Z + (iz + 0.5) * GRID_CELL;
+      gridCells.push({ cx: ix, cz: iz, wx, wz, isLand: !isSeaAt(wx, wz), occupied: null });
     }
   }
 }

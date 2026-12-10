@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { scene, camera, renderer } from '../core/three-setup.js';
-import { CONFIG } from '../core/config.js';
 import { state, getStructConfig, meetsRequirements, isStructureUnlocked } from '../core/state.js';
-import { gridCells, isOnMap, isSeaAt, halfCells, groundHeight, getTerrainMesh } from '../world/map.js';
+import {
+  gridCells, isOnMap, isSeaAt, groundHeight, getTerrainMesh,
+  GRID_CELL, GRID_NX, GRID_NZ, WORLD_MIN_X, WORLD_MIN_Z
+} from '../world/map.js';
 import { removeSceneryAt } from './scenery.js';
 import { towers, buildings, createTowerMesh, createBuildingMesh, updatePower } from './towers.js';
 import { spawnEffect } from './effects.js';
@@ -18,12 +20,15 @@ const mouse = new THREE.Vector2();
 let downPos = null;
 let downTime = 0;
 
+// Rectangular grid over the whole region (world/map.js contract):
+// GRID_CELL = 4, GRID_NX = 108, GRID_NZ = 68, row-major index = ix*GRID_NZ+iz,
+// ix = floor((wx - WORLD_MIN_X) / GRID_CELL). Placement works on any
+// land/sea cell in the region, not just the old +/-7-cell harbour square.
 export function getGridCell(worldX, worldZ) {
-  const cx = Math.round(worldX / CONFIG.cellSize);
-  const cz = Math.round(worldZ / CONFIG.cellSize);
-  if (Math.abs(cx) > halfCells || Math.abs(cz) > halfCells) return null;
-  const cols = halfCells * 2 + 1;
-  return gridCells[(cx + halfCells) * cols + (cz + halfCells)] || null;
+  const ix = Math.floor((worldX - WORLD_MIN_X) / GRID_CELL);
+  const iz = Math.floor((worldZ - WORLD_MIN_Z) / GRID_CELL);
+  if (ix < 0 || ix >= GRID_NX || iz < 0 || iz >= GRID_NZ) return null;
+  return gridCells[ix * GRID_NZ + iz] || null;
 }
 
 function getPointerWorld(event) {
@@ -118,7 +123,7 @@ export function placeStructure(wx, wz, type, opts = {}) {
     cell,
     constructing: true,
     constructStartTime: state.gameTime,
-    ...(isTower ? { range: cfg.range + (type === 'RepelTower' && state.hasCheungKong ? 1.5 : 0) } : {})
+    ...(isTower ? { range: cfg.range + (type === 'RepelTower' && state.hasCheungKong ? (getStructConfig('RepelTower').repelRangeBoost || 0) : 0) } : {})
   };
   if (cell) cell.occupied = structure;
 
@@ -143,8 +148,9 @@ export function placeStructure(wx, wz, type, opts = {}) {
     }
     if (type === 'CheungKong') {
       state.hasCheungKong = true;
+      const boost = getStructConfig('RepelTower').repelRangeBoost || 0;
       for (const t of towers) {
-        if (t.type === 'RepelTower') t.range += 1.5;
+        if (t.type === 'RepelTower') t.range += boost;
       }
       setStatus('CheungKong HQ built! Repel Tower upgraded, HSI income doubled!', '#69f0ae');
     }
@@ -162,7 +168,10 @@ function unlockStructure(type) {
   if (btn) btn.classList.remove('disabled');
 }
 
-/** Starter building: one free Power Plant on the home island at game start. */
+/** Starter building: one free Power Plant on the land cell NEAREST the Hong
+ *  Kong centre (0,0) — land cells are sorted by distance to the centre, so
+ *  the plant lands on the closest buildable land, not the first cell in
+ *  grid order. (Whole-region grid: ~2400 land cells; sorted once at start.) */
 export function placeDefaultBuildings() {
   const homeCells = gridCells.filter(c => c.isLand);
   homeCells.sort((a, b) => (a.wx * a.wx + a.wz * a.wz) - (b.wx * b.wx + b.wz * b.wz));

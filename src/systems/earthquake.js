@@ -23,7 +23,7 @@ export function syncTechAfterBuildingChange() {
 
   const repelConfig = getStructConfig('RepelTower');
   if (repelConfig) {
-    const repelRange = repelConfig.range + (state.hasCheungKong ? 1.5 : 0);
+    const repelRange = repelConfig.range + (state.hasCheungKong ? (repelConfig.repelRangeBoost || 0) : 0);
     for (const tower of towers) {
       if (tower.type === 'RepelTower') tower.range = repelRange;
     }
@@ -53,12 +53,16 @@ function getLandCells() {
 }
 
 function randomQuakePosition() {
+  // Any unoccupied land cell in the WHOLE region (the grid covers all land
+  // from the mainland to Taiwan), so quakes strike wherever buildings exist
+  // — not just Hong Kong. 2D original targeted HK +/-300 px (+/-135 units);
+  // the region grid generalises that to the full map.
   const landCells = getLandCells();
   if (landCells.length > 0) {
     const cell = landCells[Math.floor(Math.random() * landCells.length)];
     return { x: cell.wx, z: cell.wz };
   }
-  const r = CONFIG.islandRadius * 0.8 + Math.random() * 4;
+  const r = CONFIG.islandRadius * (0.8 + Math.random() * 0.2);
   const a = Math.random() * Math.PI * 2;
   return { x: Math.cos(a) * r, z: Math.sin(a) * r };
 }
@@ -264,7 +268,10 @@ export function updateEarthquakes(dt) {
 
 function spawnEarthquake(year) {
   const pos = randomQuakePosition();
-  const radius = 2 + Math.random() * 2.5;
+  // Blast radius 20-25 units (mean 22.5): the 2D original's radius 50 px x
+  // 0.45 units/px. Same proportion of the HK danger radius as the original
+  // (50/165 = 30%). Was 2-4.5 units on the old 30-unit map.
+  const radius = 20 + Math.random() * 5;
   const countdown = 3 + Math.random() * 5;
   const meshes = createQuakeCircle(pos.x, pos.z, radius);
   activeQuakes.push({
