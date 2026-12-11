@@ -5,7 +5,7 @@ import { terrainHeight, WORLD_MIN_X, WORLD_MIN_Z, MAP_OFFSET_X, MAP_OFFSET_Z } f
 // circular (enemies.js imports lightningFlash from here) but safe: sky.js
 // never touches `enemies` at module top level, only inside updateSky, by
 // which time both modules have finished evaluating (ESM live binding).
-import { enemies } from '../systems/enemies.js';
+import { enemies, setTyphoonNightF } from '../systems/enemies.js';
 
 // ==================== SKY, REGION OCEAN, CLOUDS, STORM MOOD ====================
 
@@ -165,14 +165,21 @@ function buildCoastTexture() {
  * diagonal-band culprit can be identified from ?shot=region at night.
  *   0 default, 1 flat (flat deep-blue, no fragment effects at all, no
  *   vertex swell), 2 nospec, 3 nocaps, 4 nodetail, 5 nofoam, 6 noswell
- *   (no vertex displacement). Mirrored to window.__OCEAN_DEBUG so a live
+ *   (no vertex displacement), 7 nogerstner (round 13: the round-12
+ *   vertical-only sine profile instead of the Gerstner sum — the A/B
+ *   comparison for the new ocean). Mirrored to window.__OCEAN_DEBUG so a live
  * check can confirm which mode is active. Safe to call before createSky()
  * (the mode is stored and applied at creation) or after (pushed live to
- * the uniform — the next frame already shows it).
+ * the uniform — the next frame already shows it). Mode 7 is also
+ * reachable from the console as window.__setOceanDebug(7): main.js is
+ * outside this round's ownership, so its OCEAN_DEBUG_MODES map does not
+ * list nogerstner yet — one line there (nogerstner: 7) enables the URL
+ * form ?ocean=nogerstner.
  */
 export function setOceanDebug(mode) {
   oceanDebugMode = mode;
   window.__OCEAN_DEBUG = mode;
+  window.__setOceanDebug = setOceanDebug; // console access (mode 7 until main.js maps it)
   if (waterMat) waterMat.uniforms.uOceanDebug.value = mode;
 }
 
@@ -189,7 +196,8 @@ export function createSky(sceneRef) {
       topColor: { value: SKY_TOP[0].clone() },
       horizonColor: { value: SKY_HORIZON[0].clone() },
       sunDir: { value: new THREE.Vector3(26, 14, 12).normalize() }, // golden-hour sun (matches three-setup.js)
-      sunColor: { value: new THREE.Color(0xffe9c4) }
+      sunColor: { value: new THREE.Color(0xffe9c4) },
+      moonF: { value: 0 } // round 13: 0 by day, 1 at night (driven in applyLighting)
     },
     vertexShader: /* glsl */`
       varying vec3 vDir;
@@ -203,12 +211,50 @@ export function createSky(sceneRef) {
       uniform vec3 horizonColor;
       uniform vec3 sunDir;
       uniform vec3 sunColor;
+      uniform float moonF;
       varying vec3 vDir;
+      // Small hash/value noise for the moon's maria (same hash as the
+      // ocean shader — a lattice-free blotch field, not a texture asset).
+      float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+                   mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
       void main() {
         float h = clamp(vDir.y, 0.0, 1.0);
         vec3 col = mix(horizonColor, topColor, pow(h, 0.55));
-        float s = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
+        vec3 sd = normalize(sunDir);
+        float s = max(dot(normalize(vDir), sd), 0.0);
         col += sunColor * (pow(s, 220.0) * 0.9 + pow(s, 8.0) * 0.18);
+        // Round 13 — VISIBLE MOON: at night the disc uniform points at
+        // the moon (seasons.js discDir) and sunColor is the pale moon
+        // colour, but the old shader only drew a soft glow blob — no
+        // edge, no surface — so the sky read as moonless. The moon now
+        // gets a crisp ~1.8 deg disc with procedural maria: the disc
+        // plane coords come from projecting vDir onto the plane
+        // perpendicular to the moon direction, and two octaves of value
+        // noise darken blotches across it, so it reads as a textured
+        // moon, not a lamp. The glow above stays as the halo. By day
+        // moonF = 0 and the sun keeps its soft disc exactly as before.
+        if (moonF > 0.01) {
+          vec3 vd = normalize(vDir);
+          vec3 up = abs(sd.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+          vec3 tx = normalize(cross(up, sd));
+          vec3 ty = cross(sd, tx);
+          vec2 mc = vec2(dot(vd, tx), dot(vd, ty)) / 0.0314;
+          float r = length(mc);
+          float disc = 1.0 - smoothstep(0.94, 1.0, r);
+          float maria = 0.80 + 0.20 * vnoise(mc * 1.6 + 7.3);
+          maria *= 0.88 + 0.12 * vnoise(mc * 3.1 + 2.7);
+          col = mix(col, sunColor * maria * 1.25, disc * moonF);
+        }
         gl_FragColor = vec4(col, 1.0);
       }`
   });
@@ -252,13 +298,19 @@ export function createSky(sceneRef) {
   // Readability from both cameras: the swell wavelength is 55 units, so
   // from the 200+ unit Region camera (45 deg FOV covers ~165 units of sea
   // vertically) a swell spans ~1/3 of the screen height, and its slope
-  // (crest 0.30 over a 55-unit wavelength) plus the whitecaps, wind streaks
+  // (crest 0.13 over a 55-unit wavelength) plus the whitecaps, wind streaks
   // and glitter are fragment-shader effects that do not depend on vertex
   // density. From the ~60-unit play camera the 16-unit medium waves and
   // vertex displacement carry the motion. Vertex waves are deliberately
-  // modest (max crest +0.32 offshore, ~+0.11 near coasts where the amplitude
-  // is scaled down): the sea must stay above the seabed and below the beach
-  // bench (+0.25) / shoreline strips (+0.22).
+  // modest (max crest +0.47 offshore even in a storm, ~+0.16 near coasts
+  // where the amplitude is scaled down): the sea must stay above the seabed
+  // and below the beach bench (+0.25) / shoreline strips (+0.22).
+  // Round 13: the vertex displacement is now a true 6-train Gerstner sum
+  // (see the vertex shader) instead of the old 3-train vertical-only
+  // sine profile — sharp trochoid crests, a second cross swell, and
+  // chop in several directions, so the sea reads as a sea at Region
+  // distance and up close. ?ocean=7 (nogerstner) restores the round-12
+  // profile for A/B comparison.
   const coastTex = buildCoastTexture();
   const waterGeom = new THREE.PlaneGeometry(432, 270, 216, 135);
   waterGeom.rotateX(-Math.PI / 2);
@@ -323,6 +375,36 @@ export function createSky(sceneRef) {
         float u = 0.5 + 0.5 * sin(ph);
         return pow(u, 1.5);
       }
+      // Round 13 — one TRUE Gerstner train (three.js webgl_shaders_ocean,
+      // jsfiddle gz76849v): the wave displaces the surface horizontally
+      // AND vertically, so crests pinch sharp and troughs flatten — the
+      // trochoid profile real waves have, which a vertical-only sine
+      // (wprof above) can never produce. wave = (dir.x, dir.y,
+      // steepness Q, wavelength L); k = 2*PI/L; c = sqrt(g/k) deep-water
+      // phase speed; f = k*(dot(D,p) - c*t); a = Q/k; the vertex moves
+      // D*a*cos(f) sideways and a*sin(f) up. Q is small because a = Q/k
+      // and L is in game units: Q = A*k for the wanted amplitude A (see
+      // the wave table in main()). The normal comes from the
+      // tangent/binormal accumulation in the jsfiddle (the exact
+      // Gerstner normal, no finite differences), so the shading matches
+      // the displaced surface. qScale folds the coast/storm amplitude
+      // scale (and the ?ocean=flat|noswell kill switch) into BOTH the
+      // displacement and the normal, so the normal always matches the
+      // surface actually drawn.
+      void gerstnerWave(vec4 wave, vec2 p, float qScale, inout vec2 dxz, inout float dy, inout vec3 tanV, inout vec3 binV) {
+        float Q = wave.z * qScale;
+        float k = 6.2831853 / wave.w;
+        float c = sqrt(9.8 / k);
+        vec2 D = normalize(wave.xy); // unit direction (table values are unit to ~0.4%)
+        float f = k * (dot(D, p) - c * uTime);
+        float a = Q / k;
+        float sf = sin(f);
+        float cf = cos(f);
+        dxz += D * (a * cf);
+        dy += a * sf;
+        tanV += vec3(-D.x * D.x * Q * sf, D.x * Q * cf, -D.x * D.y * Q * sf);
+        binV += vec3(-D.x * D.y * Q * sf, D.y * Q * cf, -D.y * D.y * Q * sf);
+      }
       void main() {
         vUv = uv;
         vec4 coast = texture2D(uCoast, uv);
@@ -334,19 +416,9 @@ export function createSky(sceneRef) {
         vStorm = storm;
         // Three directional wave trains. Local coords == world coords minus
         // the mesh offset, so phases are unaffected by the offset.
-        // Swell 55u / medium 16u / chop 7u; k = 2*PI/wavelength.
         vec2 p = position.xz;
         float ampScale = (0.35 + 0.65 * smoothstep(0.0, 6.0, dLand))
                        * (1.0 + 1.1 * storm + 0.35 * uStorm);
-        float ph0 = dot(p, vec2(0.83, 0.55)) * 0.1142 + uTime * 0.50;
-        float ph1 = dot(p, vec2(-0.45, 0.89)) * 0.3927 - uTime * 0.85;
-        float ph2 = dot(p, vec2(0.94, -0.34)) * 0.8976 + uTime * 1.40;
-        float s0 = sin(ph0); float c0 = cos(ph0);
-        float s1 = sin(ph1); float c1 = cos(ph1);
-        float s2 = sin(ph2); float c2 = cos(ph2);
-        float w0 = pow(0.5 + 0.5 * s0, 1.5);
-        float w1 = pow(0.5 + 0.5 * s1, 1.5);
-        float w2 = pow(0.5 + 0.5 * s2, 1.5);
         // ?ocean= bisection (round 7): modes 1 (flat) and 6 (noswell)
         // kill the vertex swell — displacement AND its analytic gradient
         // both go to zero, so the sea is a perfect plane (vNormalW = up,
@@ -355,16 +427,93 @@ export function createSky(sceneRef) {
         // triangle-grid candidate: with no displacement there is no
         // per-triangle slope change for fwidth() to step across.
         float swellOn = (uOceanDebug == 1.0 || uOceanDebug == 6.0) ? 0.0 : 1.0;
-        float disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale * swellOn;
-        // Analytic normals. d(wprof)/d(ph) = 0.75 * sqrt(u) * cos(ph).
-        float d0 = 0.30 * 0.75 * sqrt(0.5 + 0.5 * s0) * c0 * 0.1142;
-        float d1 = 0.10 * 0.75 * sqrt(0.5 + 0.5 * s1) * c1 * 0.3927;
-        float d2 = 0.05 * 0.75 * sqrt(0.5 + 0.5 * s2) * c2 * 0.8976;
-        vec2 grad = (d0 * vec2(0.83, 0.55) + d1 * vec2(-0.45, 0.89) + d2 * vec2(0.94, -0.34)) * ampScale * swellOn;
-        // Swell-only gradient (55 u train, d0 term alone): same ampScale
-        // and swellOn, so under ?ocean=flat / noswell it is up exactly
-        // like vNormalW, and the two varyings always agree at close range.
-        vec2 gradSwell = (d0 * vec2(0.83, 0.55)) * ampScale * swellOn;
+        float disp;
+        vec3 nFull;
+        vec3 nSwellOnly;
+        if (uOceanDebug == 7.0) {
+          // --- LEGACY (round 12) vertical-only sine profile: the
+          // ?ocean=nogerstner A/B comparison (mode 7). The Gerstner
+          // sum below is symmetric (+-0.32 at full scale), so it caps
+          // its storm scale at x1.3 (see there); the legacy profile's
+          // trough is only -0.30 of amplitude, so it keeps the old
+          // uncapped ampScale here and reproduces the round-12 sea
+          // exactly: Swell 55u / medium 16u / chop 7u; k = 2*PI/L.
+          float ph0 = dot(p, vec2(0.83, 0.55)) * 0.1142 + uTime * 0.50;
+          float ph1 = dot(p, vec2(-0.45, 0.89)) * 0.3927 - uTime * 0.85;
+          float ph2 = dot(p, vec2(0.94, -0.34)) * 0.8976 + uTime * 1.40;
+          float s0 = sin(ph0); float c0 = cos(ph0);
+          float s1 = sin(ph1); float c1 = cos(ph1);
+          float s2 = sin(ph2); float c2 = cos(ph2);
+          float w0 = pow(0.5 + 0.5 * s0, 1.5);
+          float w1 = pow(0.5 + 0.5 * s1, 1.5);
+          float w2 = pow(0.5 + 0.5 * s2, 1.5);
+          disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale * swellOn;
+          // Analytic normals. d(wprof)/d(ph) = 0.75 * sqrt(u) * cos(ph).
+          float d0 = 0.30 * 0.75 * sqrt(0.5 + 0.5 * s0) * c0 * 0.1142;
+          float d1 = 0.10 * 0.75 * sqrt(0.5 + 0.5 * s1) * c1 * 0.3927;
+          float d2 = 0.05 * 0.75 * sqrt(0.5 + 0.5 * s2) * c2 * 0.8976;
+          vec2 grad = (d0 * vec2(0.83, 0.55) + d1 * vec2(-0.45, 0.89) + d2 * vec2(0.94, -0.34)) * ampScale * swellOn;
+          // Swell-only gradient (55 u train, d0 term alone): same ampScale
+          // and swellOn, so under ?ocean=flat / noswell it is up exactly
+          // like vNormalW, and the two varyings always agree at close range.
+          vec2 gradSwell = (d0 * vec2(0.83, 0.55)) * ampScale * swellOn;
+          nFull = normalize(vec3(-grad.x, 1.0, -grad.y));
+          nSwellOnly = normalize(vec3(-gradSwell.x, 1.0, -gradSwell.y));
+        } else {
+          // --- GERSTNER (round 13, default) ---
+          //   #   L      dir            A      Q=A*k   c=sqrt(g/k)  role
+          //   1  55 u   (0.83, 0.55)  0.13   0.0149  9.26 u/s  primary swell (kept from round 12)
+          //   2  34 u   (0.31, 0.95)  0.06   0.0111  7.28 u/s  cross swell — the second swell direction that breaks the single-direction monotony at Region distance
+          //   3  16 u   (-0.45, 0.89) 0.06   0.0236  5.00 u/s  medium wind waves
+          //   4  11 u   (-0.91,-0.41) 0.03   0.0171  4.14 u/s  short wind waves
+          //   5   7 u   (0.94,-0.34)  0.03   0.0269  3.30 u/s  chop (kept from round 12)
+          //   6  4.5 u  (0.55,-0.83)  0.012  0.0168  2.65 u/s  fine chop
+          // Sum A = 0.32 (the round-12 crest height), sum Q = 0.11
+          // (<= 1: no looping crests). Directions fan across ~150 deg
+          // (prevailing SE wind + cross swell + chop), so the sea has
+          // interference structure at every scale instead of one
+          // diagonal train repeated. Wavelengths and the 55 u primary
+          // are unchanged from round 12, so the AA fade windows (keyed
+          // to 55/16/7 u) and the round-12 moon-patch de-tilt analysis
+          // still apply — the swell tilt is now SMALLER (Q1 = 0.0149
+          // rad max, vs 0.0257 for the old sine profile), so the
+          // de-tilt has more margin, not less. The storm scale is
+          // capped at x1.3: the Gerstner sum is symmetric, so the old
+          // x2.45 storm factor would drive troughs to -0.79, below the
+          // sea skirt (-0.45) and the seabed; capped, the worst trough
+          // is -0.32*1.3 + 0.05 = -0.37 (0.08 clear of the skirt). The
+          // +0.05 mean lift matches the old profile's mean (+0.09)
+          // closely enough that the harbour floor (-0.015) stays
+          // covered, and the floor clamp below still guards the
+          // shallows.
+          vec2 dxz = vec2(0.0);
+          float dy = 0.0;
+          vec3 tanV = vec3(1.0, 0.0, 0.0);
+          vec3 binV = vec3(0.0, 0.0, 1.0);
+          float qScale = min(ampScale, 1.3) * swellOn;
+          gerstnerWave(vec4(0.83, 0.55, 0.0149, 55.0), p, qScale, dxz, dy, tanV, binV);
+          gerstnerWave(vec4(0.31, 0.95, 0.0111, 34.0), p, qScale, dxz, dy, tanV, binV);
+          gerstnerWave(vec4(-0.45, 0.89, 0.0236, 16.0), p, qScale, dxz, dy, tanV, binV);
+          gerstnerWave(vec4(-0.91, -0.41, 0.0171, 11.0), p, qScale, dxz, dy, tanV, binV);
+          gerstnerWave(vec4(0.94, -0.34, 0.0269, 7.0), p, qScale, dxz, dy, tanV, binV);
+          gerstnerWave(vec4(0.55, -0.83, 0.0168, 4.5), p, qScale, dxz, dy, tanV, binV);
+          // Swell-only normal (wave 1 alone): the round-9 fade target —
+          // the fragment shader fades vNormalW to this at Region distance.
+          vec3 tanS = vec3(1.0, 0.0, 0.0);
+          vec3 binS = vec3(0.0, 0.0, 1.0);
+          vec2 dxzS = vec2(0.0);
+          float dyS = 0.0;
+          gerstnerWave(vec4(0.83, 0.55, 0.0149, 55.0), p, qScale, dxzS, dyS, tanS, binS);
+          nFull = normalize(cross(binV, tanV));
+          nSwellOnly = normalize(cross(binS, tanS));
+          disp = dy + 0.05;
+          // Horizontal displacement: the vertex's world xz moves with
+          // the water (up to 0.32 u offshore, 0.11 u at the shore).
+          // vUv stays on the undisplaced grid so the coast/foam bands
+          // stay glued to the shoreline; the fragment terms that read
+          // vPos move with the water, as they should.
+          p = p + dxz;
+        }
         // Floor clamp: never let a trough pierce the seabed. The harbour
         // floor sits as high as -0.015, so without this the harbour water
         // would break up (the old plane's troughs reached -0.11 and exposed
@@ -380,8 +529,8 @@ export function createSky(sceneRef) {
         vCrest = clamp((disp + 0.14) / 0.46, 0.0, 1.0);
         vec4 wp = modelMatrix * vec4(p2, 1.0);
         vPos = wp.xyz;
-        vNormalW = normalize(vec3(-grad.x, 1.0, -grad.y));
-        vNormalSwell = normalize(vec3(-gradSwell.x, 1.0, -gradSwell.y));
+        vNormalW = nFull;
+        vNormalSwell = nSwellOnly;
         vec4 mvPosition = viewMatrix * wp;
         gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
@@ -602,7 +751,15 @@ export function createSky(sceneRef) {
         float aaSwell = smoothstep(0.18, 0.40, fw); // vertex-normal zigzag: 7 u chop / 16 u medium on the 2 u grid
         float aaFoam = smoothstep(0.95, 3.0, fw);    // 5.7-6.3 u foam wobble/pulse
         float aaFar = smoothstep(2.3, 7.0, fw);      // 14 u wind streaks
-        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aaDetail));
+        // Round 13 — the detail chop is three sine trains, i.e. a
+        // lattice like the round-5 glitter was; at close range it reads
+        // as regular corduroy. Its amplitude is now modulated by slow
+        // value noise (~16 u cells), so the chop comes in patches
+        // instead of endless parallel bands. The modulation is smooth
+        // and low-frequency, so it cannot alias; the aaDetail fade
+        // still removes the whole term at Region distance.
+        float chopMod = 0.65 + 0.7 * vnoise(vPos.xz * 0.06 + vec2(uTime * 0.05, -uTime * 0.04));
+        vec2 dg = detailGrad(vPos.xz, uTime, 0.38 * (1.0 + 1.4 * storm + 0.3 * uStorm) * (1.0 - aaDetail) * chopMod);
         // ?ocean=nodetail (round 7): kill the fragment detail-wave tilt outright.
         if (uOceanDebug == 4.0) dg = vec2(0.0);
         // Round 9: fade the vertex normal to the swell-only normal with
@@ -707,12 +864,27 @@ export function createSky(sceneRef) {
         // ~14 units apart, slowly drifting. They survive much farther than
         // the chop (~40 px/cycle at the Region centre) and only fade once
         // the footprint approaches their own wavelength (aaFar).
+        // Round 13 — two crossing sets + hash wobble: the old single set
+        // was one family of parallel 14 u bands, i.e. another lattice —
+        // at Region distance it read as corduroy, not sea. The second
+        // set runs ~70 deg across the first (the cross-swell direction)
+        // and a low-frequency hash wobble bends both, so the streaks
+        // read as wind-blown patches, not parallel rules.
         vec2 windDir = vec2(-0.55, -0.83);
         vec2 windPerp = vec2(0.83, -0.55);
+        float wob = vnoise(vPos.xz * 0.03 + vec2(uTime * 0.02, -uTime * 0.015)) * 2.4;
         float streakCoord = dot(vPos.xz, windPerp) * 0.45
           + sin(dot(vPos.xz, windDir) * 0.06 + uTime * 0.10) * 1.6
-          + sin(dot(vPos.xz, windDir) * 0.11 - uTime * 0.18) * 1.2;
-        float streak = 0.5 + 0.5 * sin(streakCoord);
+          + sin(dot(vPos.xz, windDir) * 0.11 - uTime * 0.18) * 1.2
+          + wob;
+        float streakA = 0.5 + 0.5 * sin(streakCoord);
+        vec2 crossDir = vec2(0.31, 0.95);
+        vec2 crossPerp = vec2(0.95, -0.31);
+        float streakCoordB = dot(vPos.xz, crossPerp) * 0.33
+          + sin(dot(vPos.xz, crossDir) * 0.05 - uTime * 0.07) * 1.8
+          + wob * 0.7;
+        float streakB = 0.5 + 0.5 * sin(streakCoordB);
+        float streak = streakA * 0.65 + streakB * 0.35;
         streak = mix(streak, 0.5, aaFar);
         // ?ocean=nospec (round 7): no sun/moon glitter at all. And the
         // broad sheen at distance is ONE soft patch, not a striped one:
@@ -750,6 +922,16 @@ export function createSky(sceneRef) {
         // close-up keeps its streaky glitter via streakSpec) while
         // the patch is added after it, unmodulated — so default at
         // Region is as smooth as nospec, with the patch kept.
+        // Round 13 — large-scale sea mottling: smooth value noise at
+        // ~50 u cells, +-4% on the base colour. It is far above Nyquist
+        // at every camera (50 u = 100+ px/cycle at Region), so it never
+        // aliases and never fades — it is the sea's own large-scale
+        // texture at Region distance, where the chop and caps are (by
+        // design) fully faded out. Applied to the base colour only,
+        // before the spec add (round-10 rule: nothing that multiplies
+        // after the add may carry structure across the moon patch).
+        float mott = vnoise(vPos.xz * 0.02 + vec2(uTime * 0.010, -uTime * 0.008));
+        col *= 0.96 + 0.08 * mott;
         col *= 1.0 + (streak - 0.5) * 0.10;
         if (uOceanDebug != 2.0) {
           float streakSpec = mix(0.55 + 0.75 * streak, 1.0, aaSpec);
@@ -944,8 +1126,9 @@ export function updateSky(dt, time) {
  *   - _env: the season + day/night base state (setEnvironment, every frame)
  *   - _storm: the typhoon storm mood 0..1 (setStormMood, on change)
  * Final = base, darkened by the storm, with hard readability floors so
- * night + storm can never go pitch black: sun >= 0.12, hemi >= 0.22,
- * ambient >= 0.18. The fill light in three-setup.js (0.35, warm) is
+ * night + storm can never go pitch black: sun >= 0.18, hemi >= 0.30,
+ * ambient >= 0.25 (round 13: raised from 0.12 / 0.22 / 0.18 — night must
+ * stay readable with real moonlight, see seasons.js). The fill light in three-setup.js (0.35, warm) is
  * untouched — it is a fixed readability floor on top of all of this.
  * No per-frame allocation: _env is preallocated and copied into.
  */
@@ -991,15 +1174,19 @@ function applyLighting() {
   const nightF = _env.nightF;
 
   // --- sun / moon directional light (positioned along the disc dir) ---
+  // Round 13 floors raised (sun 0.12 -> 0.18, hemi 0.22 -> 0.30,
+  // ambient 0.18 -> 0.25): the old floors were set when night was only
+  // hemi/ambient-readable; with real moonlight (seasons.js now points
+  // this light at the moon) the storm+night worst case must still read.
   sunLight.position.copy(_env.sunDir).multiplyScalar(40);
-  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.12);
+  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.18);
   sunLight.color.copy(lerpColor(_env.sunColor, SUN_COL[1], t, _tmpColor));
 
   // --- hemisphere + ambient (floors keep night readable) ---
-  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.22);
+  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.30);
   hemiLight.color.copy(lerpColor(_env.hemiSky, _tmpColor2.setHex(0x2c3542), t * 0.6, _tmpColor));
   hemiLight.groundColor.copy(lerpColor(_env.hemiGround, _tmpColor2.setHex(0x141a14), t * 0.6, _tmpColor));
-  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.18);
+  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.25);
   ambientLight.color.copy(_env.ambientColor);
 
   // --- sky dome: season/day base, storm-darkened; disc = sun by day, moon at night ---
@@ -1008,7 +1195,14 @@ function applyLighting() {
     skyMat.uniforms.horizonColor.value.copy(lerpColor(_env.skyHor, SKY_HORIZON[1], t, _tmpColor));
     skyMat.uniforms.sunDir.value.copy(_env.discDir);
     skyMat.uniforms.sunColor.value.copy(lerpColor(_env.sunDiscColor, _tmpColor2.setHex(0x9aa8c0), t * 0.5, _tmpColor));
+    skyMat.uniforms.moonF.value = nightF; // round 13: crisp textured moon disc at night
   }
+
+  // Round 13 — typhoon night dimming: the storms' unlit parts must
+  // follow the night (see enemies.js setTyphoonNightF). sky.js is the
+  // fan-out point because it already imports enemies and receives
+  // nightF every frame via setEnvironment.
+  setTyphoonNightF(nightF);
 
   // --- fog: season/day base, storm-darkened and closed in ---
   if (scene.fog) {
