@@ -237,7 +237,8 @@ export function createSky(sceneRef) {
         // the moon (seasons.js discDir) and sunColor is the pale moon
         // colour, but the old shader only drew a soft glow blob — no
         // edge, no surface — so the sky read as moonless. The moon now
-        // gets a crisp ~1.8 deg disc with procedural maria: the disc
+        // gets a crisp ~2.6 deg disc (round 14: was ~1.8 deg) with
+        // procedural maria: the disc
         // plane coords come from projecting vDir onto the plane
         // perpendicular to the moon direction, and two octaves of value
         // noise darken blotches across it, so it reads as a textured
@@ -248,7 +249,7 @@ export function createSky(sceneRef) {
           vec3 up = abs(sd.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
           vec3 tx = normalize(cross(up, sd));
           vec3 ty = cross(sd, tx);
-          vec2 mc = vec2(dot(vd, tx), dot(vd, ty)) / 0.0314;
+          vec2 mc = vec2(dot(vd, tx), dot(vd, ty)) / 0.045; // round 14: disc radius ~2.6 deg (was 0.0314 / ~1.8 deg)
           float r = length(mc);
           float disc = 1.0 - smoothstep(0.94, 1.0, r);
           float maria = 0.80 + 0.20 * vnoise(mc * 1.6 + 7.3);

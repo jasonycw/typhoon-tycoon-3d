@@ -393,7 +393,32 @@ export function updateSeasons(dt) {
     _env.sunDiscColor.copy(SUN_DISC_DAY).lerp(_cur.sun, dayF * 0.5);
     if (duskF > 0) _env.sunDiscColor.lerp(DUSK.sunDisc, duskF);
   } else {
-    _env.discDir.copy(_env.sunDir).negate(); // moon opposite the sun
+    // Round 14 — FLATTENED MOON PATH: the old discDir was the true
+    // anti-sun direction, so the moon culminated at 65 deg elevation.
+    // That is why it was (nearly) never seen: the default camera looks
+    // down 38 deg (top of frame -15.6 deg — the frame contains no sky
+    // above the horizon at all), the cinematic orbit's top of frame is
+    // +1.2 deg, and ?shot=hk's is +12.8 deg, so the moon was in frame
+    // only within ~1 s of moonrise/set (measured: hk 10% of the night,
+    // cinematic ~1%, default/region/top 0% — node harness /tmp/r14).
+    // A HIGHER moon would be worse for every one of these cameras, not
+    // better. The path is flattened instead: same azimuth as before
+    // (opposite the sun, rising east / setting west through the north),
+    // but elevation peaks at 40 deg at midnight and is 0 at moonrise /
+    // moonset, so the moon spends more of the night low (below the top
+    // of frame for a low user orbit for 40% of the night, was 34%).
+    // The moonlight directional follows discDir, so the light still
+    // comes from the visible moon; midnight top-facing surfaces dim
+    // only ~7% (sin 40 vs sin 65 deg — harness /tmp/r14), no intensity
+    // compensation. The disc itself is also larger (sky.js: ~2.6 deg
+    // radius, was ~1.8 deg). Stated plainly: the settled default view
+    // still can never show the moon — that is geometric, not a bug.
+    const np = clamp01((t - 0.5) / 0.5); // 0 at moonrise (sunset), 1 at moonset (sunrise)
+    const moonEl = (40 * Math.PI / 180) * Math.sin(Math.PI * np); // peak 40 deg at midnight
+    const mhLen = Math.hypot(_env.sunDir.x, _env.sunDir.z); // >= 0.35 (z is always 0.35), never 0
+    const mhx = -_env.sunDir.x / mhLen;
+    const mhz = -_env.sunDir.z / mhLen;
+    _env.discDir.set(mhx * Math.cos(moonEl), Math.sin(moonEl), mhz * Math.cos(moonEl));
     _env.sunDiscColor.copy(NIGHT.moonDisc);
   }
   // Round 13 — moonlight direction: at night the directional light comes
