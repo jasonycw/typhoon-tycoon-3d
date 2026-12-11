@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { state } from '../core/state.js';
 import { getTerrainMesh, terrainHeight, groundHeight, isSeaAt } from '../world/map.js';
 import { setEnvironment } from '../world/sky.js';
+import { initNightLights, updateNightLights } from './night-lights.js';
 
 // ==================== SEASONS + DAY/NIGHT ====================
 //
@@ -68,12 +69,24 @@ import { setEnvironment } from '../world/sky.js';
 // own colours, and the seasons read through the sky / fog / sun palette
 // and the HUD instead of through the ground.
 //
-// NIGHT READABILITY: at night the sun light becomes pale moonlight
-// (intensity 0.15, never below 0.12 even in a storm), hemisphere 0.30 and
-// ambient 0.22 (floors 0.22 / 0.18 under storm darkening). Typhoons,
-// laser beams, range rings and HP bars are all MeshBasicMaterial (unlit),
-// towers carry emissive parts, and the HUD is DOM — none of them dim at
-// night. City lights (below) make the night skyline read clearly.
+// NIGHT READABILITY (round 13 — Jason: night was unplayable, no moon,
+// no moonlight, buildings unlit, typhoons brighter than the map):
+//   * MOONLIGHT: the old code kept the directional light on the true sun
+//     path all night, so after sunset it sat BELOW the horizon and lit
+//     nothing — night ran on hemi/ambient only, which is why the terrain
+//     went unreadable. The directional is now the moon at night
+//     (intensity 0.5, from discDir — see updateSeasons), hemi 0.55,
+//     ambient 0.38. sky.js floors were raised to match (sun 0.18, hemi
+//     0.30, ambient 0.25 under storm darkening).
+//   * MOON: a crisp textured disc in the sky dome (sky.js, moonF).
+//   * LIT BUILDINGS: night-lights.js adds a per-structure glow sprite +
+//     ground light pool and brightens the static emissive windows at
+//     night, so placed towers/buildings stay identifiable.
+//   * TYPHOONS: enemies.js setTyphoonNightF dims the unlit storm parts
+//     to 30% and the emissive lifts to 15% at full night, so storms sit
+//     darker than the lit map. Laser beams, range rings and HP bars are
+//     MeshBasicMaterial (unlit) and the HUD is DOM — those stay bright on
+//     purpose. City lights (below) make the night skyline read clearly.
 //
 // PERFORMANCE: one Points draw call per lights layer (two layers share one
 // geometry), no per-frame allocations — every colour / vector below is a
@@ -230,6 +243,7 @@ function makeGlowSprite() {
 }
 
 export function initSeasons(scene) {
+  initNightLights();
   const { positions, count } = sampleCityLights();
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -345,15 +359,23 @@ export function updateSeasons(dt) {
   const duskF = sunY > 0 ? clamp01(1 - sunY * 4.5) : 0; // warm glow near the horizon
   const sunUp = sunY > -0.02;
 
-  // Sun / moon light: day sun 2.4 * season factor, night moonlight 0.15.
+  // Sun / moon light (round 13): day sun 2.4 * season factor, night
+  // MOONLIGHT 0.5 from the moon direction (see the disc block below,
+  // which sets _env.sunDir to discDir at night). The old night value
+  // was 0.15 AND the light stayed on the true sun path, i.e. below the
+  // horizon all night — it lit nothing, and night readability came only
+  // from hemi/ambient. Hemi 0.55 / ambient 0.38 at night (was 0.30 /
+  // 0.22) lift the terrain to readable without washing out the night:
+  // total night light (0.5 + 0.55 + 0.38) is still far below day
+  // (2.4 + 0.85 + 0.35), so night still reads as night.
   _env.sunIntensity = sunUp
-    ? 0.15 + (2.4 * _cur.sunI - 0.15) * dayF
-    : 0.15;
+    ? 0.5 + (2.4 * _cur.sunI - 0.5) * dayF
+    : 0.5;
   _env.sunColor.copy(NIGHT.moon).lerp(_cur.sun, dayF);
-  _env.hemiIntensity = 0.30 + (0.85 - 0.30) * dayF;
+  _env.hemiIntensity = 0.55 + (0.85 - 0.55) * dayF;
   _env.hemiSky.copy(NIGHT.hemiSky).lerp(_cur.hemiSky, dayF);
   _env.hemiGround.copy(NIGHT.hemiGround).lerp(DAY.hemiGround, dayF);
-  _env.ambientIntensity = 0.22 + (0.35 - 0.22) * dayF;
+  _env.ambientIntensity = 0.38 - 0.03 * dayF;
   _env.ambientColor.copy(NIGHT.ambient).lerp(DAY.ambient, dayF);
 
   // Sky + fog: night palette -> season palette by dayF, then dusk warmth.
@@ -374,6 +396,11 @@ export function updateSeasons(dt) {
     _env.discDir.copy(_env.sunDir).negate(); // moon opposite the sun
     _env.sunDiscColor.copy(NIGHT.moonDisc);
   }
+  // Round 13 — moonlight direction: at night the directional light comes
+  // from the moon (discDir), not from below the horizon (see the sun
+  // block above). The switch happens at sunUp=false, when the light is
+  // at its 0.5 night floor — no visible pop.
+  if (!sunUp) _env.sunDir.copy(_env.discDir);
   _env.waterSunDir.copy(_env.discDir);
   _env.fogNear = _cur.fogNear;
   _env.fogFar = _cur.fogFar;
@@ -391,6 +418,9 @@ export function updateSeasons(dt) {
   // --- city lights fade in with the night ---
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
   if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.22;
+
+  // --- lit buildings (round 13): markers + light pools + window boost ---
+  updateNightLights(nightF);
 
   // --- HUD cache ---
   _hud.seasonName = s.name;
