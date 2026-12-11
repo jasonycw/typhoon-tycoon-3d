@@ -8,32 +8,34 @@ Defend Hong Kong from typhoons for 20 years. The game plays on the whole South C
 
 ## Screenshots
 
-Real live screenshots from the Round 12 build, captured 2026-12-11 during live verification of `Round 12 · 49d3e95` — no mock-ups, no renders. (Round 13 re-capture is planned; see Videos below.)
+Real live screenshots from the Round 13 build, captured 2026-12-11 during live verification of `Round 13 · 45fa3ca` — no mock-ups, no renders.
 
 ![Region view in daylight](assets/screenshots/region-day.jpg)
-*The whole region in daylight — real satellite terrain, the Pearl River estuary, the cable-stayed Hong Kong–Zhuhai–Macau Bridge, and the full glass HUD with the two-row build bar and radar minimap.*
+*Spring Day 10:00, Year 0 — the whole region in daylight: real satellite terrain, the Pearl River estuary, Hong Kong and the small Chek Lap Kok island at the centre, and the Gerstner sea with its swell pattern visible across the south sea.*
 
 ![Night sea with the moon patch](assets/screenshots/region-night-moon.jpg)
-*Autumn night, Year 4 — the moon patch on the south sea is a smooth radial glow with no banding; the sea is dark and smooth.*
+*Autumn Night 03:00, Year 3 — the moon patch on the south sea is a smooth radial glow with no banding; five typhoons drift as grey moonlit puffs and the coastal city lights are on.*
 
 ![Laser tower firing](assets/screenshots/laser-action.jpg)
-*Summer, Year 10 — a laser tower fires at a typhoon ("TYPHOON DISSIPATED +80 HSI"); 14 storms are active and the danger vignette is up.*
+*Winter Dawn 07:00, Year 8 — two laser beams in a V from the tower platform ("TYPHOON DISSIPATED +80 HSI"); the beams are scaled to the tower, not Death-Star sized.*
+
+![Chek Lap Kok airport, true scale](assets/screenshots/airport.jpg)
+*Spring Dusk 16:00, Year 1 — the first clean airport shot: two runways, the platform and the small terminal at true local scale, with the container port cranes beside it.*
 
 ![Start screen](assets/screenshots/start-screen.jpg)
-*The start screen — goal, controls and the Round 12 build marker with the satellite texture status.*
+*The start screen — goal, controls and the Round 13 build marker with the satellite texture status.*
 
-### Videos (planned — to be captured live)
+### Videos
 
-Short clips showing off the game in motion, replacing the stills above where motion matters:
+Short clips from the same Round 13 live verification run (frame bursts captured during play, assembled with `tools/make-clip.sh` — MP4 linked, GIF embedded):
 
-- Gerstner ocean, day and night — swell, chop and the smooth moon patch
-- Laser tower firing and a typhoon dissipating
-- Repel tower diverting a storm around its ring
-- Night lighting — moon, lit buildings, typhoons dimming after dark
-- Cinematic orbit over the harbour
-- A full storm season at 2× speed
+![Laser tower firing](assets/videos/laser-firing.gif)
+*[laser-firing.mp4](assets/videos/laser-firing.mp4) (2.0 s, 3 frames at 1.5 fps, 1920×958) — laser beams firing at typhoons, with "TYPHOON DISSIPATED +80 HSI" toasts. The burst's 8-frame run also held a Year 8 banner frame and four Game Over frames; only the three clean laser frames are in the clip.*
 
-Capture pipeline: the live verification browser takes frame bursts during play; `tools/make-clip.sh` assembles a folder of frames into an MP4 and a GIF with ffmpeg (already on the build machine). No clips have been captured yet — this section is a placeholder until the Round 13 live verification run.
+![Typhoons approaching Hong Kong](assets/videos/typhoon-approach.gif)
+*[typhoon-approach.mp4](assets/videos/typhoon-approach.mp4) (2.7 s, 8 frames at 3 fps, 1920×958) — typhoons converging on Hong Kong through the day/night cycle; the later frames of the run are Game Over overlays and are not in the clip.*
+
+Still to capture live: the Gerstner ocean day and night, a repel tower diverting a storm around its ring, night lighting (moon, lit buildings, typhoons dimming after dark), the cinematic orbit over the harbour, and a full storm season at 2× speed.
 
 ## Features
 
@@ -175,7 +177,8 @@ assets/
   map-satellite.jpg   — real Esri World Imagery warped onto the map (the terrain texture)
   map-texture.png     — superseded painted texture (rounds 1–3), kept for reference
   map-mask.js         — land/sea bitmask derived from map.png
-  screenshots/        — live screenshots from the Round 12 verification (see Screenshots above)
+  screenshots/        — live screenshots from the Round 13 verification (see Screenshots above)
+  videos/             — live clips from the Round 13 verification (see Videos above)
 tools/
   make-clip.sh        — assemble a folder of captured frames into an MP4 + GIF with ffmpeg (see Videos above)
 ```
