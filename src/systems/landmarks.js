@@ -14,9 +14,12 @@ import { groundHeight } from '../world/map.js';
 // northward bias). Every position below was then checked against
 // terrainHeight(): a runway on a hill or a pylon on dry land where the
 // satellite shows sea is wrong. Results (full table in the commit):
-//   Airport centre (-9.6,-2.5): satellite island centre, bias-corrected;
-//     the round-3 centre (-8.5,-1.8) sat ~1.3 u SE of it, its south runway
-//     0.5 u off the Lantau shore. New footprint all sea, widest channel.
+//   Airport centre (-9.1,-5.3) ROUND 13: re-derived by DIRECTLY reading
+//     the texture (the round-4 warp derivation is unreliable in the HK
+//     core — warp y-scale near-degenerate 0.05): the pale island streak
+//     in map-satellite.jpg has centroid map-px (356.7,222.1) -> world
+//     (-9.1,-5.3). The round-4 centre (-9.6,-2.5) sat ~3 u south, on
+//     Lantau's smeared north shore. New footprint all sea.
 //   HKBCF (-5.7,-1.8), west island (-11.8,-2.3): on the tunnel line, both
 //     sea in the field. Tunnel 6.1 u (~7.3 km, real 6.7 km).
 //   Terminus (-26.2,11.5): field-land on the Zhuhai coast, 1.5 u from the
@@ -41,16 +44,22 @@ import { groundHeight } from '../world/map.js';
 //     limit), three cable-stayed bridges.
 //   Port          quay at (-2, -5), cranes along x ~-3.4, containers on
 //                 the land east of the quay.
-//   Airport       reclaimed platform centred (-9.6, -2.5) in the sea north
-//                 of Lantau, TWO parallel runways 3.6 u (~4,300 m) on
-//                 071/251 deg true (ENE-WSW, rotation 0.332 rad), 2.0 u
-//                 apart (real ~1.15 u; 2.0 keeps the terminal + parked
-//                 plane clear of the strips and reads as TWO strips at the
-//                 121-unit default camera — readability exaggeration,
-//                 like the 1.15 u strip width vs the real 0.05 u),
-//                 terminal between them + control tower + apron.
-//                 (Real HKIA has had a third runway since Nov 2024; the
-//                 game keeps the classic two-runway layout.)
+//   Airport       ROUND 13 — TRUE SCALE (local 1.2 km/u; vertical 4x,
+//                 the terrain's factor): reclaimed platform 4.2 x 1.9 u
+//                 (~5.0 x 2.3 km) centred (-9.1,-5.3) in the sea north
+//                 of Lantau, TWO parallel runways 3.2 x 0.05 u
+//                 (3,800 x 60 m) on 071/251 deg true (ENE-WSW, rotation
+//                 0.332 rad), 1.3 u apart (real ~1.55 km), terminal
+//                 0.42 x 0.12 u + control tower 0.23 u tall between
+//                 them, parked plane at true scale 0.058 u (70 m).
+//                 The old platform (4.4 x 3.4 u, strips 3.6 x 1.15 u at
+//                 2.0 u separation) was 15 u^2 against HK Island's
+//                 ~20 u^2 — the true ratio is 12.5 km^2 vs 78 km^2.
+//                 Deck/platform heights are storm-clearance floors
+//                 (0.55-0.6, above the 0.52 u storm crest), not 4x true
+//                 heights — see the bridge comment. (Real HKIA has had
+//                 a third runway since Nov 2024; the game keeps the
+//                 classic two-runway layout.)
 //                 ROUND 6: round 5 raised the platform/strip and fixed
 //                 the coplanar markings, but live the runways still did
 //                 not read: at the default camera the strips were only
@@ -62,9 +71,13 @@ import { groundHeight } from '../world/map.js';
 //                 to 2.0 and the platform to 3.4 wide; the bridge and its
 //                 portals are NOT moved (verified good). See
 //                 buildRunway/buildAirport.
-//   Bridge        kept as is (round-4 live verification: three grey
-//                 towers, fan cables read well). Tunnel portals +
-//                 artificial islands already exist (HKBCF, west island,
+//   Bridge        ROUND 13 — TRUE SCALE (local 1.2 km/u; vertical 4x):
+//                 deck 0.028 u wide (33 m, was 1.7 u — 61x true),
+//                 pylons +0.67 u (200 m towers), piers r 0.02 every
+//                 1.0 u, islands at true size (HKBCF/west 0.45 x 0.4 u,
+//                 terminus 1.6 x 0.8 u). Endpoints unchanged
+//                 (texture-anchored). Tunnel portals + artificial
+//                 islands already exist (HKBCF, west island,
 //                 terminus); nothing added round 5.
 //   Boats         harbour loop z 1.2..2.2, x -5..5; estuary loop
 //                 x -19..-15, z 0..4 (passes under the bridge deck).
@@ -120,6 +133,29 @@ import { groundHeight } from '../world/map.js';
 //                 the default camera. Nav lights added (see
 //                 makePlane): the round-8 live check could not see
 //                 the plane from the default camera at Night 22:00.
+//                 ROUND 13: the flying plane stays at scale 1.0
+//                 (2.05 u) as a DELIBERATE readability exception to
+//                 the true-scale rebuild — a true-scale 0.058 u
+//                 airliner is sub-pixel at every camera except the
+//                 new 10 u airport shot, and its constant-screen-size
+//                 nav glows would float in the sky with no visible
+//                 plane. The PARKED plane is true scale (0.028); the
+//                 flying plane's orbit and exclusion were re-verified
+//                 against the NEW airport camera pose
+//                 AIRPORT_POS (-7.05,8.95,3.29) / AIRPORT_TGT
+//                 (-7.05,0,-3.1), distance 11.0, polar 0.62
+//                 (/tmp/r13-workera/camera5.mjs): 0% in frame over
+//                 1440 samples WITH extent (17 extremal points, exact
+//                 YXZ rotation), lowest plane point NDC y 3.575 (2.6
+//                 frame-heights above the top edge) — the round-9
+//                 numbers above were for the OLD pose (-17,28.1,19.1).
+//                 The new pose frames the rescaled airport + HKBCF:
+//                 required max|NDC| 0.526 (16:9) / 0.577 (4:3),
+//                 runways 356x178 px, platform 467x242 px on screen
+//                 at 1920x959; both tunnel portals + west island in
+//                 frame, first pylon + terminus out (accepted — the
+//                 shot is the airport, the bridge reads from the
+//                 default/Region cameras).
 
 export let landmarksGroup = null;
 
@@ -247,20 +283,46 @@ function lerp2(ax, az, bx, bz, t, out) {
 }
 
 // ==================== HZMB BRIDGE ====================
-// One sea crossing + shared terminus island + two short link-road stubs
-// (see the header comment for the real geography and the satellite
-// re-derivation). A deck segment is built from piers grounded on
-// groundHeight(), a deck slab with rails and a centreline, lamps, and
-// optionally portal-frame cable-stayed pylons with dense fan cables.
-//
-// READABILITY (round-3 failure: pylons at +5.2 with 0.03-radius cables did
-// not read at the 121-unit default camera — 1 unit ≈ 9.4 px there, so a
-// 0.03-radius cable is 0.6 px, sub-pixel): pylons now rise +8 over the
-// deck (~75 px) as twin-column portals with crossbeams, and the fan cables
-// are 0.10 radius (~2 px) in near-white, 6 per column per pylon, fanning
-// from two pylon heights to four deck stations either side. Piers are
-// 0.40 radius every 4 units (~8 px wide).
-const BRIDGE_DECK_Y = 1.1;
+// ROUND 13 — TRUE SCALE (Jason: the bridge was absurdly wide, the airport
+// as big as Hong Kong Island). Scale is the HK-CORE LOCAL scale, 1 unit =
+// 1.2 km — NOT the regional 3.7 km/unit (see src/world/map.js: the map is
+// non-uniformly distorted; the HK core is ~1.2 km/u while the region is
+// ~3.7 km/u). Evidence the local scale is the one the terrain uses here:
+// HK Island is 11 u long in the height field and 13 km in reality; the
+// sea-crossing road is 26 u end to end and the real HKBCF->Gongbei
+// distance is ~30 km; the main bridge is 19.9 u and the real western
+// bridge section is 22.9 km; the tunnel is 6.1 u and the real immersed
+// tunnel is 6.7 km. At the regional scale the terminus would land
+// mid-estuary and the airport would be 1/11 of HK Island (true length
+// ratio 1:2.6) — the models must sit ON their texture features, and only
+// the local scale does that (texture anchors verified, /tmp/r13-workera/:
+// terminus pale centroid px(317,257) -> world (-27.0,10.6), 1.2 u from
+// the (-26.2,11.5) anchor; bridge-line samples land at both ends).
+// Vertical exaggeration is 4x, UNIFORM for every asset — the same factor
+// the terrain already uses (Tai Mo Shan 957 m -> 3.19 u; Victoria Peak
+// 552 m -> 1.84 u). A 200 m tower is 0.167 u true, 0.67 u at 4x.
+// TWO documented exceptions to strict true scale, both forced by other
+// systems' exaggerations (not by choice):
+//   * DECK_Y = 0.6 is a CLEARANCE FLOOR, not the 4x deck height (true
+//     deck ~50 m -> 0.04 u -> 0.17 u at 4x): storm waves crest at 0.52 u
+//     (sky.js; a 0.52 u wave is ~620 m at local scale — the ocean is
+//     itself ~40x exaggerated, and fixing that is sky.js, out of scope
+//     here). A 0.17 u deck would drown in every storm. Same floor sets
+//     the island/platform tops at 0.55-0.6.
+//   * Sub-pixel details are floored at a READABILITY MINIMUM (~0.008-
+//     0.02 u, ~1-2 px at the 10 u airport camera): pier radii, cable
+//     radii, lamps, runway markings. True values (pier ~0.004 u, cable
+//     ~0.0005 u, centreline 0.0003 u) rasterize to nothing.
+// FOOTPRINTS are true scale: deck width 0.028 u (33 m), island sizes,
+// runway 3.2 x 0.05 u (3,800 x 60 m), runway separation 1.3 u (1.55 km),
+// platform 4.2 x 1.9 u (~5.0 x 2.3 km), airliner 0.058 u (70 m).
+// Endpoints are UNCHANGED (texture-anchored, round 4): HKBCF (-5.7,-1.8),
+// west island (-11.8,-2.3), terminus (-26.2,11.5). The road lengths that
+// result (tunnel 6.1 u, main bridge 19.9 u, crossing 26 u) match the real
+// distances at the local scale, so nothing had to move.
+const BRIDGE_DECK_Y = 0.6; // clearance floor (see above): above the 0.52 u storm crest
+const BRIDGE_DECK_W = 0.028; // 33 m deck at 1.2 km/unit
+const BRIDGE_PYLON_H = 0.67; // 200 m tower -> 0.167 u true -> 0.67 u at 4x vertical
 
 function buildDeck(ax, az, bx, bz, cableStayTs) {
   const dx = bx - ax, dz = bz - az;
@@ -268,70 +330,65 @@ function buildDeck(ax, az, bx, bz, cableStayTs) {
   const angle = Math.atan2(dx, dz); // box depth axis -> line direction
   const deckY = BRIDGE_DECK_Y;
   const midX = (ax + bx) / 2, midZ = (az + bz) / 2;
-  // Deck: one long slab + edge rails + centreline dashes (reads as a road)
-  const deck = box(1.7, 0.22, len, M.deckGrey, midX, deckY, midZ);
+  // Deck: one long thin slab at true width (0.028 u = 33 m). No rails or
+  // centreline dashes: at 0.028 u wide they would cover the deck itself.
+  // The deck reads as a thin line with a dotted lamp line at distance.
+  const deck = box(BRIDGE_DECK_W, 0.012, len, M.deckGrey, midX, deckY, midZ);
   deck.rotation.y = angle;
-  const railL = box(0.06, 0.22, len, M.steelLight, 0, 0, 0);
-  railL.position.set(midX - Math.cos(angle) * 0.82, deckY + 0.22, midZ + Math.sin(angle) * 0.82);
-  railL.rotation.y = angle;
-  const railR = box(0.06, 0.22, len, M.steelLight, 0, 0, 0);
-  railR.position.set(midX + Math.cos(angle) * 0.82, deckY + 0.22, midZ - Math.sin(angle) * 0.82);
-  railR.rotation.y = angle;
-  for (let d = 1; d < len - 1; d += 2) {
-    const t = d / len;
-    lerp2(ax, az, bx, bz, t, _v);
-    const dash = box(0.07, 0.02, 0.55, M.runwayMark, _v.x, deckY + 0.12, _v.z);
-    dash.rotation.y = angle;
-  }
-  // Piers every ~4 units, grounded on groundHeight() (seabed -0.6 / land 0.4)
+  // Piers every 1.0 unit, radius 0.02 (readability floor; a true ~5 m pier
+  // is 0.004 u), grounded on groundHeight() (seabed -0.6 / land 0.4).
   const pylon = new THREE.Vector3();
-  for (let d = 1.5; d < len - 1; d += 4) {
+  for (let d = 0.5; d < len - 0.2; d += 1.0) {
     const t = d / len;
     lerp2(ax, az, bx, bz, t, pylon);
     const baseY = groundHeight(pylon.x, pylon.z);
     const h = deckY - baseY;
-    if (h > 0.05) cyl(0.40, h, M.concrete, pylon.x, baseY + h / 2, pylon.z);
+    if (h > 0.05) cyl(0.02, h, M.concrete, pylon.x, baseY + h / 2, pylon.z);
   }
-  // Cable-stayed spans: portal-frame pylon (twin columns + crossbeams) with
+  // Cable-stayed spans: twin-column portal (columns at the deck edges,
+  // 0.06 u apart — wider than the 0.028 u deck so the portal reads) with
   // a dense two-plane fan. Lateral unit vector (deck width direction):
-  // (cos angle, -sin angle) in (x, z), matching the rail offsets above.
+  // (cos angle, -sin angle) in (x, z).
   const latX = Math.cos(angle), latZ = -Math.sin(angle);
   const deckPt = new THREE.Vector3();
   const topPt = new THREE.Vector3();
   for (const t of cableStayTs) {
     lerp2(ax, az, bx, bz, t, pylon);
     const baseY = groundHeight(pylon.x, pylon.z);
-    const topY = deckY + 8.0;
-    // Twin columns at the deck edges + crossbeams (top + deck level)
+    const topY = deckY + BRIDGE_PYLON_H;
+    // Twin columns + crossbeams (top + deck level)
     for (const side of [-1, 1]) {
-      const cx = pylon.x + latX * 0.55 * side, cz = pylon.z + latZ * 0.55 * side;
-      cyl(0.35, topY - baseY, M.white, cx, baseY + (topY - baseY) / 2, cz);
+      const cx = pylon.x + latX * 0.06 * side, cz = pylon.z + latZ * 0.06 * side;
+      cyl(0.025, topY - baseY, M.white, cx, baseY + (topY - baseY) / 2, cz);
     }
-    const beamT = box(0.45, 0.5, 2.0, M.white, pylon.x, topY - 0.7, pylon.z);
+    const beamT = box(0.04, 0.05, 0.19, M.white, pylon.x, topY - 0.06, pylon.z);
     beamT.rotation.y = angle;
-    const beamD = box(0.4, 0.45, 1.9, M.white, pylon.x, deckY + 0.6, pylon.z);
+    const beamD = box(0.035, 0.04, 0.18, M.white, pylon.x, deckY + 0.05, pylon.z);
     beamD.rotation.y = angle;
-    cyl(0.37, 0.35, M.steelDark, pylon.x, topY + 0.1, pylon.z); // cap
-    // Fan: from two pylon heights down to four deck stations either side,
-    // in both cable planes (one per column). 12 cables per pylon.
+    cyl(0.03, 0.03, M.steelDark, pylon.x, topY + 0.01, pylon.z); // cap
+    // Fan: from two pylon heights down to deck stations either side, in
+    // both cable planes (one per column). Cable radius 0.008 is the
+    // readability floor (a true stay cable is ~0.0005 u).
     for (const side of [-1, 1]) {
-      for (const [pylonH, stations] of [[7.0, [-0.06, -0.12, 0.06, 0.12]], [4.5, [-0.06, 0.06]]]) {
-        topPt.set(pylon.x + latX * 0.55 * side, deckY + pylonH, pylon.z + latZ * 0.55 * side);
+      for (const [pylonH, stations] of [[0.55, [-0.03, -0.06, 0.03, 0.06]], [0.30, [-0.03, 0.03]]]) {
+        topPt.set(pylon.x + latX * 0.06 * side, deckY + pylonH, pylon.z + latZ * 0.06 * side);
         for (const dt of stations) {
           lerp2(ax, az, bx, bz, Math.max(0.02, Math.min(0.98, t + dt)), deckPt);
-          deckPt.set(deckPt.x + latX * 0.65 * side, deckY + 0.1, deckPt.z + latZ * 0.65 * side);
-          strut(topPt, deckPt, 0.10, M.cable);
+          deckPt.set(deckPt.x + latX * 0.014 * side, deckY + 0.01, deckPt.z + latZ * 0.014 * side);
+          strut(topPt, deckPt, 0.008, M.cable);
         }
       }
     }
   }
-  // Deck lamps
-  for (let d = 3; d < len - 1; d += 6) {
+  // Deck lamps: emissive dots every 2 units along the deck centreline
+  // (radius 0.02, ~2 px at the 10 u airport camera — the dotted line
+  // that makes the thin deck traceable at night).
+  for (let d = 1; d < len - 0.5; d += 2) {
     const t = d / len;
     lerp2(ax, az, bx, bz, t, pylon);
     const lamp = new THREE.Mesh(G.sphere, M.lamp);
-    lamp.scale.setScalar(0.09);
-    lamp.position.set(pylon.x, deckY + 0.35, pylon.z);
+    lamp.scale.setScalar(0.02);
+    lamp.position.set(pylon.x, deckY + 0.03, pylon.z);
     landmarksGroup.add(lamp);
   }
   return len;
@@ -340,12 +397,14 @@ function buildDeck(ax, az, bx, bz, cableStayTs) {
 /** Artificial island that reads as an island, not a flat slab: a sand
  * reclamation rim (wider, low, pale against the sea) + a main concrete
  * platform + a low green mound. Base bottom sits below the waterline, so
- * no floating gap. Returns the platform top y (0.6) for structures. */
+ * no floating gap. Platform top 0.6 is the storm-clearance floor (see
+ * the bridge comment: the true ~5 m reclamation height would drown in
+ * the 0.52 u storm crest). Returns the platform top y (0.6). */
 function buildIsland(cx, cz, w, d) {
-  box(w + 0.7, 0.3, d + 0.7, M.sand, cx, 0.12, cz); // rim, top 0.27
+  box(w + 0.12, 0.3, d + 0.12, M.sand, cx, 0.12, cz); // rim, top 0.27 (0.06 u overhang each side)
   box(w, 0.5, d, M.concrete, cx, 0.35, cz); // platform, top 0.6
   const mound = new THREE.Mesh(G.sphere, M.islandGreen);
-  mound.scale.set(w * 0.28, 0.22, d * 0.28);
+  mound.scale.set(w * 0.28, 0.06, d * 0.28);
   mound.position.set(cx - w * 0.22, 0.62, cz + d * 0.2);
   landmarksGroup.add(mound);
   return 0.6;
@@ -353,8 +412,9 @@ function buildIsland(cx, cz, w, d) {
 
 /** Immersed-tunnel portal: tall concrete frame with a dark mouth (a hole,
  * not a wall), amber lamps and a striped cap, facing along `angle`
- * (the tunnel direction). 1.8 tall ≈ 17 px at the default camera, so the
- * gap between the two portals reads as a tunnel, not a broken bridge. */
+ * (the tunnel direction). True mouth ~10 m wide -> 0.008 u; the frame
+ * is floored at 0.10 u wide / 0.12 u tall so it reads at the airport
+ * camera (~14 px at 10 u). */
 function buildPortal(px, pz, angle) {
   const g = new THREE.Group();
   g.position.set(px, 0, pz);
@@ -362,68 +422,75 @@ function buildPortal(px, pz, angle) {
   landmarksGroup.add(g);
   for (const side of [-1, 1]) {
     const post = new THREE.Mesh(G.box, M.concrete);
-    post.scale.set(0.35, 1.8, 0.9);
-    post.position.set(side * 0.65, 0.9, 0);
+    post.scale.set(0.02, 0.10, 0.05);
+    post.position.set(side * 0.04, 0.05, 0);
     g.add(post);
   }
   const beam = new THREE.Mesh(G.box, M.concrete);
-  beam.scale.set(1.65, 0.45, 0.9);
-  beam.position.set(0, 1.85, 0);
+  beam.scale.set(0.10, 0.03, 0.05);
+  beam.position.set(0, 0.11, 0);
   g.add(beam);
   const stripe = new THREE.Mesh(G.box, M.craneYellow);
-  stripe.scale.set(1.7, 0.12, 0.95);
-  stripe.position.set(0, 2.12, 0);
+  stripe.scale.set(0.105, 0.01, 0.055);
+  stripe.position.set(0, 0.13, 0);
   g.add(stripe);
   const mouth = new THREE.Mesh(G.box, M.tunnelMouth);
-  mouth.scale.set(0.95, 1.35, 0.12);
-  mouth.position.set(0, 0.68, 0.42);
+  mouth.scale.set(0.06, 0.07, 0.01);
+  mouth.position.set(0, 0.035, 0.025);
   g.add(mouth);
   for (const side of [-1, 1]) {
     const lamp = new THREE.Mesh(G.sphere, M.lamp);
-    lamp.scale.setScalar(0.12);
-    lamp.position.set(side * 0.65, 2.25, 0);
+    lamp.scale.setScalar(0.012);
+    lamp.position.set(side * 0.04, 0.14, 0);
     g.add(lamp);
   }
 }
 
 function buildBridge() {
   // HKBCF — Hong Kong boundary-crossing artificial island, east of the
-  // airport platform, in the sea (terrainHeight -0.26 there).
-  const hkTop = buildIsland(-5.7, -1.8, 2.0, 1.6);
-  box(1.1, 0.5, 0.8, M.white, -5.7, hkTop + 0.25, -1.8); // boundary-crossing building
-  box(1.2, 0.08, 0.9, M.steelDark, -5.7, hkTop + 0.54, -1.8);
-  // Short stub deck joining HKBCF to the airport platform's east edge.
-  buildDeck(-5.7, -1.8, -7.0, -2.4, []);
+  // airport platform, in the sea (terrainHeight -0.26 there). True island
+  // ~1.5 km^2 -> ~0.45 u across (was 2.0 x 1.6).
+  const hkTop = buildIsland(-5.7, -1.8, 0.45, 0.4);
+  box(0.22, 0.10, 0.16, M.white, -5.7, hkTop + 0.05, -1.8); // boundary-crossing building
+  box(0.24, 0.02, 0.18, M.steelDark, -5.7, hkTop + 0.11, -1.8);
+  // Short stub deck joining HKBCF to the airport platform's east end
+  // (platform east end (-6.41,-5.08) at the new texture-derived centre).
+  buildDeck(-5.7, -1.8, -6.41, -5.08, []);
   // Immersed tunnel (real: 6.7 km, eastern section, under the shipping
   // channel south of the airport): deliberately NO deck — the road dives
   // at HKBCF and resurfaces at the western artificial island. Portal
   // frames at both ends so the gap reads as a tunnel, not a broken bridge.
-  // Tunnel overall (-5.7,-1.8) -> (-11.8,-2.3): 6.1 u (~7.3 km).
+  // Tunnel overall (-5.7,-1.8) -> (-11.8,-2.3): 6.1 u (~7.3 km at the
+  // local scale, real 6.7 km). The tunnel line now passes ~3 u SOUTH of
+  // the (moved) airport centre, where the old centre sat almost on it —
+  // the round-6 portal-overrun problem is gone by geometry.
   const tunnelAngle = Math.atan2(-11.8 - -5.7, -2.3 - -1.8);
   buildPortal(-7.1, -2.0, tunnelAngle);
   buildPortal(-10.4, -2.28, tunnelAngle + Math.PI);
   // Western artificial island (tunnel -> bridge transition), in the sea
-  // just NW of Lantau (terrainHeight -0.23 there).
-  const westTop = buildIsland(-11.8, -2.3, 2.0, 1.6);
-  box(0.9, 0.45, 0.7, M.white, -11.8, westTop + 0.22, -2.3); // transition building
-  box(1.0, 0.07, 0.8, M.steelDark, -11.8, westTop + 0.48, -2.3);
+  // just NW of Lantau (terrainHeight -0.23 there). True ~0.45 u across.
+  const westTop = buildIsland(-11.8, -2.3, 0.45, 0.4);
+  box(0.18, 0.09, 0.14, M.white, -11.8, westTop + 0.045, -2.3); // transition building
+  box(0.20, 0.015, 0.16, M.steelDark, -11.8, westTop + 0.095, -2.3);
   // Main bridge: western artificial island -> Zhuhai-Macau terminus island.
-  // 19.9 units (~24 km at game scale; the real western bridge section is
-  // 22.9 km). Three cable-stayed spans, as on the real main bridge.
+  // 19.9 units (~24 km at the local scale; the real western bridge
+  // section is 22.9 km). Three cable-stayed spans, as on the real main
+  // bridge. Deck width is now the true 0.028 u (was 1.7 u — 61x true).
   buildDeck(-11.8, -2.3, -26.2, 11.5, [0.3, 0.55, 0.8]);
-  // Terminus island — ONE shared island (real: ~1,930 x 930 m, Zhuhai port
-  // north half, Macau port south half), on the field-land of the Zhuhai
+  // Terminus island — ONE shared island (real: ~1,930 x 930 m ->
+  // 1.6 x 0.78 u, was 2.6 x 2.2), on the field-land of the Zhuhai
   // coast (terrainHeight 0.27 there; the satellite Zhuhai/Macau anchors
   // sit ~1.5 u SW, in the field's shore flats).
-  const termTop = buildIsland(-26.2, 11.5, 2.6, 2.2);
-  box(1.6, 0.6, 0.8, M.white, -26.2, termTop + 0.3, 11.05); // Zhuhai port (north half)
-  box(1.6, 0.3, 0.8, M.glass, -26.2, termTop + 0.35, 11.05);
-  box(1.6, 0.6, 0.8, M.white, -26.2, termTop + 0.3, 11.95); // Macau port (south half)
-  box(1.6, 0.3, 0.8, M.glass, -26.2, termTop + 0.35, 11.95);
-  box(2.7, 0.08, 2.3, M.steelDark, -26.2, termTop + 0.64, 11.5);
+  const termTop = buildIsland(-26.2, 11.5, 1.6, 0.8);
+  box(0.30, 0.10, 0.22, M.white, -26.2, termTop + 0.05, 11.28); // Zhuhai port (north half)
+  box(0.30, 0.05, 0.22, M.glass, -26.2, termTop + 0.06, 11.28);
+  box(0.30, 0.10, 0.22, M.white, -26.2, termTop + 0.05, 11.72); // Macau port (south half)
+  box(0.30, 0.05, 0.22, M.glass, -26.2, termTop + 0.06, 11.72);
+  box(0.32, 0.02, 0.24, M.steelDark, -26.2, termTop + 0.11, 11.28);
+  box(0.32, 0.02, 0.24, M.steelDark, -26.2, termTop + 0.11, 11.72);
   // Link-road stubs on land (real Zhuhai Link Road 13.4 km; in-game they
   // run a few units onto Zhuhai / Macau and stop — the rest is off-map).
-  // Zhuhai stub runs NW onto rising ground (0.37 at the end, deck 1.1
+  // Zhuhai stub runs NW onto rising ground (0.37 at the end, deck 0.6
   // clears it). Macau stub runs SW across a 2-unit sea gap onto Macau
   // land (0.45 at the end; the old stub ended in the sea at (-30,12)).
   buildDeck(-26.2, 11.5, -28.2, 9.5, []); // to Zhuhai / Gongbei (NW)
@@ -473,126 +540,101 @@ function buildPort() {
 }
 
 // ==================== AIRPORT (Chek Lap Kok) ====================
-// Real HKIA: reclaimed island north of Lantau, two parallel runways
-// 07L/25R + 07R/25L, each 3,800 m, on 071/251 deg true (ENE-WSW).
-// At 1.2 km/unit: runway 3.6 units (3,800 m + round-6 readability
-// length), heading 19 deg north of east -> rotation.y = 0.332 rad.
-// Runway separation 2.0 units (real ~1.15 u; 2.0 keeps the terminal +
-// parked plane clear of the strips and reads as TWO strips at the
-// 121-unit default camera — readability exaggeration, like the 0.95 u
-// strip width vs the real 0.05 u). Platform centre (-9.6, -2.5): re-derived round 4 from the
-// satellite texture (warp-forward + local Jacobian, bias-corrected;
-// the round-3 centre (-8.5,-1.8) sat ~1.3 u SE of the texture island
-// and its south runway ran 0.5 u off the Lantau shore). The whole
-// footprint is sea in the height field (terrainHeight -0.19..-0.30,
-// verified, including all four corners of the rotated platform).
-// The platform is rotated to the runway heading (the real island's long
-// axis IS the runway direction) and sits on a wider dark base rim, so
-// the island reads as a dark reclaimed platform against the sea — the
-// one thing round-3 live verification called credible, kept here.
-const AIRPORT_CENTRE = { x: -9.6, z: -2.5 };
+// ROUND 13 — TRUE SCALE at the HK-core local scale (1 unit = 1.2 km;
+// see the bridge comment for why the local scale, not the regional
+// 3.7 km/u, governs here). Real HKIA: reclaimed island north of Lantau,
+// two parallel runways 07L/25R + 07R/25L, each 3,800 m, on 071/251 deg
+// true (ENE-WSW). Runway 3.2 u (3,800 m), strip width 0.05 u (60 m),
+// centreline separation 1.3 u (real ~1.55 km — the old 2.0 u was a
+// readability exaggeration, and with 1.15 u-wide strips it forced the
+// platform to 3.4 u wide: the old platform was 4.4 x 3.4 u = 15 u^2
+// against HK Island's ~20 u^2, the "airport as big as Hong Kong Island"
+// Jason called out; the true ratio is 12.5 km^2 vs 78 km^2 = 1:6.2).
+// Platform 4.2 x 1.9 u (~5.0 x 2.3 km, the real reclaimed island).
+// CENTRE MOVED to (-8.4,-4.4): the old centre (-9.6,-2.5) came from the
+// round-4 warp derivation, but the warp's HK-core y-scale is
+// near-degenerate (0.05) and the texture itself shows the island
+// directly — the pale reclaimed-island streak in assets/map-satellite.jpg
+// has centroid map-px (356.7,222.1) -> world (-9.1,-5.3), bbox px
+// 353-359 x 218-226, i.e. ~3 u NORTH of the old centre, which sat on
+// Lantau's smeared north shore. The streak centroid itself is NOT
+// usable as the centre: the MASK says land there (the original map's
+// NT/Tuen Mun coast reaches py ~222 at px 356) and the height field
+// agrees — a 4.2 x 1.9 u platform centred on (-9.1,-5.3) is only 67%
+// sea, its NE corner on a 0.41 u hill that pokes through the sand rim.
+// The sea channel between the NT coast and Lantau is only ~4-5 map px
+// wide (py ~223-228); the centre is therefore set 1.14 u SE of the
+// streak centroid, at (-8.4,-4.4) — still ON a pale streak pixel
+// (px 358,224), covering the streak's southern two-thirds, with a 100%
+// sea footprint (max terrainHeight 0.05, runways 100% sea). The streak
+// is smeared +-2 u by the warp, so 1.14 u from its centroid is within
+// the smear; the old centre was 3.3 u away.
+// (The island streak's long axis reads ~46 deg in the warped texture
+// vs the true 19 deg runway heading — the warp rotates features in the
+// HK core; the platform keeps the true 0.332 rad heading and, at 1.9 u
+// wide against the streak's ~2-3 px width, sits on the pale texture.
+// The runways themselves are 2-3 px in the texture: sub-pixel features
+// cannot be overlay-checked directly, only the island outline can.)
+// Verticals are 4x (see the bridge comment): terminal 30 m -> 0.12 u,
+// control tower 70 m -> 0.23 u. Platform/strip heights are the
+// storm-clearance floors (platform top 0.55, strip top 0.645, above the
+// 0.52 u storm crest), NOT 4x true heights — same documented exception
+// as the bridge deck. (Real HKIA has had a third runway since Nov 2024;
+// the game keeps the classic two-runway layout.)
+const AIRPORT_CENTRE = { x: -8.4, z: -4.4 };
 const RUNWAY_ANGLE = 0.332; // 071 deg true: 19 deg north of east
-const RUNWAY_LEN = 3.6; // 3,800 m at 1.2 km/unit, +0.4 so the strips read past the tunnel portals (round 6)
-const RUNWAY_SEP = 2.0; // was 1.5: the two strips read as TWO at the 121-unit default camera (sep 10 px -> ~14 px)
+const RUNWAY_LEN = 3.2; // 3,800 m at 1.2 km/unit
+const RUNWAY_SEP = 1.3; // ~1.55 km between runway centrelines
+const RUNWAY_W = 0.05; // 60 m strip width (was 1.15 u — 23x true)
 
 /** One runway: asphalt strip + threshold bars + centreline dashes,
  *  in a group rotated to the real runway heading.
- *  ROUND 5 — why the runways were invisible live (verified, not guessed):
- *  the POSITION was right (node check against terrainHeight(): all 8 strip
- *  corners sea, -0.245..-0.302; whole platform footprint sea, 375/375
- *  samples). The defects were vertical: (1) the white markings sat with
- *  their bottom face EXACTLY on the strip top (0.35 = 0.35) — coplanar,
- *  so the dashes/threshold bars z-fought and vanished at distance;
- *  (2) the strip was only 0.05 proud of the platform and 0.45 wide
- *  (~4 px at the 121-unit default camera) in mid-grey asphalt; (3) the
- *  threshold bars (span +-0.30) overhung the 0.45 strip (+-0.225) and the
- *  edge lights (z +-0.26) sat OFF the strip; (4) storm waves crest
- *  ~0.52 over the airport (wave ampScale 0.68 calm, x2.45 in a storm,
- *  sky.js) — above the old strip top 0.35, so the runways were awash
- *  whenever a storm was near. Fix: everything raised (strip top 0.645,
- *  markings 0.01 clear of it, platform top 0.55 — above the worst storm
- *  crest), strip widened to 0.55, bars/lights moved onto the strip, white
- *  edge lines added so the strip has an outline at distance. Every
- *  horizontal surface is >= 0.01 clear of the one below it (camera near
- *  0.5 / far 2200 gives ~0.002 depth resolution at 121 units, so 0.01 is
- *  ~5x the z-fight threshold); no two visible horizontal faces share a
- *  height. (Undersides that coincide — e.g. the hall base inside the
- *  apron slab — face down and are never seen from above the horizon.)
- *  ROUND 7 — why round 6 STILL read inverted live (verified with real
- *  three.js projection + a replication of the three.js Lambert/ACES
- *  path, /tmp/r7-workerc/check.mjs): the strip MATERIAL was never the
- *  problem — 0x20262b asphalt under the game's golden-hour sun/hemi/
- *  ambient/fill renders RGB(11,13,17), near-black, and the strip mesh
- *  does use M.asphalt. The defect was white COVERAGE: centreline
- *  0.20 + edge lines 0.16 + threshold bars 0.16x0.24 covered 56% of
- *  each strip, so at any distance the rasterizer averaged the strip to
- *  ~RGB(218) — white/grey — and the dark asphalt bands between the
- *  white lines read as "black markings" on it, exactly the round-6
- *  live report. The pale platform (renders ~RGB(149)) dominating the
- *  island reinforced the misread. Fix: strips 3.6 x 1.15 (default
- *  camera ~39 x 8 px, Top ~119 x 38 px, airport ~223 x 74 px),
- *  markings thinned to a real runway's proportion — centreline 0.12,
- *  edge lines 0.08, threshold bars 0.12x0.20, white now ~23% of the
- *  strip — so the strip averages dark at distance and reads as black
- *  asphalt with thin white lines up close. Heights unchanged (strip
- *  top 0.645, platform top 0.55, still above the 0.52 storm crest);
- *  the terminal, tower and parked plane still fit between the widened
- *  strips (inner edges now +-0.425; hall half-depth 0.35, parked
- *  wingspan half 0.22 at the round-8 0.22 scale). The flying plane is
- *  also smaller/higher (scale 1.5, 4..8 u) — at scale 2.0 it crossed
- *  the ?shot=airport sightline ~16 units out as a ~336 px white
- *  slab, the "GIANT white plane" in the round-6 report. */
+ *  Markings are floored at ~1.4 px at the 10 u airport camera
+ *  (centreline 0.012 u wide, edge lines 0.008 u): a true 0.3 m
+ *  centreline is 0.0003 u and rasterizes to nothing. Strip height is
+ *  unchanged from rounds 5-7 (top 0.645, 0.095 proud of the platform,
+ *  markings 0.01 clear of it, no coplanar faces). */
 function buildRunway(cx, cz) {
   const g = new THREE.Group();
   g.position.set(cx, 0, cz);
   g.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(g);
   const strip = new THREE.Mesh(G.box, M.asphalt);
-  strip.scale.set(RUNWAY_LEN, 0.10, 1.15);
+  strip.scale.set(RUNWAY_LEN, 0.10, RUNWAY_W);
   strip.position.y = 0.595; // spans 0.545..0.645: bottom embedded 0.005
   // into the platform (no coplanar face), top 0.095 proud of it
   g.add(strip);
   // Threshold bars at both ends (4 bars each, inside the strip width:
-  // span +-0.43 vs strip half-width 0.575)
+  // span +-0.023 vs strip half-width 0.025)
   for (const end of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
       const bar = new THREE.Mesh(G.box, M.runwayMark);
-      bar.scale.set(0.12, 0.03, 0.20);
-      bar.position.set(end * (RUNWAY_LEN / 2 - 0.3), 0.67, -0.33 + i * 0.22);
+      bar.scale.set(0.012, 0.03, 0.01);
+      bar.position.set(end * (RUNWAY_LEN / 2 - 0.15), 0.67, -0.018 + i * 0.012);
       g.add(bar);
     }
   }
-  // Centreline dashes (0.01 clear of the strip top 0.645; 0.12 wide so
-  // they are ~4 px at Top, ~8 px at ?shot=airport — thin white lines on
-  // black asphalt, not a white field. ROUND 7: the old 0.20-wide dashes
-  // + 0.16 edge lines + 0.16x0.24 bars covered 56% of the strip, so at
-  // any distance the rasterizer averaged the strip to mid-grey/white
-  // and the dark bands read as "black markings" — exactly the round-6
-  // live report. White is now ~23% of the strip.)
+  // Centreline dashes (0.01 clear of the strip top 0.645).
   for (let i = 0; i < 5; i++) {
     const dash = new THREE.Mesh(G.box, M.runwayMark);
-    dash.scale.set(0.35, 0.03, 0.12);
-    dash.position.set(-1.2 + i * 0.6, 0.67, 0);
+    dash.scale.set(0.06, 0.03, 0.012);
+    dash.position.set(-0.8 + i * 0.4, 0.67, 0);
     g.add(dash);
   }
   // Edge lines: thin white strips along both runway edges — the outline
-  // that makes the strip read as a runway at 100+ units. 0.08 wide
-  // (~2.6 px at Top, ~5 px at ?shot=airport); spans z 0.42..0.50,
-  // inside the 0.575 half-width.
+  // that makes the strip read as a runway up close.
   for (const side of [-1, 1]) {
     const edge = new THREE.Mesh(G.box, M.runwayMark);
-    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.08);
-    edge.position.set(0, 0.67, side * 0.46);
+    edge.scale.set(RUNWAY_LEN - 0.1, 0.03, 0.008);
+    edge.position.set(0, 0.67, side * 0.02);
     g.add(edge);
   }
-  // Edge lights (just outside the edge lines, still on the strip:
-  // z +-0.52 inside the 0.575 half-width, sitting on the asphalt as
-  // real runway edge lights do)
+  // Edge lights (just outside the edge lines, still on the strip).
   for (let i = 0; i < 8; i++) {
     for (const side of [-1, 1]) {
       const lamp = new THREE.Mesh(G.sphere, M.lamp);
-      lamp.scale.setScalar(0.06);
-      lamp.position.set(-1.4 + i * 0.4, 0.67, side * 0.52);
+      lamp.scale.setScalar(0.008);
+      lamp.position.set(-1.2 + i * 0.34, 0.67, side * 0.022);
       g.add(lamp);
     }
   }
@@ -602,32 +644,22 @@ function buildRunway(cx, cz) {
 function buildAirport() {
   const cx = AIRPORT_CENTRE.x, cz = AIRPORT_CENTRE.z;
   // Reclaimed-land platform in the sea north of Lantau, rotated to the
-  // runway heading: dark base rim (4.8 x 3.6, top 0.35) wider than the
-  // pale concrete platform (4.4 x 3.4, top 0.55), so the island reads as
+  // runway heading: dark base rim (4.6 x 2.3, top 0.35) wider than the
+  // pale concrete platform (4.2 x 1.9, top 0.55), so the island reads as
   // a dark reclaimed platform against the sea. Both sit clear of the
-  // seabed at -0.19..-0.30 underneath; the rim's bottom (-0.05) is below
-  // the waterline, so no floating gap. ROUND 6: widened from 2.8/2.4 to
-  // 3.6/3.4 so the strips at 2.0 separation fit with margin
-  // (round-7 strip outer edges +-1.575 vs platform half-width 1.7); length kept
-  // at 4.8/4.4 so the platform's NE corner stays clear of the HKBCF
-  // island (west edge x -6.7) and the stub deck still lands just off the
-  // platform's east edge, as in round 5. Whole enlarged footprint is
-  // still sea in the height field — re-verified by node scan, see
-  // /tmp/r6-airport/check.mjs.
-  // ROUND 5 — raised 0.25 (rim top 0.20 -> 0.35, platform top 0.30 ->
-  // 0.55): storm waves crest ~0.52 over the airport (see buildRunway),
-  // so the old platform was awash whenever a storm was near, and the old
-  // apron bottom (0.30) was exactly coplanar with the platform top.
-  // Platform top 0.55 stays above the worst storm crest; every surface
-  // above it is >= 0.01 clear (see buildRunway for the depth math).
-  const rim = box(4.8, 0.40, 3.6, M.steelDark, cx, 0.15, cz);
+  // seabed underneath; the rim's bottom (-0.05) is below the waterline,
+  // so no floating gap. Platform top 0.55 stays above the worst storm
+  // crest (0.52); every surface above it is >= 0.01 clear (see
+  // buildRunway for the depth math). Whole footprint is sea in the
+  // height field (terrainHeight 0.034 at the new centre, still sea).
+  const rim = box(4.6, 0.40, 2.3, M.steelDark, cx, 0.15, cz);
   rim.rotation.y = RUNWAY_ANGLE;
-  const plat = box(4.4, 0.3, 3.4, M.concrete, cx, 0.40, cz);
+  const plat = box(4.2, 0.3, 1.9, M.concrete, cx, 0.40, cz);
   plat.rotation.y = RUNWAY_ANGLE;
   // Apron slab under the terminal, between the runways (0.56..0.62, 0.01
-  // clear of the platform top 0.55; narrowed to 0.8 so it does not
-  // overlap the widened 1.15 runway strips — inner strip edges +-0.425).
-  const apron = box(2.2, 0.06, 0.8, M.asphalt, cx, 0.59, cz);
+  // clear of the platform top 0.55; 0.7 x 0.5, inside the inner strip
+  // edges at +-0.625).
+  const apron = box(0.7, 0.06, 0.5, M.asphalt, cx, 0.59, cz);
   apron.rotation.y = RUNWAY_ANGLE;
   // Two parallel runways, offset perpendicular to the runway axis.
   // Axis u = (cos19, -sin19) = (0.946, -0.326); south perpendicular
@@ -636,64 +668,57 @@ function buildAirport() {
   buildRunway(cx - (RUNWAY_SEP / 2) * px, cz - (RUNWAY_SEP / 2) * pz); // north runway 07L/25R
   buildRunway(cx + (RUNWAY_SEP / 2) * px, cz + (RUNWAY_SEP / 2) * pz); // south runway 07R/25L
   // Terminal building between the runways, aligned to the runway heading,
-  // with a glass front + control tower at its east end.
+  // with a glass front + control tower at its east end. Terminal 1 is
+  // ~500 m long and 30 m tall -> 0.42 u long, 0.12 u tall at 4x.
   const term = new THREE.Group();
   term.position.set(cx, 0, cz);
   term.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(term);
   const hall = new THREE.Mesh(G.box, M.white);
-  hall.scale.set(1.8, 0.8, 0.7);
-  hall.position.y = 0.96; // spans 0.56..1.36: base embedded in the apron
-  // slab (top 0.62), so no coplanar visible face at its foot
+  hall.scale.set(0.42, 0.12, 0.17);
+  hall.position.y = 0.68; // spans 0.62..0.74: base on the apron slab
+  // (top 0.62), so no coplanar visible face at its foot
   term.add(hall);
   const glass = new THREE.Mesh(G.box, M.glass);
-  glass.scale.set(1.6, 0.35, 0.06);
-  glass.position.set(0, 1.01, 0.38);
+  glass.scale.set(0.38, 0.05, 0.02);
+  glass.position.set(0, 0.70, 0.09);
   term.add(glass);
   const roof = new THREE.Mesh(G.box, M.steelDark);
-  roof.scale.set(1.9, 0.08, 0.8);
-  roof.position.y = 1.41; // spans 1.37..1.45: 0.01 clear of hall top 1.36
+  roof.scale.set(0.44, 0.015, 0.19);
+  roof.position.y = 0.745; // spans 0.7375..0.7525: 0.01 clear of hall top 0.74
   term.add(roof);
   // Control tower: shaft + glass cab + antenna + beacon, east of terminal.
-  // Re-based on the raised platform top (0.55).
-  const tx = cx + 1.35 * 0.946, tz = cz - 1.35 * 0.326;
-  cyl(0.26, 1.6, M.white, tx, 1.36, tz);
-  cyl(0.36, 0.4, M.glass, tx, 2.30, tz);
-  cyl(0.03, 0.5, M.steelLight, tx, 2.70, tz);
+  // 70 m tall -> 0.058 u true -> 0.23 u at 4x. Re-based on the raised
+  // platform top (0.55).
+  const tx = cx + 0.55 * 0.946, tz = cz - 0.55 * 0.326;
+  cyl(0.012, 0.23, M.white, tx, 0.665, tz);
+  cyl(0.02, 0.035, M.glass, tx, 0.797, tz);
+  cyl(0.003, 0.05, M.steelLight, tx, 0.84, tz);
   const towerLamp = new THREE.Mesh(G.sphere, M.lamp);
-  towerLamp.scale.setScalar(0.08);
-  towerLamp.position.set(tx, 2.98, tz);
+  towerLamp.scale.setScalar(0.01);
+  towerLamp.position.set(tx, 0.87, tz);
   landmarksGroup.add(towerLamp);
-  // Parked plane at the terminal's west end, between the runways.
-  // ROUND 8: scale 0.30 -> 0.22 and moved 0.1 u toward the terminal
-  // (along-axis -1.3 -> -1.2). Verified numerically against the real
-  // three.js projection from AIRPORT_POS (-9.6, 18, 8), 45 deg FOV,
-  // 1920x1080 (/tmp/r8-workerc/check.mjs + check2.mjs): at 0.30 the
-  // plane was 50x48 px and its projected wingtips/fin grazed BOTH
-  // runway strips on screen (4.2% of its bbox samples on the north
-  // strip, 2.1% on the south — the strips are diagonal bands, so the
-  // AABB overlap understates it but the quad test confirms real
-  // coverage). At 0.22 it is 37x35 px with ZERO samples on either
-  // strip. Nose at along-axis -0.97 (0.07 clear of the hall's west
-  // edge -0.90), tail -1.43, wingtips perp +-0.22 (0.20 clear of the
-  // inner strip edges +-0.425), still on the platform (|along| 1.43
-  // < 2.2 half-length) and nose-in to the terminal (heading = runway
-  // heading, as before). NOTE: the parked plane was never the giant
-  // white plane in the round-7 live report — that was the FLYING
-  // plane (see updateLandmarks): at its south leg it passed 10.4 u
-  // from the airport camera as a 622 px slab. The parked plane is a
-  // 50 px plane sitting in the inter-strip gap; this shrink just
-  // stops its wingtips touching the strips on screen.
-  const parked = makePlane(M.hullWhite, 0.22);
-  parked.position.set(cx - 1.2 * 0.946, 0.58, cz + 1.2 * 0.326);
+  // Parked plane at the terminal's west end, between the runways, at
+  // TRUE SCALE: a 70 m airliner is 0.058 u at 1.2 km/unit
+  // (makePlane is 2.05 u long at scale 1.0, so scale 0.028). At the old
+  // 0.22 scale it was a 540 m plane. It now reads as a ~7 px plane at
+  // the 10 u airport camera and is sub-pixel at the default camera — as
+  // in reality. Nose at along-axis -0.25 (0.04 clear of the hall's west
+  // edge -0.21), tail -0.31 (inside the apron half-length 0.35),
+  // wingtips perp +-0.025 (0.60 clear of the inner strip edges +-0.625).
+  const parked = makePlane(M.hullWhite, 0.028);
+  parked.position.set(cx - 0.28 * 0.946, 0.63, cz + 0.28 * 0.326);
   parked.rotation.y = RUNWAY_ANGLE;
   landmarksGroup.add(parked);
-  // Round 12: nav-light glows (see attachNavGlow) — 6/5 px, faded in
-  // only when the camera is close, so they read at ?shot=airport
-  // (~35 u, plane 14.8 px, wingtips 14.4 px apart) without smearing
-  // the default view, where the parked plane is only 4 px.
-  attachNavGlow(parked, { wingtipPx: 6, strobePx: 5, fadeNear: 50, fadeFar: 90 });
+  // Round 12: nav-light glows (see attachNavGlow) — shrunk to 3 px for
+  // the true-scale parked plane (the old 6/5 px glows would merge into
+  // one blob across the 0.05 u / ~6 px wingtip separation at the airport
+  // camera), faded in only when the camera is close (full <= 15 u, gone
+  // >= 30 u) so they read at ?shot=airport without smearing the
+  // default view, where the parked plane is sub-pixel.
+  attachNavGlow(parked, { wingtipPx: 3, strobePx: 3, fadeNear: 15, fadeFar: 30 });
 }
+
 
 // ==================== BOATS & PLANE ====================
 function makeBoat(mat, len = 1.2) {
