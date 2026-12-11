@@ -105,6 +105,74 @@ export const AIRPORT_TGT = new THREE.Vector3(-17, 0, 6);
 export const REGION_TARGET = new THREE.Vector3(MAP_OFFSET_X, 0, MAP_OFFSET_Z);
 export const REGION_CAM_POS = new THREE.Vector3(MAP_OFFSET_X, 448, MAP_OFFSET_Z + 319.3);
 
+// ROUND 13 — CINEMATIC ORBIT (replaces the old static low-angle preset).
+// A slow 90-second orbit around Hong Kong: radius 36, height 15, target
+// locked on the harbour centre (0, 1, 0). Distance ~38.6, polar ~1.20 rad
+// (inside the 0-83 deg / 1.45 rad clamp, distance inside 10-600); at FOV
+// 45 the frame is ~32 units tall at the target, so HK Island, the
+// harbour, Kowloon and Lantau all stay in frame through the whole orbit
+// (verified numerically, /tmp/r13-cine.mjs — all eight sampled angles,
+// worst |NDC| 0.47 at 4:3 across island/harbour/Kowloon/Lantau/NT points,
+// island corners <= 0.38). The camera eases from its current
+// pose onto the orbit over CINEMATIC_BLEND_S seconds, so there is no snap.
+//
+// WHY NO DEPTH OF FIELD (verdict, not a TODO): BokehPass DOES exist in
+// this stack — three@0.165.0/examples/jsm/postprocessing/BokehPass.js,
+// reachable through the existing "three/addons/" import map (confirmed by
+// fetching it from the CDN, 2026-12-11) — but it is not feasible at
+// 60 fps here, for three concrete reasons:
+//   (1) COST: BokehPass.render() draws the WHOLE scene a second time
+//       with overrideMaterial = MeshDepthMaterial, then runs a
+//       full-screen bokeh-blur composite — on top of a scene that already
+//       carries a satellite-textured terrain and hundreds of transparent
+//       storm particles. That is roughly double the frame cost, every
+//       frame, for a mode that is meant to look its best.
+//   (2) WRONG DEPTH: the elements a cinematic should feature — laser
+//       beams, impact flashes, muzzle flashes, storm decks — are
+//       depthTest:false and/or transparent, so they write no usable depth
+//       and would smear, halo, or stay razor-sharp while the world
+//       behind them blurs. Correct DoF would need those effects reworked
+//       first, which is out of scope for a camera preset.
+//   (3) WIRING: a real DoF pass needs EffectComposer to own the render
+//       loop, i.e. replacing the renderer.render() call in game.js — a
+//       file outside this round's ownership — and focus distance would
+//       need per-frame tracking of the orbit target. The slow orbit +
+//       locked harbour target gives the cinematic feel (a focus-pull by
+//       motion, not by blur) with none of that cost.
+export const CINEMATIC_TARGET = new THREE.Vector3(0, 1, 0);
+const CINEMATIC_RADIUS = 36;
+const CINEMATIC_HEIGHT = 15;
+const CINEMATIC_PERIOD_S = 90; // one slow orbit every 90 s (~4 deg/s)
+const CINEMATIC_BLEND_S = 3; // ease from the current pose onto the orbit
+
+let cinematic = null; // { startMs, angle0, r0, h0, tgt0 } while the orbit runs
+
+function startCinematicOrbit() {
+  const off = camera.position.clone().sub(CINEMATIC_TARGET);
+  cinematic = {
+    startMs: performance.now(),
+    angle0: Math.atan2(off.z, off.x),
+    r0: Math.hypot(off.x, off.z),
+    h0: camera.position.y,
+    tgt0: controls.target.clone()
+  };
+  // Same damping-off discipline as startTween: no residual may shove the
+  // camera off the orbit path.
+  controls.enableDamping = false;
+  document.dispatchEvent(new CustomEvent('cinematic-change', { detail: { active: true } }));
+}
+
+export function stopCinematic() {
+  if (!cinematic) return;
+  cinematic = null;
+  restoreDamping();
+  document.dispatchEvent(new CustomEvent('cinematic-change', { detail: { active: false } }));
+}
+
+export function isCinematicActive() {
+  return cinematic !== null;
+}
+
 let tween = null; // { fromPos, toPos, fromTarget, toTarget, splinePos, splineTgt,
   //   easing, startMs, durMs, holdMs, leadMs, onDone } — see flyTo / flySpline.
   //   leadMs is an initial hold at the tween's start pose (intro only):
@@ -191,21 +259,24 @@ function flySpline(posCurve, tgtCurve, dur = 6.5, onDone = null, leadMs = 0) {
 }
 
 export function goPreset(name) {
+  // ROUND 13 — Cinematic is a TOGGLE now: pressing it while the orbit
+  // runs stops it and flies back to the default view. (The endIntro()
+  // below would stop the orbit first, so the toggle test must come
+  // before it.)
+  if (name === 'cinematic' && cinematic) {
+    endIntro(); // also stops the orbit, via cancelTween
+    flyTo(DEFAULT_CAM_POS, DEFAULT_TARGET, 1.8);
+    return;
+  }
   endIntro(); // a preset click ends the intro, not just its tween (see endIntro)
-  const c = new THREE.Vector3(0, 0.4, 0);
   if (name === 'cinematic') {
-    // Low, dramatic angle down Victoria Harbour: the intro's verified
-    // opening shot — low over the harbour's east end (12, 4.5, 1), looking
-    // WEST down the channel at (-5, 1.6, 1), water down the middle of frame,
-    // skyline on both sides. The old (16, 5.5, 20) -> (0, 0.4, 0) framing
-    // was the discredited round-3 intro start: south-east over open sea,
-    // its sightline to HK centre crossed the north-shore skyline band at
-    // height 0.54-0.74 while tower tops reach 1.02, so the harbour hid
-    // behind rooftops. This shot's sightline stays 1.7-3.9 above the water
-    // (intro spline check, /tmp/introcheck/check.mjs; re-verified here in
-    // /tmp/camcheck/check.mjs: ray clearance 1.73 min, polar 1.402 rad
-    // inside the 1.45 clamp, distance 17.2 inside 10-600).
-    flyTo(HARBOUR_POS, HARBOUR_TGT, 1.8);
+    // ROUND 13 — a proper cinematic SWEEP, not a static low angle: a
+    // slow 90-second orbit around Hong Kong at 36 units out and 15 up,
+    // target locked on the harbour centre, easing onto the orbit from
+    // wherever the camera is. Press Cinematic again (or any other
+    // preset, or drag) to stop it. There is NO depth-of-field here, by
+    // decision, not omission — see the DoF note at CINEMATIC_TARGET.
+    startCinematicOrbit();
   } else if (name === 'top') {
     // TRUE top-down over HK: camera directly above the centre, polar angle 0
     // (needs controls.minPolarAngle = 0 in three-setup.js — the old 0.08
@@ -219,7 +290,17 @@ export function goPreset(name) {
     // at any frame rate (verified numerically, /tmp/camcheck5/check.mjs).
     flyTo(TOP_POS, TOP_TGT, 1.8);
   } else if (name === 'low') {
-    flyTo(new THREE.Vector3(-13, 4.2, 13), c, 1.8);
+    // ROUND 13 — LOW is now the harbour close-up, not a generic low
+    // oblique: the intro's verified opening shot, low over the harbour's
+    // east end (12, 4.5, 1) looking WEST down the channel at (-5, 1.6, 1)
+    // — water down the middle of frame, skyline on both sides. (The old
+    // (-13, 4.2, 13) -> (0, 0.4, 0) pose looked at HK from the south-west
+    // with the island between the camera and the harbour, so the water
+    // the button promised was mostly hidden.) Sightline clearance 1.73
+    // min, polar 1.402 rad inside the 1.45 clamp, distance 17.2 inside
+    // 10-600 (intro spline check, /tmp/introcheck/check.mjs; re-verified
+    // in /tmp/camcheck/check.mjs).
+    flyTo(HARBOUR_POS, HARBOUR_TGT, 1.8);
   } else if (name === 'region') {
     // Whole-region overview (see REGION_CAM_POS framing math above)
     flyTo(REGION_CAM_POS, REGION_TARGET, 2.2);
@@ -262,6 +343,7 @@ export function snapToPreset(name) {
 
 export function cancelTween() {
   tween = null;
+  stopCinematic();
   restoreDamping();
 }
 
@@ -449,8 +531,32 @@ export function playIntro() {
  *  frame. Any pointer drag cancels the tween, so the user is always in
  *  control. */
 export function updateCameraTween(_dt) {
-  if (!tween) return;
   const now = performance.now();
+  // ROUND 13 — cinematic orbit: wall-clock driven like the tweens, so it
+  // runs at the same speed at any frame rate. The camera eases from its
+  // start pose onto the orbit over CINEMATIC_BLEND_S seconds (smoothstep
+  // on radius, height and target), then holds the orbit: radius 36,
+  // height 15, target locked on the harbour centre, ~4 deg/s. Runs after
+  // controls.update() (the game loop calls it first), so like the tweens
+  // it gets the last word each frame. Any drag / preset / intro end stops
+  // it via endIntro -> cancelTween -> stopCinematic.
+  if (cinematic) {
+    const t = (now - cinematic.startMs) / 1000;
+    const k = Math.min(1, t / CINEMATIC_BLEND_S);
+    const s = k * k * (3 - 2 * k);
+    const radius = cinematic.r0 + (CINEMATIC_RADIUS - cinematic.r0) * s;
+    const height = cinematic.h0 + (CINEMATIC_HEIGHT - cinematic.h0) * s;
+    const angle = cinematic.angle0 + t * (Math.PI * 2 / CINEMATIC_PERIOD_S);
+    camera.position.set(
+      CINEMATIC_TARGET.x + Math.cos(angle) * radius,
+      height,
+      CINEMATIC_TARGET.z + Math.sin(angle) * radius
+    );
+    controls.target.lerpVectors(cinematic.tgt0, CINEMATIC_TARGET, s);
+    camera.lookAt(controls.target);
+    return;
+  }
+  if (!tween) return;
   // Initial hold (intro only): progress stays 0 for leadMs after the
   // start, so the camera sits on the opening pose before any motion.
   const t = Math.min(1, Math.max(0, (now - tween.startMs - (tween.leadMs || 0)) / tween.durMs));

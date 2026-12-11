@@ -234,6 +234,9 @@ canvas { display: block; }
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 }
 .cam-btn:hover { background: rgba(40, 70, 110, 0.8); color: #fff; }
+/* ROUND 13 — Cinematic is a running mode: the active button stays lit
+   while the orbit runs (ui.js toggles .active on 'cinematic-change'). */
+.cam-btn.active { background: rgba(255, 138, 0, 0.85); border-color: rgba(255, 200, 120, 0.9); color: #fff; }
 
 /* ---------- toolbar: two keyboard rows (1-4 / Q-W-E-R) ---------- */
 #toolbar { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); pointer-events: auto; }

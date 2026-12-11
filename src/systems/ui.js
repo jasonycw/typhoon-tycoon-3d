@@ -457,6 +457,15 @@ export function initUIControls() {
   document.querySelectorAll('.cam-btn[data-cam]').forEach(btn => {
     btn.addEventListener('click', () => goPreset(btn.dataset.cam));
   });
+  // ROUND 13 — Cinematic is a running mode, not a one-shot flight: keep
+  // its button highlighted while the orbit runs, so it reads as a toggle.
+  // camera-controls.js fires 'cinematic-change' on start and on every
+  // stop path (second click, another preset, drag, intro end).
+  document.addEventListener('cinematic-change', (e) => {
+    document.querySelectorAll('.cam-btn[data-cam="cinematic"]').forEach(b => {
+      b.classList.toggle('active', !!e.detail?.active);
+    });
+  });
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Space' && (state.phase === 'playing' || state.phase === 'paused')) {
       e.preventDefault();
