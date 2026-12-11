@@ -14,6 +14,19 @@ export const enemies = [];
 // Debug handle for live inspection (window.__enemies).
 window.__enemies = enemies;
 
+// ROUND 13 — night dimming (see the puffMats comment above for the
+// diagnosis). _nightF is 0 by day, 1 at full night, driven every frame
+// by sky.js setEnvironment() (the existing per-frame env fan-out —
+// seasons.js owns the cycle, sky.js owns the lights, so the call lives
+// there rather than adding a seasons -> enemies edge). updateEnemies
+// reads it once per frame (nightBright / nightEmissive, below) and
+// applies it to every storm material.
+let _nightF = 0;
+export function setTyphoonNightF(f) {
+  _nightF = Math.min(1, Math.max(0, f));
+  window.__typhoonNightF = _nightF; // live inspection
+}
+
 const SPAWN_EDGE_MARGIN = 0.8;
 const DESPAWN_MAP_MARGIN = 2.0;
 
@@ -333,6 +346,27 @@ const spiralCloudTexture = createSpiralCloudTexture();
 // Per-storm CLONES of these templates are made in spawnEnemy (below) so
 // the whole storm can fade over HK; the templates themselves are never
 // attached to a mesh.
+//
+// ROUND 13 — that emissive lift is ALSO why typhoons glow against the
+// dark map at night (Jason, round 13). Diagnosis, by material:
+//   * decks / satellite faces / funnel / eyewall torus / bands / eye:
+//     MeshBasicMaterial — UNLIT. They output colour x texture at full
+//     strength whatever the lights do, so at night a white storm renders
+//     at ~0.9 luminance over a ~0.1 night sea. That is the main cause.
+//   * puffs / eyewall wall / cloud wall / rainband arms: Standard or
+//     Lambert WITH a fixed emissive lift (0.5 / 0.5 / 0.45 / 0.25). The
+//     diffuse term follows the lights down at night, but the emissive
+//     term does not — it is a constant addition — so the shaded side
+//     stays pale grey-white all night.
+//   * rain points: PointsMaterial, also unlit.
+// Nothing in updateEnemies ever followed the night: the storm's
+// brightness was a constant. The fix (setTyphoonNightF + the night block
+// in updateEnemies): at full night the unlit parts render at 30% of
+// their day colour and the emissive lifts at 15% of their day value —
+// still a pale cloud, but darker than the moonlit map and its city
+// lights. The lit (diffuse) parts need no scaling: they follow the
+// moonlight like everything else. HP bars are left alone — they are UI,
+// like the HUD, and must stay readable.
 const puffMats = [0xffffff, 0xf2f6fa, 0xe6edf4].map(color =>
   new THREE.MeshStandardMaterial({
     color, roughness: 1, metalness: 0,
@@ -882,6 +916,13 @@ export function updateEnemies(dt) {
   // clarity, lightning) uses sdt; pure visuals (deck spin, rain, puffs)
   // keep dt.
   const sdt = gameStep(dt);
+  // ROUND 13 — night factors (setTyphoonNightF above): unlit Basic /
+  // Points parts are dimmed by colour, lit Standard / Lambert parts by
+  // emissive. At full night a storm renders at 30% of its day colour
+  // (emissive at 15%) — still a pale cloud, but darker than the moonlit
+  // map and its city lights. Computed once per frame, not per storm.
+  const nightBright = 1 - 0.70 * _nightF;
+  const nightEmissive = 1 - 0.85 * _nightF;
   let minDistToHK = Infinity;
   let maxHitR = 0;
   for (let i = enemies.length - 1; i >= 0; i--) {
@@ -949,9 +990,9 @@ export function updateEnemies(dt) {
     const moveZ = Math.sin(e.moveAngle);
 
     if (slowed) {
-      for (const am of e.armMats) am.color.setHex(0xb3e5fc);
+      for (const am of e.armMats) am.color.setHex(0xb3e5fc).multiplyScalar(nightBright);
     } else {
-      for (const am of e.armMats) am.color.setHex(0xfafafa);
+      for (const am of e.armMats) am.color.setHex(0xfafafa).multiplyScalar(nightBright);
     }
 
     // ROUND 7: position before the move, for the segment throughHK guard below.
@@ -1125,7 +1166,24 @@ export function updateEnemies(dt) {
     else if (e.throughHK) clarityTarget = 0.30;
     else if (overHK) clarityTarget = 0.35;
     e.clarity += (clarityTarget - e.clarity) * Math.min(1, sdt * 1.5);
-    for (const f of e.fadeMats) f.mat.opacity = f.base * e.clarity;
+    for (const f of e.fadeMats) {
+      f.mat.opacity = f.base * e.clarity;
+      // ROUND 13 — night dimming (see setTyphoonNightF): the base colour
+      // / emissive are captured lazily on the first frame — every
+      // fadeMat colour is set once at spawn and never mutated elsewhere
+      // (armMats are not fadeMats; their colour is set in the slowed
+      // block above) — so the capture is the true day value, and the
+      // per-frame write below is idempotent at any nightF.
+      if (f.baseColor === undefined) {
+        f.baseColor = f.mat.color ? f.mat.color.clone() : null;
+        f.baseEmissive = f.mat.emissiveIntensity !== undefined ? f.mat.emissiveIntensity : 0;
+      }
+      if (f.baseColor && (f.mat.isMeshBasicMaterial || f.mat.isPointsMaterial)) {
+        f.mat.color.copy(f.baseColor).multiplyScalar(nightBright);
+      } else if (f.mat.emissive) {
+        f.mat.emissiveIntensity = f.baseEmissive * nightEmissive;
+      }
+    }
     e.hpBar.group.visible = e.clarity > 0.05;
     if (e.dissolving && e.clarity < 0.03) {
       removeEnemy(i);
@@ -1147,8 +1205,18 @@ export function updateEnemies(dt) {
     // Eyewall pulses with storm intensity
     e.eyewallMat.opacity = 0.9 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1) * e.clarity;
     e.funnelMat.opacity = 0.38 * (0.3 + hpRatio * 0.7) * e.clarity;
+    // Round 13 — night: the torus + funnel are MeshBasicMaterial
+    // (unlit), so they need the same colour dim as the fadeMats decks
+    // (their colours are constants — white / 0xdfe8f0 — never mutated
+    // elsewhere, so setHex here is the day value every frame).
+    e.eyewallMat.color.setHex(0xffffff).multiplyScalar(nightBright);
+    e.funnelMat.color.setHex(0xdfe8f0).multiplyScalar(nightBright);
     for (const am of e.armMats) {
       am.opacity = (am._bop || 0.2) * (0.3 + hpRatio * 0.7) * e.clarity;
+      // Round 13 — night: the rainband arms are Lambert with a 0.25
+      // emissive lift (set at spawn); dim the lift with the night so
+      // the bands follow the dark like the puffs do.
+      am.emissiveIntensity = 0.25 * nightEmissive;
     }
     // Wind streak particles orbit (differential: inner faster)
     if (e.mesh.userData.particles) {
