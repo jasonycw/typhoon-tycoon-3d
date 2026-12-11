@@ -704,11 +704,49 @@ export function createSky(sceneRef) {
         // its window is now (0.04, 0.09) (see the note at the aaCap
         // definition and the whitecaps comment below); only aaDetail
         // still uses (0.20, 0.40).
+        // Round 15: aaDetail moved too — see the note at its definition.
         // Round 14: the aaCap window moved to (0.04, 0.09) — see the
         // whitecaps comment below. aaDetail keeps the (0.20, 0.40)
         // window: the detail chop is NOT a stripe contributor at the
         // default SE sea (nodetail changes nothing there), so it stays.
-        float aaDetail = smoothstep(0.20, 0.40, fw); // 1.91 u detail waves
+        // Round 15 — that round-14 claim is WRONG, and the 10 u-smoothed
+        // sd it rested on was blind to the live stripes (a 10 u box
+        // smooth of a ~9 u-period sine averages to ~zero: the live band
+        // period is ~30 px on screen, ~9 u along the ground track, so
+        // the metric only ever saw the 55 u caps crests). The stripes
+        // ARE the detail chop, read through fresnel: the detailGrad
+        // tilt is up to ~0.8 rad (amp 0.38 x summed gradients ~2.0),
+        // and at the default camera's grazing view fresnel (pow 3,
+        // 0.55 mix to sky) turns that tilt into alternating light/dark
+        // bands — the 5.5 u train (dir (0.80,0.60)) dominates (removing
+        // it alone: band energy 0.328 -> 0.207), the 3.1 u train is
+        // second (0.291), the 1.9 u train negligible. Node harness
+        // (/tmp/r15/harness.mjs — GPU-faithful: per-vertex Gerstner
+        // attributes on the 2 u grid, barycentric interpolation across
+        // the real triangles, full fragment shader, default camera,
+        // Spring Day 08:00, uTime 5.4): full band fraction 0.328, sd
+        // 0.088, peak period ~33 px (live JPEG: 0.15-0.25, sd 0.06-0.12,
+        // peak ~30 px); noDetail collapses it to 0.045 / 0.053 — the
+        // noDetail floor — while flatNormal, swellOnly, every single
+        // Gerstner train, caps, spec, glitter, streaks A/B and mottling
+        // change nothing (rmsDiff <= 0.007). The sun is NOT involved:
+        // noon gives byte-identical band numbers (fresnel reads N and
+        // V only; spec is ~0 across this sea at 08:00). The old window
+        // (0.20, 0.40) was keyed to the 1.91 u train's Nyquist, but the
+        // 5.5 u train is still well resolved at fw 0.3 (18 px/cycle) —
+        // the problem is not aliasing, it is the grazing fresnel gain,
+        // and fw is the grazing proxy, so the window moves to
+        // (0.04, 0.10): ?shot=hk (fw 0.01-0.03) keeps full chop, the
+        // default sea (fw 0.06-0.41) loses it, Region (fw >= 0.39) is
+        // unchanged (detail was already 0 there). The chop survives
+        // only where the view is steep enough that fresnel is ~0, so
+        // the tilt prints through spec sparkle, not as bands. Same
+        // "close-up only" trade as round 14's caps; the sea keeps its
+        // streaks, mottling and swell shading (rendered before/after
+        // in /tmp/r15/full.png vs w1.png). Measured with the new
+        // window: band fraction 0.045 / sd 0.053 at 08:00, 12:00 and
+        // 16:00 (identical — sun-independent) and at uTime 100/137.
+        float aaDetail = smoothstep(0.04, 0.10, fw); // 1.91 u detail waves
         // Round 14 — caps are CLOSE-UP ONLY now (see the whitecaps
         // comment below for the diagnosis + numbers): the window moved
         // from (0.18, 0.40) to (0.04, 0.09). ?shot=hk (fw 0.01-0.03)
