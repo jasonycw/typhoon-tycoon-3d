@@ -91,8 +91,8 @@ export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
 // 20 u bridge at 4:3; the close-up framing and the all-pylons framing
 // cannot both hold. The runways, bridge and plane orbit are untouched —
 // camera only.
-export const AIRPORT_POS = new THREE.Vector3(-17, 28.1, 19.1);
-export const AIRPORT_TGT = new THREE.Vector3(-17, 0, 6);
+export const AIRPORT_POS = new THREE.Vector3(-7.05, 8.95, 3.29);
+export const AIRPORT_TGT = new THREE.Vector3(-7.05, 0, -3.1);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the

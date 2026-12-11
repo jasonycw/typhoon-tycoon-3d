@@ -110,6 +110,6 @@ if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' |
 // works with ?shot= (startGame + snapToPreset above) and without it.
 // Unknown or missing values mean the default ocean (mode 0). The mode is
 // mirrored to window.__OCEAN_DEBUG for live confirmation.
-const OCEAN_DEBUG_MODES = { flat: 1, nospec: 2, nocaps: 3, nodetail: 4, nofoam: 5, noswell: 6 };
+const OCEAN_DEBUG_MODES = { flat: 1, nospec: 2, nocaps: 3, nodetail: 4, nofoam: 5, noswell: 6, nogerstner: 7 };
 const oceanParam = new URLSearchParams(location.search).get('ocean');
 setOceanDebug(OCEAN_DEBUG_MODES[oceanParam] ?? 0);
