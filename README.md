@@ -199,6 +199,11 @@ Kong, `hk` is the low cinematic harbour view, `default` is the normal
 play view, `airport` is a close view of Chek Lap Kok at true scale — so a screenshot captures that exact view deterministically.
 Any other value is ignored and the game boots normally.
 
+Repel test: `?test=repel` (composes with `?shot=`) starts the game with
+University + Research Center already built and enough power/HSI to place a
+Repel tower immediately, so the repel ring and storm diversion can be
+checked in minutes. Without it the game is unchanged.
+
 Ocean bisection: `?ocean=flat|nospec|nocaps|nodetail|nofoam|noswell|nogerstner` (composes with `?shot=`, e.g. `?shot=region&ocean=nocaps`) disables one ocean-shader term at a time — `flat` renders a flat deep-blue sea with no fragment effects, `nogerstner` restores the pre-Round-13 sine-wave sea for comparison — so a screenshot at night from the Region view shows which term produces any banding. No parameter means the default ocean.
 
 ## Credits
