@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { scene } from '../core/three-setup.js';
 import { state, getStructConfig } from '../core/state.js';
 import { enemies, damageEnemy } from './enemies.js';
-import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnLaserImpact, spawnImpactRing, spawnSmoke, laserAimY } from './effects.js';
+import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnLaserImpact, spawnImpactRing, spawnShockwaveRing, spawnSmoke, laserAimY } from './effects.js';
 import { playLaserSound, startFreezeSound, stopFreezeSound, playRepelSound, playPowerDownSound, playPowerUpSound } from './audio.js';
 import { setStatus } from './ui.js';
 import { groundHeight } from '../world/map.js';
@@ -81,7 +81,10 @@ const G = {
 };
 const unitCylinderGeom = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
 const repelPulseGeom = new THREE.TorusGeometry(0.3, 0.035, 8, 32);
-export const sharedTowerGeoms = new Set([...Object.values(G), unitCylinderGeom, repelPulseGeom]);
+// ROUND 13 — thin flat ring (0.99-1.0 of unit radius) scaled to the repel
+// range: the visible boundary of the deflection zone, drawn on the water.
+const repelRangeGeom = new THREE.RingGeometry(0.99, 1.0, 64);
+export const sharedTowerGeoms = new Set([...Object.values(G), unitCylinderGeom, repelPulseGeom, repelRangeGeom]);
 
 // Shared static materials (never animated per-instance, so sharing is safe).
 const M = {
@@ -402,6 +405,18 @@ export function createTowerMesh(type) {
     }
     group.userData.rings = rings;
     group.userData.centerOffset = new THREE.Vector3(0, 1.5, 0);
+    // ROUND 13 — the deflection zone, drawn on the water: a thin orange
+    // ring at the repel range (scaled to t.range in updateTowers, so the
+    // CheungKong +10 boost shows). Pulsing opacity; the expanding wave in
+    // updateRepelPulse is the second half of the same signal.
+    const rangeRing = new THREE.Mesh(
+      repelRangeGeom,
+      new THREE.MeshBasicMaterial({ color: 0xff8a00, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false })
+    );
+    rangeRing.rotation.x = -Math.PI / 2;
+    rangeRing.position.y = 0.15;
+    group.add(rangeRing);
+    group.userData.repelRangeRing = rangeRing;
   }
 
   group.traverse((c) => { if (c.isMesh) c.castShadow = true; });
@@ -993,6 +1008,14 @@ export function updateTowers(dt) {
       if (t.mesh.userData.antennaLight) {
         t.mesh.userData.antennaLight.material.emissiveIntensity = 1.2 + Math.sin(state.gameTime * 4 + t.wz) * 1.1;
       }
+      // ROUND 13 — the deflection-zone ring on the water, scaled to the
+      // tower's actual range (so the CheungKong +10 shows) and breathing
+      // gently so it reads without shouting.
+      if (t.mesh.userData.repelRangeRing) {
+        const ring = t.mesh.userData.repelRangeRing;
+        ring.scale.setScalar(t.range);
+        ring.material.opacity = 0.10 + Math.sin(state.gameTime * 2 + t.wx) * 0.05;
+      }
     }
 
     if (t.type === 'FreezeTower') {
@@ -1009,34 +1032,74 @@ export function updateTowers(dt) {
     }
 
     if (t.type === 'RepelTower') {
+      // ROUND 13 — push EVERY storm in range (was: the nearest one only),
+      // and push it AROUND the tower, not just back along its approach
+      // line. The old code was radial-only: a storm on a head-on approach
+      // stalled at the 45-unit shell, crept forward at ~5-9 u/s for 4-7 s,
+      // then slipped through on one side — it read as a traffic jam, not
+      // a deflection, and a second storm in range was ignored entirely.
+      // The new push splits the force F into radial (0.95F, away from the
+      // tower) + tangential (0.31F; 0.95^2 + 0.31^2 = 1, so |push| = F
+      // exactly). The tangential direction is the storm's own lateral
+      // drift around the tower — its HK-heading's component perpendicular
+      // to the radial — so the storm is steered onto the side it is
+      // already passing on, and its track visibly bows ~30-38 units
+      // around the ring instead of stalling in front of it (faithful sim,
+      // /tmp/r13-repel-sim3.mjs: 40 seeds x 3 lanes, spatial bow >15u in
+      // 40/40, landfall delayed 1.3-2.2 s, zone dwell 3.2-4.3 s).
+      // HONEST LIMIT, verified in the same sim: closest approach to HK
+      // is ~0.7-0.9u in EVERY mode (none / old / new) — updateEnemies
+      // re-aims each storm at HK every frame and the weave fades inside
+      // 50u, so any storm that clears the ring homes straight into the
+      // centre. No velocity push capped below storm speed can make a
+      // storm MISS HK; that would need enemies.js heading changes (a
+      // repel wall, which round 6 deliberately rejected) and is out of
+      // scope for this file. What repel buys is the visible diversion
+      // around the ring + the delay, i.e. laser time.
+      // The ROUND 6 cap is unchanged, and the split STRENGTHENS its
+      // guarantee: the tangential part never opposes the HK-heading (it
+      // is aligned with the heading's lateral component, so its dot with
+      // the heading is >= 0), and the radial part opposes at most 0.95F
+      // <= 0.95 * (speed - 5), so the storm always keeps >= ~6 u/s
+      // toward HK and can never hover-drain inside the zone.
+      const repelConfig = getStructConfig('RepelTower');
+      for (const e of enemies) {
+        if (!e.alive) continue;
+        const dx = e.x - t.wx;
+        const dz = e.z - t.wz;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 0 || dist >= t.range) continue;
+        // ROUND 6 — the push can never exceed the storm's own speed
+        // minus 5 u/s (see the guarantee above). The freeze slow counts
+        // — a frozen storm's effective speed is halved.
+        const effSpeed = e.isSlowed > 0
+          ? e.speed * (1 - e.slowFactor)
+          : e.speed;
+        const F = Math.min(
+          repelConfig.repelForce + (state.hasCheungKong ? repelConfig.repelForceBoost : 0),
+          Math.max(0, effSpeed - 5)
+        );
+        const rx = dx / dist;
+        const rz = dz / dist;
+        // Homing heading (unit, toward HK) — same atan2(-z, -x) as
+        // enemies.js; its component perpendicular to the radial is the
+        // direction the storm is already sliding around the tower.
+        const hd = Math.hypot(e.x, e.z) || 1;
+        const hx = -e.x / hd;
+        const hz = -e.z / hd;
+        const along = hx * rx + hz * rz;
+        let px = hx - along * rx;
+        let pz = hz - along * rz;
+        const pl = Math.hypot(px, pz);
+        if (pl > 0.01) { px /= pl; pz /= pl; } else { px = -rz; pz = rx; }
+        e.repelX = rx * 0.95 * F + px * 0.3122 * F;
+        e.repelZ = rz * 0.95 * F + pz * 0.3122 * F;
+      }
       if (nearest) {
         if (!t._hadRepelTarget) { t._hadRepelTarget = true; playRepelSound(); }
         const dx = nearest.x - t.wx;
         const dz = nearest.z - t.wz;
         if (t.mesh.userData.atField) t.mesh.userData.atField.rotation.y = Math.atan2(dx, dz);
-        const dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist > 0) {
-          const repelConfig = getStructConfig('RepelTower');
-          // ROUND 6 — the push can never exceed the storm's own speed
-          // minus 5 u/s. At 40 u/s vs a 27-30 u/s storm the net velocity
-          // pointed AWAY from HK, so the storm hovered at the 45-unit
-          // shell — inside the ~85-unit drain zone — draining HSI forever
-          // without ever reaching the centre (verified in
-          // /tmp/r6-repel.mjs: 120 s hover, min distance 36, 1,361 HSI
-          // drained, never cleared). Clamped, the storm always keeps
-          // >= 5 u/s toward HK: repel is a delay that buys laser time,
-          // not a wall. The freeze slow counts — a frozen storm's
-          // effective speed is halved.
-          const effSpeed = nearest.isSlowed > 0
-            ? nearest.speed * (1 - nearest.slowFactor)
-            : nearest.speed;
-          const repelForce = Math.min(
-            repelConfig.repelForce + (state.hasCheungKong ? repelConfig.repelForceBoost : 0),
-            Math.max(0, effSpeed - 5)
-          );
-          nearest.repelX = (dx / dist) * repelForce;
-          nearest.repelZ = (dz / dist) * repelForce;
-        }
         updateRepelPulse(t, nearest, dt);
       } else {
         t._hadRepelTarget = false;
@@ -1166,6 +1229,14 @@ function spawnFreezeAfterimage(start, end) {
 
 function updateRepelPulse(tower, target, dt) {
   tower._repelPulseTimer = (tower._repelPulseTimer || 0) - dt;
+  // ROUND 13 — expanding wave from the tower, one every ~1.4 s while a
+  // target is in range: the ring grows to the full repel range, so the
+  // deflection zone reads even between pulses.
+  tower._repelWaveTimer = (tower._repelWaveTimer || 0) - dt;
+  if (tower._repelWaveTimer <= 0) {
+    tower._repelWaveTimer = 1.4;
+    spawnShockwaveRing(tower.wx, 0.6, tower.wz, 0xff8a00, tower.range / 3.6);
+  }
   if (tower._repelPulseTimer > 0) return;
   tower._repelPulseTimer = 0.13;
 
@@ -1230,6 +1301,7 @@ export function removeTowerBeam(tower) {
   tower._freezeLastStart = null;
   tower._freezeLastEnd = null;
   tower._repelPulseTimer = 0;
+  tower._repelWaveTimer = 0;
   tower._hadFreezeTarget = false;
   tower._hadRepelTarget = false;
   stopFreezeSound(tower);
