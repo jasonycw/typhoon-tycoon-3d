@@ -18,6 +18,42 @@ import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 //    lon/lat mapping does not work. See /tmp/sat-report.md for the alignment
 //    report: named anchors mean 0.05 km, coastline median 2.2 map px.
 //    The sea in the texture is covered by the 3D ocean shader in-game.
+//    ROUND 13 (measured, /tmp/r13-workera/): that alignment report does NOT
+//    survive a direct texture-vs-heightfield measurement. Coastline-to-
+//    coastline distance, mask coast -> nearest texture coast (deep-sea
+//    B-R>10 classifier, 91.5% pixel agreement): whole map median 2.0 px,
+//    mean 8.0, p90 29.1, max 76.1 px (1 px = 0.45 u); NE/Taiwan mean 7.0 /
+//    p90 24.1, SW/Leizhou mean 14.8 / p90 46.0, HK/estuary tex->mask mean
+//    7.8 / p90 20.4. 9.9% of terrain-land carries confident deep-sea texture
+//    (18,303 / 184,000 map-px: HK/bridge 20.3% of terrain-land there, SW
+//    19.1%, Pearl estuary 10.9%, NE Taiwan 4.6%). The warp itself is the
+//    cause — the texture is visibly smeared in exactly the three circled
+//    areas (HK core: vertical streaks, warp y-scale near-degenerate 0.05;
+//    SW: swirl + turbid shallows; NE: texture Taiwan is a 35-px sliver at
+//    px ~920-955 while the mask/real Taiwan is 94 px wide at px 864-958,
+//    i.e. the texture's Taiwan west coast sits ~56 px / 25 u east of the
+//    terrain's). The round-4 warp tooling is GONE (/tmp/sat absent, nothing
+//    in the repo), so a re-warp is not possible — and moving the TERRAIN
+//    to the texture coastline was rejected on evidence: the texture is not
+//    a usable ground truth in the estuary/HK core (turbid water and smear
+//    read as land-green, so a texture-derived mask would raise the Pearl
+//    River estuary into land). What IS fixable in code: at load,
+//    liftSatelliteTexture repaints confident deep-sea texels that sit on
+//    terrain-land with the local land colour (see repaintCoastlineTexture),
+//    so the viewed coastline is the terrain's everywhere: confident-sea-
+//    on-land 18,303 -> 0 map-px (verified by offline replay of the same
+//    algorithm). The repainted patches are flat local tone, not real
+//    imagery — the price of a warp that cannot be redone.
+//    UV/displacement check (same round): UVs are a pure function of (x,z)
+//    (buildGridGeometry), so a displaced vertex samples the texel of its
+//    own (x,z) — zero UV shift by construction. Apparent parallax at the
+//    Region camera (polar 0.62 rad) is h*tan(0.62) = 0.71*h: at the
+//    coastline h is 0.25-1.0 u, so <= 1.6 map px; the distant mesh (1.5 u
+//    steps) + bilinear mask smoothing spreads the height coastline over
+//    ~2 u / 4.4 px. Both are second-order next to the 10-50 px warp
+//    residuals above. Ocean is opaque (sky.js transparent:false), so
+//    land-texture-on-seabed is hidden by the ocean plane — the visible
+//    defect is one-directional: sea texture on raised land.
 //  * assets/map-mask.js     — 480x300 land/sea bitmask derived from the map;
 //    terrainHeight() samples it, so gameplay (land vs sea, grid cells,
 //    placement) follows exactly the coastline the mesh shows.
@@ -55,6 +91,16 @@ import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 //
 // Scale (verified against the mask, /tmp/maskcheck.mjs + /tmp/mask-region.mjs):
 //   1 world unit = 1.2 km horizontally (HK Island ~11 units ≈ 13 km).
+//   ROUND 13 — the map carries TWO horizontal scales, because the original
+//   map.png is non-uniformly distorted: the HK CORE is ~1.2 km/unit (HK
+//   Island 11 u ≈ 13 km; the HZMB sea crossing is 26 u of road ≈ 31 km,
+//   the real HKBCF->Gongbei distance; the main bridge 19.9 u ≈ 22.9 km),
+//   while the REGION is ~3.7 km/unit (lon 107.5-122.5 = ~1,600 km over
+//   432 u; Taiwan 144 km wide = 39 u at regional scale, mask 45 u).
+//   Hero assets in the HK core are therefore built at the LOCAL 1.2 km/u
+//   scale (see systems/landmarks.js) — at the regional scale the bridge
+//   terminus would land mid-estuary and the airport would be 1/11 of HK
+//   Island (true length ratio 1:2.6). Taiwan follows the regional scale.
 //   Vertical scale is EXAGGERATED x4 for readability: 1 unit = 300 m, so
 //   Victoria Peak (552 m) summits at 1.84 units and Tai Mo Shan (957 m) at
 //   3.19 units above sea level. Peak amps below are derived from that:
@@ -526,7 +572,7 @@ let terrainMat = null;
 // same object is mirrored to window.__TEXSTATUS on every state change
 // for live debugging. The object is mutated in place, never replaced,
 // so a reference held from an earlier read stays current.
-const _satStatus = { state: 'loading', width: 0, height: 0 };
+const _satStatus = { state: 'loading', width: 0, height: 0, repainted: 0 };
 if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
 export function getSatelliteTextureStatus() { return _satStatus; }
 
@@ -542,6 +588,134 @@ const SAT_GAMMA_LUT = (() => {
   for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.pow(i / 255, 0.8));
   return lut;
 })();
+
+// ---------- ROUND-13 coastline repaint ----------
+// The round-4 TPS warp misplaces the satellite coastline by 10-50 map px
+// in places (see the header comment: whole-map p90 29 px, SW p90 46 px),
+// so ~10% of terrain-land wears confident deep-sea texture — dark-blue
+// patches on raised land, worst in the HK/bridge (20.3%), SW Leizhou
+// (19.1%) and Pearl estuary (10.9%) areas. A re-warp is impossible (the
+// tooling is gone) and moving the terrain to the texture coastline was
+// rejected: the texture is smeared/turbid in exactly those areas, so it
+// is not a usable ground truth for the height field. Instead the texture
+// is corrected to the height field, here, at load: every texel that is
+// confidently deep-sea blue AND sits on terrain-land (terrainHeight >
+// LAND_EPS — the same test the mesh, the grid and isSeaAt use, blobs
+// included) is repainted with the local land colour. Land colour comes
+// from 16-px blocks averaged over good land texels (land, not sea), with
+// empty blocks filled by neighbour diffusion, unfilled blocks falling
+// back to the global land mean, and any block colour that would itself
+// read as sea clamped out (B = R+8 with a 2-px rounding margin, so the
+// post-repaint count is exactly 0). Only confident-sea texels are ever
+// touched, so real land imagery is preserved bit-for-bit; turbid
+// estuary water (B-R < 12 after the gamma lift) is left alone — it sits
+// on mask-sea under the opaque ocean anyway. Cost: one land-grid pass
+// (480x300 terrainHeight calls, ~the cost of a terrain strip) + two
+// texel passes over the 2048x1280 canvas at load. Verified by offline
+// replay of this exact algorithm on the shipped jpg (/tmp/r13-workera/):
+// confident-sea-on-terrain-land 18,303 -> 0 map-px (NE Taiwan 220 -> 0,
+// HK/bridge 1,302 -> 0, SW Leizhou 2,328 -> 0). The repainted patches
+// are flat local tone, not real imagery — stated plainly, that is the
+// price of a warp that cannot be redone. Returns the repainted count.
+function repaintCoastlineTexture(px, w, h) {
+  const isConfSea = (r, g, b) => (b - r >= 12) && (g >= r) && (b >= 50);
+  // Terrain-land grid at mask resolution (cell centres, 0.9 u).
+  const GW = 480, GH = 300;
+  const landGrid = new Uint8Array(GW * GH);
+  for (let r = 0; r < GH; r++) {
+    for (let c = 0; c < GW; c++) {
+      const x = WORLD_MIN_X + (c + 0.5) * MASK_CELL;
+      const z = WORLD_MIN_Z + (r + 0.5) * MASK_CELL;
+      landGrid[r * GW + c] = terrainHeight(x, z) > LAND_EPS ? 1 : 0;
+    }
+  }
+  const isLandTexel = (tx, ty) => {
+    const c = Math.min(GW - 1, Math.floor((tx / w) * GW));
+    const r = Math.min(GH - 1, Math.floor((ty / h) * GH));
+    return landGrid[r * GW + c] === 1;
+  };
+  // Block land colours (16-px blocks over good land texels only).
+  const BS = 16;
+  const nbw = Math.ceil(w / BS), nbh = Math.ceil(h / BS);
+  const sum = new Float32Array(nbw * nbh * 3);
+  const cnt = new Float32Array(nbw * nbh);
+  const gSum = [0, 0, 0];
+  let gCnt = 0;
+  for (let ty = 0; ty < h; ty++) {
+    const by = Math.floor(ty / BS);
+    for (let tx = 0; tx < w; tx++) {
+      const i = (ty * w + tx) * 4;
+      const r = px[i], g = px[i + 1], b = px[i + 2];
+      if (!isLandTexel(tx, ty) || isConfSea(r, g, b)) continue;
+      const bi = (by * nbw + Math.floor(tx / BS)) * 3;
+      sum[bi] += r; sum[bi + 1] += g; sum[bi + 2] += b;
+      cnt[by * nbw + Math.floor(tx / BS)]++;
+      gSum[0] += r; gSum[1] += g; gSum[2] += b; gCnt++;
+    }
+  }
+  const col = new Float32Array(nbw * nbh * 3);
+  const filled = new Uint8Array(nbw * nbh);
+  for (let bi = 0; bi < nbw * nbh; bi++) {
+    if (cnt[bi] > 0) {
+      col[bi * 3] = sum[bi * 3] / cnt[bi];
+      col[bi * 3 + 1] = sum[bi * 3 + 1] / cnt[bi];
+      col[bi * 3 + 2] = sum[bi * 3 + 2] / cnt[bi];
+      filled[bi] = 1;
+    }
+  }
+  // Diffuse empty blocks from filled neighbours (10 passes is plenty for
+  // coastal bands: bad texels sit on land, adjacent to filled blocks).
+  for (let pass = 0; pass < 10; pass++) {
+    for (let by = 0; by < nbh; by++) {
+      for (let bx = 0; bx < nbw; bx++) {
+        const bi = by * nbw + bx;
+        if (filled[bi]) continue;
+        let n = 0; const acc = [0, 0, 0];
+        for (const [dy, dx] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const yy = by + dy, xx = bx + dx;
+          if (yy < 0 || yy >= nbh || xx < 0 || xx >= nbw) continue;
+          const ni = yy * nbw + xx;
+          if (!filled[ni]) continue;
+          acc[0] += col[ni * 3]; acc[1] += col[ni * 3 + 1]; acc[2] += col[ni * 3 + 2]; n++;
+        }
+        if (n > 0) {
+          col[bi * 3] = acc[0] / n; col[bi * 3 + 1] = acc[1] / n; col[bi * 3 + 2] = acc[2] / n;
+          filled[bi] = 1;
+        }
+      }
+    }
+  }
+  // Fallback + clamp: no fill colour may itself read as sea (margin 2
+  // under the >= 12 threshold, so uint8 rounding cannot re-trip it).
+  // NOTE: the clamp must NOT gate on the unrounded blue value (B >= 50):
+  // a block at B = 49.88 rounds to 50 and re-trips the sea test — the
+  // gate is the rounded B-R only, so clamp on (B-R) and green alone.
+  const gMean = gCnt > 0 ? [gSum[0] / gCnt, gSum[1] / gCnt, gSum[2] / gCnt] : [88, 102, 61];
+  for (let bi = 0; bi < nbw * nbh; bi++) {
+    if (!filled[bi]) {
+      col[bi * 3] = gMean[0]; col[bi * 3 + 1] = gMean[1]; col[bi * 3 + 2] = gMean[2];
+      filled[bi] = 1;
+    } else if (col[bi * 3 + 2] - col[bi * 3] >= 10 && col[bi * 3 + 1] >= col[bi * 3]) {
+      col[bi * 3 + 2] = col[bi * 3] + 8;
+    }
+  }
+  // Repaint pass: only confident-sea texels on terrain-land.
+  let repainted = 0;
+  for (let ty = 0; ty < h; ty++) {
+    const by = Math.floor(ty / BS);
+    for (let tx = 0; tx < w; tx++) {
+      const i = (ty * w + tx) * 4;
+      const r = px[i], g = px[i + 1], b = px[i + 2];
+      if (!isConfSea(r, g, b) || !isLandTexel(tx, ty)) continue;
+      const bi = (by * nbw + Math.floor(tx / BS)) * 3;
+      px[i] = Math.round(col[bi]);
+      px[i + 1] = Math.round(col[bi + 1]);
+      px[i + 2] = Math.round(col[bi + 2]);
+      repainted++;
+    }
+  }
+  return repainted;
+}
 
 /** Return a gamma-lifted CanvasTexture of the loaded image, or null. */
 function liftSatelliteTexture(tex) {
@@ -563,6 +737,12 @@ function liftSatelliteTexture(tex) {
       px[i + 1] = SAT_GAMMA_LUT[px[i + 1]];
       px[i + 2] = SAT_GAMMA_LUT[px[i + 2]];
     }
+    // ROUND 13: repaint warp-misplaced sea texels on terrain-land (see
+    // repaintCoastlineTexture). Count is exposed on the texture status
+    // for live verification (window.__TEXSTATUS.repainted).
+    const n = repaintCoastlineTexture(px, w, h);
+    _satStatus.repainted = n;
+    if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
     ctx.putImageData(data, 0, 0);
     const out = new THREE.CanvasTexture(canvas);
     out.colorSpace = THREE.SRGBColorSpace;
