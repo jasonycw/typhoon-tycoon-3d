@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { scene } from '../core/three-setup.js';
 import { CONFIG } from '../core/config.js';
 import { state } from '../core/state.js';
-import { terrainHeight, groundHeight, isSeaAt } from '../world/map.js';
+import { terrainHeight, groundHeight, isSeaAt, WORLD_MIN_X, WORLD_MAX_X, WORLD_MIN_Z, WORLD_MAX_Z } from '../world/map.js';
 import { effects } from './effects.js';
 import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 
@@ -426,6 +426,89 @@ function isValidTreeSpot(wx, wz, maxH = 1.0) {
   return true;
 }
 
+// ---------- rendered-mesh height (round 14) ----------
+// ROUND-14 ROOT CAUSE (floating trees at ?shot=hk): spawnTree grounded
+// each tree on groundHeight() — the ANALYTIC height field — but the
+// surface the player sees is the terrain MESH, a piecewise-linear
+// interpolation of that same field sampled on a grid (0.4-unit steps
+// inside the +-20 local patch, 1.5-unit steps outside). On convex ground
+// (the Gaussian peak/blob summits around Hong Kong) the analytic value
+// at a point between vertices sits ABOVE the interpolated mesh surface,
+// so the trunk base floats: measured against the real mesh (node replay
+// of buildGridGeometry's sampling + triangulation,
+// /tmp/treemeasure/measure.mjs), 6.3% of tree-eligible spots in the HK
+// box float >0.02 u (max 0.126 u; 0.175 u at Victoria Peak — ~19 px at
+// the ?shot=hk camera), 32.5% of spots within 2 u of Victoria Peak.
+// Concave ground sinks trees instead (invisible). The fix is to ground
+// trees on the mesh surface itself: meshGroundHeight() replicates
+// buildGridGeometry (map.js) exactly — same vertex axes (local 0.4,
+// regional 1.5, shared edges), same max(h, -0.6) vertex clamp, same
+// per-quad triangle diagonal (a,c,b) / (b,c,d) — so the tree base lands
+// on the rendered surface to float precision (after-fix error 0.0000 u
+// on the same sample; see /tmp/treemeasure/verify.mjs). Houses, the
+// skyline and the distant cities sample the same analytic height and
+// share the error, but no floating was reported for them and they are
+// out of this round's scope; the function is exported for that follow-up.
+// BEGIN meshGroundHeight (extracted verbatim by /tmp/treemeasure/verify.mjs)
+const MESH_LOCAL_HALF = 20;
+function meshAxisCoords(min, max, step) {
+  const n = Math.round((max - min) / step);
+  const pts = [];
+  for (let i = 0; i < n; i++) pts.push(min + (i * (max - min)) / n);
+  pts.push(max);
+  return pts;
+}
+const _meshLocalX = meshAxisCoords(-MESH_LOCAL_HALF, MESH_LOCAL_HALF, 0.4);
+const _meshLocalZ = meshAxisCoords(-MESH_LOCAL_HALF, MESH_LOCAL_HALF, 0.4);
+const _meshWestX = meshAxisCoords(WORLD_MIN_X, -MESH_LOCAL_HALF, 1.5);
+const _meshEastX = meshAxisCoords(MESH_LOCAL_HALF, WORLD_MAX_X, 1.5);
+const _meshAllX = [..._meshWestX.slice(0, -1), ..._meshLocalX, ..._meshEastX.slice(1)];
+const _meshWestZ = meshAxisCoords(WORLD_MIN_Z, -MESH_LOCAL_HALF, 1.5);
+const _meshEastZ = meshAxisCoords(MESH_LOCAL_HALF, WORLD_MAX_Z, 1.5);
+const _meshAllZ = [..._meshWestZ.slice(0, -1), ..._meshLocalZ, ..._meshEastZ.slice(1)];
+
+function _meshBracket(axis, v) {
+  if (v <= axis[0]) return 0;
+  if (v >= axis[axis.length - 1]) return axis.length - 2;
+  let lo = 0;
+  let hi = axis.length - 1;
+  while (hi - lo > 1) {
+    const m = (lo + hi) >> 1;
+    if (axis[m] <= v) lo = m; else hi = m;
+  }
+  return lo;
+}
+
+/** Height of the RENDERED terrain mesh at (x, z): the same vertices
+ *  buildGridGeometry (map.js) builds — max(terrainHeight, -0.6) on the
+ *  local 0.4-step patch inside +-20, the 1.5-step regional strips
+ *  outside (shared edge vertices), triangulated (a,c,b) / (b,c,d) per
+ *  quad. Identical to the mesh at its vertices (verified to 1e-15) and
+ *  to the mesh surface between them, so scenery grounded on it sits on
+ *  the visible ground instead of floating above it. */
+export function meshGroundHeight(x, z) {
+  let X, Z;
+  if (Math.abs(x) <= MESH_LOCAL_HALF && Math.abs(z) <= MESH_LOCAL_HALF) {
+    X = _meshLocalX; Z = _meshLocalZ;
+  } else if (Math.abs(z) <= MESH_LOCAL_HALF) {
+    X = x < 0 ? _meshWestX : _meshEastX; Z = _meshLocalZ;
+  } else {
+    X = _meshAllX; Z = _meshAllZ;
+  }
+  const i = _meshBracket(X, x);
+  const j = _meshBracket(Z, z);
+  const x0 = X[i], x1 = X[i + 1], z0 = Z[j], z1 = Z[j + 1];
+  const u = (x - x0) / (x1 - x0);
+  const v = (z - z0) / (z1 - z0);
+  const ha = Math.max(terrainHeight(x0, z0), -0.6);
+  const hb = Math.max(terrainHeight(x1, z0), -0.6);
+  const hc = Math.max(terrainHeight(x0, z1), -0.6);
+  const hd = Math.max(terrainHeight(x1, z1), -0.6);
+  if (u + v <= 1) return ha + u * (hb - ha) + v * (hc - ha);
+  return hb + (u + v - 1) * (hd - hb) + (1 - u) * (hc - hb);
+}
+// END meshGroundHeight
+
 export function spawnTree(wx, wz, withGrowth, kindHint) {
   if (treeCount >= TREE_MAX) return;
   let kind = null;
@@ -437,7 +520,11 @@ export function spawnTree(wx, wz, withGrowth, kindHint) {
   if (!kind) return;
   const kindIndex = kindCount[kind]++;
   const i = treeCount++;
-  const y = Math.max(groundHeight(wx, wz), 0.05);
+  // ROUND 14 — ground on the RENDERED mesh surface (meshGroundHeight),
+  // not the analytic field: groundHeight() sits up to 0.17 u above the
+  // interpolated mesh on convex ground (see the note above
+  // meshGroundHeight), which read live as trees floating at ?shot=hk.
+  const y = Math.max(meshGroundHeight(wx, wz), 0.05);
   const k = TREE_KINDS[kind];
   const s = k.sMin + Math.random() * (k.sMax - k.sMin);
   treeData[i] = { x: wx, z: wz, y, s, alive: true, growT: withGrowth ? 0 : 1, kind, kindIndex, rot: Math.random() * Math.PI * 2 };
