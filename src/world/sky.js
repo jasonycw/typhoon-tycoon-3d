@@ -699,8 +699,22 @@ export function createSky(sceneRef) {
         // the same window (cap *= 1.0 - aaCap, below), so at Region the
         // sea keeps only swell / fresnel / depth colour and the moon
         // patch — no whitecaps at all — while the close-up keeps full caps.
+        // Round 14: the "both windows" claim above is stale for aaCap —
+        // its window is now (0.04, 0.09) (see the note at the aaCap
+        // definition and the whitecaps comment below); only aaDetail
+        // still uses (0.20, 0.40).
+        // Round 14: the aaCap window moved to (0.04, 0.09) — see the
+        // whitecaps comment below. aaDetail keeps the (0.20, 0.40)
+        // window: the detail chop is NOT a stripe contributor at the
+        // default SE sea (nodetail changes nothing there), so it stays.
         float aaDetail = smoothstep(0.20, 0.40, fw); // 1.91 u detail waves
-        float aaCap = smoothstep(0.18, 0.40, fw);    // 2.11 u cap noise
+        // Round 14 — caps are CLOSE-UP ONLY now (see the whitecaps
+        // comment below for the diagnosis + numbers): the window moved
+        // from (0.18, 0.40) to (0.04, 0.09). ?shot=hk (fw 0.01-0.03)
+        // keeps full caps; the default view's SE sea (fw 0.072-0.126)
+        // and centre (fw 0.151) lose them; Region (fw >= 0.39) is
+        // unchanged (caps were already 0 there).
+        float aaCap = smoothstep(0.04, 0.09, fw);    // 2.11 u cap noise
         // Round 9 — fade the vertex swell's LIGHTING at Region distance.
         // Diagnosis (the zigzag is the per-vertex NORMAL, not the crest):
         // vCrest drives only the caps, and the caps are already exactly
@@ -952,11 +966,46 @@ export function createSky(sceneRef) {
         // threshold cut across the 2 u triangle grid as zigzag /
         // checkerboard bands at Region. Fading the noise alone could
         // never fix that — only removing the caps at distance does.
-        // At Region footprints (fw >= 0.40) caps are exactly 0; at the
-        // default centre (fw ~0.15) and ?shot=hk (fw 0.01-0.03) the
-        // factor is exactly 1, so the close-up is untouched. Storm caps
+        // At Region footprints (fw >= 0.40) caps are exactly 0; at
+        // ?shot=hk (fw 0.01-0.03) the factor is exactly 1, so the
+        // close-up is untouched. (Round 14: the default centre
+        // (fw ~0.15) now also has caps exactly 0 — see below.) Storm caps
         // fade with the same factor (the storm darkening and rough-sea
         // swell stay — only the white foam goes).
+        // Round 14 — the DEFAULT view's SE sea still striped, and the
+        // ablation says why (node harness, /tmp/r14/harness2.mjs — the
+        // fw there is the real ray/plane Jacobian, validated against
+        // the round-5 table: frame-centre fw 0.151 exactly): the
+        // visible SE sea is fw 0.072-0.126, i.e. BELOW the old window's
+        // start, so every AA fade was 0 there and caps fired at full
+        // strength — while streaks / detail / mottling / swell-normal
+        // ablations changed nothing (10 u-smoothed sd 0.091-0.101 in
+        // every direction either way), noCaps collapsed the 10 u-
+        // smoothed luminance sd to 0.003-0.024 (4-30x down). The caps
+        // ARE the stripes: vCrest gates foam on the swell-crest lines,
+        // so at default distance the sea shows 1-3 long diagonal foam
+        // bands (cap profile along one transect: 0.00 0.12 0.56 0.00
+        // 0.00 0.00 0.13 0.81 ...) on a sea whose broad swell shading
+        // is invisible (across-swell sm sd 0.003 with caps off) — foam
+        // lines floating on a flat sea, not foam on waves. Large-scale
+        // noise gates were tried and REJECTED: a 30 u gate did nothing
+        // (identical cap profile), a 50 u gate carved its own 50 u
+        // bands (one transect's sm sd 0.101 -> 0.132). The fix is the
+        // window itself: caps fade over fw 0.04-0.09, so they survive
+        // only where they read as foam texture (?shot=hk, fw 0.01-0.03,
+        // and the nearest default water) and are gone where they read
+        // as stripes. Measured: SE-sea 10 u-smoothed sd 0.101 -> 0.017
+        // (across-streak), 0.091 -> 0.008 (across-swell), 0.088 ->
+        // 0.015 (across-cross) at uTime=100 — at the noCaps floor — and
+        // 0.091 -> 0.020 on the worst uTime=137 transect. TRADE-OFF,
+        // stated: the default view (centre fw 0.151) loses whitecaps
+        // entirely, including the storm-boosted caps near typhoons
+        // (the storm darkening, bigger swell and 2.4x detail chop stay
+        // — only the white foam goes, same trade rounds 7/9 accepted
+        // for the far water). ?ocean=nocaps / flat / noswell /
+        // nodetail / nofoam are unaffected; the round-12 moon-patch
+        // de-tilt (nSpec/R0) is untouched and re-verified (harness3:
+        // max rendered-vs-flat residual 0.000003).
         float capNoise = vnoise(vPos.xz * 0.42 + vec2(uTime * 0.11, -uTime * 0.08));
         capNoise = mix(capNoise, 0.5, aaCap);
         float cap = smoothstep(0.60, 0.88, vCrest * (0.72 + 0.45 * capNoise) + storm * 0.30 + uStorm * 0.12);
