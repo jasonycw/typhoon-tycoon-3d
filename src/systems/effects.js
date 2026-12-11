@@ -8,9 +8,20 @@ import { state } from '../core/state.js';
 // Wow dimensions (read from the default camera, now ~120 units out — the
 // default was pulled back for a wider region view; the camera agent owns
 // the exact number, this file designs for 120):
-//   laser core tube radius 0.45 + len*0.007 world units (0.66 at 30u,
-//     0.92 at 67.5u) -> 15-21 px core at 120 units, 4-6 px at 480
-//   laser glow tube radius 2.8x the core, opacity 0.40 -> ~60 px halo at 120
+//   laser core tube radius 0.20 + len*0.0015 world units (0.245 at 30u,
+//     0.30 at 67.5u) -> 4.7-5.8 px core at 120 units, 1.0-1.3 px at 480;
+//     glow 3x the core, opacity 0.45 -> 14-17 px soft halo at 120, 3-4 px
+//     at 480. ROUND 13: the old core (0.55 + len*0.008, dia 1.6-2.2u)
+//     was ~as wide as Hong Kong Island itself (2.5u across, map.js) and
+//     the old glow (dia 4.7-6.5u) 2-2.6x the island — the README
+//     laser-action shot showed two beams wider than the island. The
+//     tower's turret head is 0.75u wide and its barrels 0.18-0.24u dia, so
+//     the beam is now ~2/3 of the head width (~2.5x barrel dia): it reads
+//     as coming FROM the tower. Pixel budget (FOV 45, 1920x959):
+//     9.58 px/u at the 120.8u default camera, 2.11 px/u at the 550u
+//     region camera — the core stays ~5 px at play distance, and at
+//     region distance the halo (~4 px) + impact flash (dia 12.6u, ~27 px)
+//     still signal a firing tower (verified in /tmp/r13-beam-px.mjs).
 //   laser beam life 0.45 s (was 0.20): ~90% duty cycle at the 0.5 s attack
 //     interval, so the beam reads as near-continuous while a tower fires
 //   laser impact flash: grows 0.9 -> ~6.3 units radius, life 0.35 s
@@ -193,11 +204,17 @@ export function laserAimY(target) {
 /** Thick glowing beam between two points (LaserTower): saturated amber
  *  core tube (NORMAL blending — reads against white cloud and blue sea
  *  alike, where the old additive white core vanished) + white-hot inner
- *  core + larger additive outer glow tube. Sized in WORLD units for a
- *  ~120-unit camera (see the header): core radius 0.55 + len*0.008, glow
- *  3x wider, life 0.45 s. fog off, depthTest off, renderOrder 20/21: the
- *  beam draws after the storm's own semi-opaque decks instead of being
- *  overpainted by them. */
+ *  core + larger additive outer glow tube. ROUND 13 — sized to the
+ *  TOWER, not the camera: core radius 0.20 + len*0.0015 (0.245 at a
+ *  30-unit shot, 0.30 at max range), glow 3x wider, life 0.45 s. The
+ *  round-12 beam (core 0.55 + len*0.008, dia 1.6-2.2u; glow dia
+ *  4.7-6.5u) was as wide as Hong Kong Island (2.5u across) and its glow
+ *  2-2.6x the island — Death-Star scale next to a 0.75u-wide turret
+ *  head. The new core (dia 0.49-0.60u) is ~2/3 of the head width and
+ *  ~2.5x the barrel diameter, and still 4.7-5.8 px at the 120-unit
+ *  default camera (9.58 px/u at FOV 45, 1920x959). fog off, depthTest
+ *  off, renderOrder 20/21: the beam draws after the storm's own
+ *  semi-opaque decks instead of being overpainted by them. */
 export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   const start = new THREE.Vector3(x1, y1, z1);
   const end = new THREE.Vector3(x2, y2, z2);
@@ -205,11 +222,13 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   const len = _dir.length();
   if (len < 0.1) return;
   const cols = color || 0xffeb3b;
-  // World-unit radii: core 0.79 at a 30-unit shot, 1.09 at max range
-  // (diameter 1.6-2.2 units -> 17-23 px at 120 units, 4-6 px at 480);
-  // glow 3x wider for the halo. Life 0.45 s: a tower firing every 0.5 s
-  // shows a beam ~90% of the time instead of a 0.2 s flicker.
-  const coreR = 0.55 + len * 0.008;
+  // ROUND 13 — tower-scale radii (see the header): core 0.245 at a
+  // 30-unit shot, 0.30 at max range (diameter 0.49-0.60 units -> 4.7-5.8 px
+  // at 120 units, 1.0-1.3 px at 480); glow 3x wider for the halo. Life
+  // 0.45 s: a tower firing every 0.5 s shows a beam ~90% of the time
+  // instead of a 0.2 s flicker. The old radii (0.55 + len*0.008, glow 3x)
+  // made a 2.2-unit core and a 6.5-unit glow — wider than HK Island.
+  const coreR = 0.20 + len * 0.0015;
   const glowR = coreR * 3.0;
   const life = 0.45;
 
