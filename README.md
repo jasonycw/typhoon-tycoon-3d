@@ -8,22 +8,22 @@ Defend Hong Kong from typhoons for 20 years. The game plays on the whole South C
 
 ## Screenshots
 
-Real live screenshots from the Round 13 build, captured 2026-12-11 during live verification of `Round 13 · 45fa3ca` — no mock-ups, no renders.
+Real live screenshots captured 2026-12-11 during live verification — the daylight, night, laser and start-screen shots are from the Round 15 build (`Round 15 · 11ad099`); the airport shot is from the Round 13 build. No mock-ups, no renders.
 
-![Region view in daylight](assets/screenshots/region-day.jpg)
-*Spring Day 10:00, Year 0 — the whole region in daylight: real satellite terrain, the Pearl River estuary, Hong Kong and the small Chek Lap Kok island at the centre, and the Gerstner sea with its swell pattern visible across the south sea.*
+![Default play view in daylight](assets/screenshots/region-day.jpg)
+*Spring Day 08:00, Year 0 — the default play view in daylight: Hong Kong and the small Chek Lap Kok island at the centre, real satellite terrain, and the Round 15 sea — deep blue with near-shore foam and subtle mottling, no striping.*
 
 ![Night sea with the moon patch](assets/screenshots/region-night-moon.jpg)
-*Autumn Night 03:00, Year 3 — the moon patch on the south sea is a smooth radial glow with no banding; five typhoons drift as grey moonlit puffs and the coastal city lights are on.*
+*Summer Night 21:00, Year 2 — the moon patch on the south sea is a smooth radial glow with no banding; seven typhoons drift as grey moonlit spirals with directional shading, and the coastal city lights are on.*
 
 ![Laser tower firing](assets/screenshots/laser-action.jpg)
-*Winter Dawn 07:00, Year 8 — two laser beams in a V from the tower platform ("TYPHOON DISSIPATED +80 HSI"); the beams are scaled to the tower, not Death-Star sized.*
+*Summer Night 20:00, Year 6 — two laser beams in a V from the tower platform, amber with white-hot cores, striking two grey moonlit typhoons; the beams are scaled to the tower, not Death-Star sized.*
 
 ![Chek Lap Kok airport, true scale](assets/screenshots/airport.jpg)
 *Spring Dusk 16:00, Year 1 — the first clean airport shot: two runways, the platform and the small terminal at true local scale, with the container port cranes beside it.*
 
 ![Start screen](assets/screenshots/start-screen.jpg)
-*The start screen — goal, controls and the Round 13 build marker with the satellite texture status.*
+*The start screen — goal, controls and the Round 15 build marker with the satellite texture status.*
 
 ### Videos
 
@@ -177,7 +177,7 @@ assets/
   map-satellite.jpg   — real Esri World Imagery warped onto the map (the terrain texture)
   map-texture.png     — superseded painted texture (rounds 1–3), kept for reference
   map-mask.js         — land/sea bitmask derived from map.png
-  screenshots/        — live screenshots from the Round 13 verification (see Screenshots above)
+  screenshots/        — live screenshots from the Round 13 and Round 15 verifications (see Screenshots above)
   videos/             — live clips from the Round 13 verification (see Videos above)
 tools/
   make-clip.sh        — assemble a folder of captured frames into an MP4 + GIF with ffmpeg (see Videos above)
