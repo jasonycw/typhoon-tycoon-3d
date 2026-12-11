@@ -10,7 +10,7 @@ import { gridCells } from '../world/map.js';
 import { updateYears } from './waves.js';
 import { updateEarthquakes, resetEarthquakes } from './earthquake.js';
 import { setStatus, updateBuildButtonStates, updateUI, updateHud, gameOver, initUIControls, showStormBanner, hideStormBanner, showYearCard, hideYearCard, showKillToast, spawnFloater, togglePause } from './ui.js';
-import { placeDefaultBuildings, updatePlacement, clearPreviewGhost } from './placement.js';
+import { placeDefaultBuildings, placeStructure, updatePlacement, clearPreviewGhost } from './placement.js';
 import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
 import { setStormMood, updateSky, updateLightning } from '../world/sky.js';
@@ -387,7 +387,11 @@ window.addEventListener('pagehide', () => {
 });
 
 // ==================== START / RESTART ====================
-export function startGame() {
+// ROUND 14 — ?test=repel verification hook (see applyTestRepel below
+// and main.js): startGame accepts an optional { testRepel: true }.
+// The DOM buttons call startGame with the click Event as the argument,
+// so the flag is tested strictly (Event has no testRepel property).
+export function startGame(opts = {}) {
   state.phase = 'playing';
   endIntro(); // stop the intro flyover / any preset tween AND disarm its
   // click/key skip listeners — the old cancelTween() left them armed, so
@@ -479,6 +483,12 @@ export function startGame() {
     btn.classList.remove('selected');
   });
 
+  // ROUND 14 — ?test=repel: grant the Repel prerequisites (below).
+  // Runs after the reset above and after the buttons are re-locked, so
+  // the grant's unlockStructure calls stick; placeStructure's own
+  // setStatus lines are overwritten by the 'Game started!' line below.
+  if (opts && opts.testRepel === true) applyTestRepel();
+
   for (const id of ['overlay', 'gameover', 'winoverlay', 'pauseOverlay']) {
     document.getElementById(id).classList.add('hidden');
   }
@@ -498,6 +508,63 @@ export function startGame() {
 
   setStatus('Game started! Build towers and defend Hong Kong!', '#69f0ae');
   updateUI();
+}
+
+// ROUND 14 — ?test=repel grant (verification-only; main.js reads the
+// ?test=repel URL parameter and passes { testRepel: true } to startGame).
+// Round 13 live verification could not build University (2500) +
+// Research Center (4000) + Repel (2500) + power before HSI collapsed in
+// Years 4-8, so the orange ring + storm diversion was never observed
+// live. This grants the prerequisites AS IF the player had built them,
+// through the real placement path (placeStructure, { free: true } —
+// meshes on the map, tech flags set, build buttons unlocked, power
+// accounted), so a Repel tower can be placed in Year 1 and the ring +
+// diversion verified in minutes. Normal play is untouched: without the
+// parameter this never runs (same 5000 HSI, same starter Power Plant,
+// same spawns — no gameplay constant is read or changed here).
+// The grant: University + Research Center on land cells 6-14 u from the
+// centre (clear of the starter plant, which placeDefaultBuildings puts
+// on the nearest land cell at ~3.3 u on the first playing frame), and
+// six free Power Plants (+60) on land cells 10-25 u out, so the power
+// balance is +20 before the Repel tower and +10 after it (quota 70
+// once the starter plant lands, used -60) — never an outage. Plants go
+// first so the balance never dips negative mid-grant (updatePower
+// would flash an outage + sound). HSI stays 5000: Repel costs 2500,
+// leaving 2500. Repel itself is NOT pre-placed — the verifier places
+// it, which is the interaction under test. Live spot (sim-validated,
+// /tmp/r14-repel-sim5.mjs): east-southeast of HK at about (45, 15),
+// ~47 u out, in the east-approach fan — east-lane storms bow 33.6 u
+// mean / are delayed 1.77 s mean, 0/40 stalled. A tower tucked close
+// to HK, e.g. (28, 28), only clips the edge of its own 45 u ring
+// (storms pass ~39 u from it) and deflects far less — do not verify
+// there. The mechanic itself is unchanged (towers.js / enemies.js
+// untouched): the sim re-run of the round-13 numbers is in the commit
+// message's QA section.
+function findTestSite(minR, maxR, placed) {
+  const cands = gridCells.filter((c) => c.isLand && !c.occupied);
+  cands.sort((a, b) => (a.wx * a.wx + a.wz * a.wz) - (b.wx * b.wx + b.wz * b.wz));
+  for (const c of cands) {
+    const r = Math.hypot(c.wx, c.wz);
+    if (r < minR || r > maxR) continue;
+    if (placed.some((p) => Math.hypot(p.wx - c.wx, p.wz - c.wz) < 2.5)) continue;
+    return c;
+  }
+  return null;
+}
+
+function applyTestRepel() {
+  const placed = [];
+  const grant = (type, minR, maxR) => {
+    const cell = findTestSite(minR, maxR, placed);
+    if (!cell) return false;
+    if (!placeStructure(cell.wx, cell.wz, type, { free: true })) return false;
+    placed.push(cell);
+    return true;
+  };
+  for (let i = 0; i < 6; i++) grant('PowerPlant', 10, 25);
+  grant('University', 6, 14);
+  grant('ResearchCenter', 6, 14);
+  window.__TEST_REPEL = true; // live confirmation the grant ran
 }
 
 document.getElementById('startBtn').addEventListener('click', startGame);

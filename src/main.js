@@ -90,9 +90,24 @@ if (!refreshTexStatus()) {
 // the game boots normally. No gameplay change: startGame() is the same
 // entry the Start button calls, and snapToPreset() only moves the camera.
 const shot = new URLSearchParams(location.search).get('shot');
+
+// ---------- ?test=repel debug hook (round 14) ----------
+// ?test=repel grants the Repel prerequisites (University + Research
+// Center + power, see applyTestRepel in systems/game.js) so the orange
+// ring + storm diversion can be verified live in Year 1 instead of
+// after the Years 4-8 tech climb that round 13 could not complete
+// before HSI collapsed. Verification-only: without the parameter the
+// game boots byte-for-byte as before (same 5000 HSI, same starter
+// Power Plant, same spawns). Composes with ?shot=: both are read
+// independently from the same query string, and the grant is applied
+// by startGame() either way. With ?test=repel but no ?shot= the game
+// still autostarts (default camera) so the check is one URL load.
+const testRepel = new URLSearchParams(location.search).get('test') === 'repel';
 if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' || shot === 'airport') {
-  startGame();
+  startGame({ testRepel });
   snapToPreset(shot);
+} else if (testRepel) {
+  startGame({ testRepel: true });
 } else {
   // Cinematic intro sweep behind the start menu.
   playIntro();
