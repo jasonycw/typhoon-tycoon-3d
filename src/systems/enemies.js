@@ -14,13 +14,14 @@ export const enemies = [];
 // Debug handle for live inspection (window.__enemies).
 window.__enemies = enemies;
 
-// ROUND 13 — night dimming (see the puffMats comment above for the
-// diagnosis). _nightF is 0 by day, 1 at full night, driven every frame
-// by sky.js setEnvironment() (the existing per-frame env fan-out —
-// seasons.js owns the cycle, sky.js owns the lights, so the call lives
-// there rather than adding a seasons -> enemies edge). updateEnemies
-// reads it once per frame (nightBright / nightEmissive, below) and
-// applies it to every storm material.
+// ROUND 14 — night lighting (see the puffMats comment above): _nightF
+// is 0 by day, 1 at full night, driven every frame by sky.js
+// setEnvironment() (the existing per-frame env fan-out — seasons.js owns
+// the cycle, sky.js owns the lights, so the call lives there rather than
+// adding a seasons -> enemies edge). updateEnemies reads it once per
+// frame (nightRain / nightEmissive, below) and applies it to every storm
+// material. The Lambert storm parts need no call here at all — they
+// follow the moonlight through the lights.
 let _nightF = 0;
 export function setTyphoonNightF(f) {
   _nightF = Math.min(1, Math.max(0, f));
@@ -347,26 +348,36 @@ const spiralCloudTexture = createSpiralCloudTexture();
 // the whole storm can fade over HK; the templates themselves are never
 // attached to a mesh.
 //
-// ROUND 13 — that emissive lift is ALSO why typhoons glow against the
-// dark map at night (Jason, round 13). Diagnosis, by material:
-//   * decks / satellite faces / funnel / eyewall torus / bands / eye:
-//     MeshBasicMaterial — UNLIT. They output colour x texture at full
-//     strength whatever the lights do, so at night a white storm renders
-//     at ~0.9 luminance over a ~0.1 night sea. That is the main cause.
-//   * puffs / eyewall wall / cloud wall / rainband arms: Standard or
-//     Lambert WITH a fixed emissive lift (0.5 / 0.5 / 0.45 / 0.25). The
-//     diffuse term follows the lights down at night, but the emissive
-//     term does not — it is a constant addition — so the shaded side
-//     stays pale grey-white all night.
-//   * rain points: PointsMaterial, also unlit.
-// Nothing in updateEnemies ever followed the night: the storm's
-// brightness was a constant. The fix (setTyphoonNightF + the night block
-// in updateEnemies): at full night the unlit parts render at 30% of
-// their day colour and the emissive lifts at 15% of their day value —
-// still a pale cloud, but darker than the moonlit map and its city
-// lights. The lit (diffuse) parts need no scaling: they follow the
-// moonlight like everything else. HP bars are left alone — they are UI,
-// like the HUD, and must stay readable.
+// ROUND 14 — the storm is LIT BY the moonlight now (Jason, round 13:
+// "do NOT just dim the typhoons harder — night must stay playable;
+// moonlight is still light"). The round-13 fix (unlit parts at 30%,
+// emissive at 15%) left clouds at ~0.27 linear over a ~0.01-0.03 night
+// sea — still glowing, and flat: the same brightness from every angle,
+// on the shaded side as on the moon side. The cause was structural, not
+// a wrong factor: MeshBasicMaterial ignores the lights entirely, and a
+// fixed emissive is a constant addition whatever the night does. So:
+//   * every formerly Basic storm part (decks, satellite/spiral faces,
+//     funnel + inner funnel + bands, eye + eyewall torus + eye well,
+//     storm shadow disc) is now MeshLambertMaterial — lit by the same
+//     moonlight directional (0.5, from the moon's direction) + hemi
+//     (0.55) + ambient (0.38) + fill (0.35) as the terrain and the
+//     buildings. No colour scaling is applied to them any more (the
+//     fadeMats loop no longer touches Lambert colours — scaling them
+//     would double-dim: lights AND colour).
+//   * the fixed emissive lifts (puffs 0.5, eyewall wall 0.5, cloud wall
+//     0.45, rainband arms 0.25) now scale by (1 - nightF): full lift by
+//     day, ~0 at full night. Measured in the node harness (/tmp/r14):
+//     a moon-facing puff top renders at screen luminance ~0.64-0.74
+//     (bright moonlit cloud, as it should be) while its shaded side
+//     drops to ~0.12-0.20 (was a flat ~0.30 emissive floor from every
+//     angle), and a deck top to ~0.58-0.63 (was 0.70 flat) — i.e. the
+//     storm now has real moon shading and sits in the same lighting as
+//     the terrain (deck:terrain ~3.9x screen, the white-cloud vs
+//     dark-land albedo ratio, same as by day), instead of a constant.
+//   * the one exception is the rain PointsMaterial (no lit equivalent):
+//     its colour is dimmed to 25% at full night (nightRain, below).
+//     HP bars stay Basic on purpose — they are UI, like the HUD.
+//   * window.__typhoonNightF still reads 0 by day, 1 at night.
 const puffMats = [0xffffff, 0xf2f6fa, 0xe6edf4].map(color =>
   new THREE.MeshStandardMaterial({
     color, roughness: 1, metalness: 0,
@@ -399,7 +410,7 @@ function createStormShadowTexture() {
 }
 const stormShadowTexture = createStormShadowTexture();
 const stormShadowGeom = new THREE.CircleGeometry(1, 48);
-const stormShadowMat = new THREE.MeshBasicMaterial({
+const stormShadowMat = new THREE.MeshLambertMaterial({
   map: stormShadowTexture, transparent: true, opacity: 0.5,
   depthWrite: false, side: THREE.DoubleSide
 });
@@ -451,7 +462,7 @@ const puffGeom = new THREE.SphereGeometry(1, 16, 12); // ROUND 5: smooth
 // sphere, not the flat-shaded icosahedron — see the puffMats comment above.
 const rainGeom = new THREE.SphereGeometry(0.02, 4, 4);
 
-const deckMatShared = new THREE.MeshBasicMaterial({
+const deckMatShared = new THREE.MeshLambertMaterial({
   color: 0xf2f4f6, transparent: true, opacity: 0.5,
   side: THREE.DoubleSide, depthWrite: false
 });
@@ -540,7 +551,7 @@ export function spawnEnemy() {
   //     plane) — the same dense-core / banded-rim structure a real
   //     satellite image has. All three are in `decks` so they spin with
   //     differential rotation. ---
-  const faceMat = new THREE.MeshBasicMaterial({
+  const faceMat = new THREE.MeshLambertMaterial({
     map: typhoonSpriteTexture, transparent: true, opacity: 0.95,
     side: THREE.DoubleSide, depthWrite: false
   });
@@ -554,7 +565,7 @@ export function spawnEnemy() {
   typhoonGroup.add(facePlane);
   decks.push(facePlane);
 
-  const spiralMat = new THREE.MeshBasicMaterial({
+  const spiralMat = new THREE.MeshLambertMaterial({
     map: spiralCloudTexture, transparent: true, opacity: 0.9,
     side: THREE.DoubleSide, depthWrite: false
   });
@@ -570,7 +581,7 @@ export function spawnEnemy() {
 
   // Second satellite face halfway up the stack: the storm reads as layered
   // cloud from low angles, not one flat disc. Spins the other way.
-  const midFaceMat = new THREE.MeshBasicMaterial({
+  const midFaceMat = new THREE.MeshLambertMaterial({
     map: typhoonSpriteTexture, transparent: true, opacity: 0.5,
     side: THREE.DoubleSide, depthWrite: false
   });
@@ -627,7 +638,7 @@ export function spawnEnemy() {
   //     ROUND 4: opacity 0.22 -> 0.38 (the old column was a ghost), plus a
   //     darker, narrower inner core so the column reads as a twisting
   //     vortex with depth, not a single translucent tube.
-  const funnelMat = new THREE.MeshBasicMaterial({
+  const funnelMat = new THREE.MeshLambertMaterial({
     color: 0xdfe8f0, transparent: true, opacity: 0.38,
     side: THREE.DoubleSide, depthWrite: false
   });
@@ -637,7 +648,7 @@ export function spawnEnemy() {
   // visible part runs from the sea surface up into the cloud base (~11 world)
   typhoonGroup.add(funnel);
 
-  const innerFunnelMat = new THREE.MeshBasicMaterial({
+  const innerFunnelMat = new THREE.MeshLambertMaterial({
     color: 0xb9c8d8, transparent: true, opacity: 0.30,
     side: THREE.DoubleSide, depthWrite: false
   });
@@ -649,7 +660,7 @@ export function spawnEnemy() {
   typhoonGroup.add(innerFunnel);
 
   // Spiral band rings hugging the funnel give the column visible twist.
-  const bandMat = new THREE.MeshBasicMaterial({ color: 0xe8eef4, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
+  const bandMat = new THREE.MeshLambertMaterial({ color: 0xe8eef4, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
   bandMat._bop = 0.3;
   allTyphoonMats.push(bandMat);
   fadeMats.push({ mat: bandMat, base: 0.3 });
@@ -671,7 +682,7 @@ export function spawnEnemy() {
   //     other, so the eye reads as a hole from above AND as a towering
   //     wall from the side. The bright torus caps the wall at the cloud
   //     top and still pulses with storm intensity (updateEnemies).
-  const eyeMat = new THREE.MeshBasicMaterial({
+  const eyeMat = new THREE.MeshLambertMaterial({
     color: 0x0d1b2e, transparent: true, opacity: 0.95, side: THREE.DoubleSide
   });
   eyeMat._bop = 0.95;
@@ -682,7 +693,7 @@ export function spawnEnemy() {
   eye.position.y = 0.92;
   typhoonGroup.add(eye);
 
-  const eyewallMat = new THREE.MeshBasicMaterial({
+  const eyewallMat = new THREE.MeshLambertMaterial({
     color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false
   });
   allTyphoonMats.push(eyewallMat);
@@ -707,7 +718,7 @@ export function spawnEnemy() {
   const eyewallWall = new THREE.Mesh(eyewallWallGeom, eyewallWallMat);
   eyewallWall.position.y = 1.55; // spans 0.80–2.30
   typhoonGroup.add(eyewallWall);
-  const eyeWellMat = new THREE.MeshBasicMaterial({ color: 0x0a1626, side: THREE.DoubleSide, transparent: true, depthWrite: true });
+  const eyeWellMat = new THREE.MeshLambertMaterial({ color: 0x0a1626, side: THREE.DoubleSide, transparent: true, depthWrite: true });
   eyeWellMat._bop = 1;
   allTyphoonMats.push(eyeWellMat);
   fadeMats.push({ mat: eyeWellMat, base: 1 });
@@ -916,13 +927,16 @@ export function updateEnemies(dt) {
   // clarity, lightning) uses sdt; pure visuals (deck spin, rain, puffs)
   // keep dt.
   const sdt = gameStep(dt);
-  // ROUND 13 — night factors (setTyphoonNightF above): unlit Basic /
-  // Points parts are dimmed by colour, lit Standard / Lambert parts by
-  // emissive. At full night a storm renders at 30% of its day colour
-  // (emissive at 15%) — still a pale cloud, but darker than the moonlit
-  // map and its city lights. Computed once per frame, not per storm.
-  const nightBright = 1 - 0.70 * _nightF;
-  const nightEmissive = 1 - 0.85 * _nightF;
+  // ROUND 14 — night factors (setTyphoonNightF above): the storm's
+  // Lambert parts need NO colour scaling — they follow the moonlight
+  // like everything else (see the puffMats comment). What remains is
+  // the emissive lifts (puffs / eyewall wall / cloud wall / rainband
+  // arms), which now go to ~0 at full night instead of 15%, and the
+  // rain PointsMaterial, which has no lit equivalent — its colour is
+  // dimmed to 25% at full night (thin blue streaks, tiny screen area).
+  // Computed once per frame, not per storm.
+  const nightRain = 1 - 0.75 * _nightF;
+  const nightEmissive = 1 - _nightF;
   let minDistToHK = Infinity;
   let maxHitR = 0;
   for (let i = enemies.length - 1; i >= 0; i--) {
@@ -989,10 +1003,13 @@ export function updateEnemies(dt) {
     const moveX = Math.cos(e.moveAngle);
     const moveZ = Math.sin(e.moveAngle);
 
+    // ROUND 14 — no night dimming here: the arms are Lambert, lit by
+    // the moonlight (their emissive lift is dimmed in the per-frame
+    // armMats lines below). The slowed tint is still applied.
     if (slowed) {
-      for (const am of e.armMats) am.color.setHex(0xb3e5fc).multiplyScalar(nightBright);
+      for (const am of e.armMats) am.color.setHex(0xb3e5fc);
     } else {
-      for (const am of e.armMats) am.color.setHex(0xfafafa).multiplyScalar(nightBright);
+      for (const am of e.armMats) am.color.setHex(0xfafafa);
     }
 
     // ROUND 7: position before the move, for the segment throughHK guard below.
@@ -1168,19 +1185,27 @@ export function updateEnemies(dt) {
     e.clarity += (clarityTarget - e.clarity) * Math.min(1, sdt * 1.5);
     for (const f of e.fadeMats) {
       f.mat.opacity = f.base * e.clarity;
-      // ROUND 13 — night dimming (see setTyphoonNightF): the base colour
-      // / emissive are captured lazily on the first frame — every
-      // fadeMat colour is set once at spawn and never mutated elsewhere
-      // (armMats are not fadeMats; their colour is set in the slowed
-      // block above) — so the capture is the true day value, and the
-      // per-frame write below is idempotent at any nightF.
+      // ROUND 14 — night (see setTyphoonNightF): the Lambert / Standard
+      // fadeMats are lit by the moonlight and need no colour scaling —
+      // scaling them would double-dim (lights AND colour). Only two
+      // things still scale here: (a) the rain PointsMaterial, which has
+      // no lit equivalent, so its colour is dimmed by nightRain; (b)
+      // the emissive lifts on the Standard / Lambert mats whose
+      // emissive colour is non-black (puffs, eyewall wall, cloud wall),
+      // which go to ~0 at full night. The emissive base is captured
+      // lazily on the first frame — every fadeMat colour / emissive is
+      // set once at spawn and never mutated elsewhere (armMats are not
+      // fadeMats; their colour is set in the slowed block above) — so
+      // the capture is the true day value, and the per-frame write is
+      // idempotent at any nightF.
       if (f.baseColor === undefined) {
         f.baseColor = f.mat.color ? f.mat.color.clone() : null;
         f.baseEmissive = f.mat.emissiveIntensity !== undefined ? f.mat.emissiveIntensity : 0;
+        f.baseEmissiveHex = f.mat.emissive ? f.mat.emissive.getHex() : 0;
       }
-      if (f.baseColor && (f.mat.isMeshBasicMaterial || f.mat.isPointsMaterial)) {
-        f.mat.color.copy(f.baseColor).multiplyScalar(nightBright);
-      } else if (f.mat.emissive) {
+      if (f.mat.isPointsMaterial && f.baseColor) {
+        f.mat.color.copy(f.baseColor).multiplyScalar(nightRain);
+      } else if (f.mat.emissive && f.baseEmissiveHex !== 0) {
         f.mat.emissiveIntensity = f.baseEmissive * nightEmissive;
       }
     }
@@ -1205,17 +1230,15 @@ export function updateEnemies(dt) {
     // Eyewall pulses with storm intensity
     e.eyewallMat.opacity = 0.9 * (0.4 + hpRatio * 0.6) * (0.9 + Math.sin(state.gameTime * 4) * 0.1) * e.clarity;
     e.funnelMat.opacity = 0.38 * (0.3 + hpRatio * 0.7) * e.clarity;
-    // Round 13 — night: the torus + funnel are MeshBasicMaterial
-    // (unlit), so they need the same colour dim as the fadeMats decks
-    // (their colours are constants — white / 0xdfe8f0 — never mutated
-    // elsewhere, so setHex here is the day value every frame).
-    e.eyewallMat.color.setHex(0xffffff).multiplyScalar(nightBright);
-    e.funnelMat.color.setHex(0xdfe8f0).multiplyScalar(nightBright);
+    // Round 14 — the torus + funnel are Lambert now (see spawnEnemy),
+    // lit by the moonlight, so no colour dim is applied here (their
+    // colours are the spawn-time constants, white / 0xdfe8f0).
     for (const am of e.armMats) {
       am.opacity = (am._bop || 0.2) * (0.3 + hpRatio * 0.7) * e.clarity;
-      // Round 13 — night: the rainband arms are Lambert with a 0.25
-      // emissive lift (set at spawn); dim the lift with the night so
-      // the bands follow the dark like the puffs do.
+      // Round 14 — night: the rainband arms are Lambert with a 0.25
+      // emissive lift (set at spawn); the lift now goes to ~0 at full
+      // night (nightEmissive = 1 - nightF), so the bands are lit by
+      // the moonlight like the puffs.
       am.emissiveIntensity = 0.25 * nightEmissive;
     }
     // Wind streak particles orbit (differential: inner faster)
