@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { scene } from '../core/three-setup.js';
 import { state, getStructConfig } from '../core/state.js';
 import { enemies, damageEnemy } from './enemies.js';
-import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnLaserImpact, spawnImpactRing, spawnShockwaveRing, spawnSmoke, laserAimY } from './effects.js';
+import { effects, spawnBurst, spawnLaserBeam, spawnLaserMuzzle, spawnLaserImpact, spawnImpactRing, spawnShockwaveRing, spawnSmoke, laserAimY, LASER_HEAD_Y } from './effects.js';
 import { playLaserSound, startFreezeSound, stopFreezeSound, playRepelSound, playPowerDownSound, playPowerUpSound } from './audio.js';
 import { setStatus } from './ui.js';
 import { groundHeight } from '../world/map.js';
@@ -16,103 +16,174 @@ const _up = new THREE.Vector3(0, 1, 0);
 const _dir = new THREE.Vector3();
 const _v1 = new THREE.Vector3();
 
-// Visual heights (gameplay radii/range/damage live in config.js and are untouched):
-//   LaserTower  turret head y = 2.0 (muzzle math in fireLaser / spawnLaserMuzzle uses 2.0)
-//   FreezeTower crystal centre y = 2.0 (freeze beam starts there)
-//   RepelTower  dish head y = 2.3 (repel pulses start there)
+// Visual scale contract (ROUND 16, audit §9): playable structures are
+// gameplay icons at ONE consistent scale. Config radii are 0.8 (sea
+// towers) / 1.0 (Power, University, Research) / 1.2 (Nuclear,
+// CheungKong), so visual footprint diameters are 1.6-2.4 u and typical
+// heights 1.8-2.1 u; CheungKong HQ is the landmark exception at ~3.2 u.
+// No plinth slabs, no white octagon decks: muted metal / concrete /
+// glass bodies with a single accent colour per type. Gameplay numbers
+// (cost, power, range, damage, radius) live in config.js, untouched.
+//   LaserTower   platform dia 1.70, turret 0.45 wide, barrels 0.55 long,
+//                head centre y = 1.28, total height ~1.83
+//   FreezeTower  platform dia 1.70, crystal centre y = 1.22, total ~1.80
+//   RepelTower   platform dia 1.70, dish dia 1.24, head y = 1.18, ~1.78
+//   PowerPlant   footprint 1.91 x 1.66, stack top ~2.00
+//   NuclearPlant footprint 2.28 x 1.76, cooling towers 1.88 tall
+//   University   footprint 1.82 x 1.46, clock spire top ~2.14
+//   Research     footprint 1.81 x 1.58, mast top ~1.94
+//   CheungKong   footprint 1.85 x 1.85, beacon top ~3.20
+// Muzzle / beam-origin heights are exported from effects.js
+// (LASER_HEAD_Y) or kept as the constants below so mesh and effects
+// can never drift apart again.
+const FREEZE_CRYSTAL_Y = 1.22;
+const REPEL_HEAD_Y = 1.18;
+const LASER_BARREL_Z = 0.42; // barrel centre ahead of turret centre
 
 // ==================== SHARED GEOMETRIES & MATERIALS ====================
-// Geometries are created once and reused by every structure of that type.
-// Dimensions are VISUAL ONLY. NOTE: game.js animates construction via
-// mesh.scale 0.01 -> 1, so structures are enlarged here by bigger geometry,
-// never by group.scale.
+// Every structure is built from these shared unit geometries, scaled
+// per mesh, plus a few profile geometries (cooling tower, dishes,
+// crystal, roof prism). NOTE: game.js animates construction via
+// mesh.scale 0.01 -> 1, so structures are sized by geometry, never by
+// group.scale. Shared materials are static (never animated per
+// instance); the few animated accents (beacons, cores, mast lights)
+// get a fresh material per structure so their blink phase can differ.
+function prismGeometry(w, h, d) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-w / 2, 0);
+  shape.lineTo(0, h);
+  shape.lineTo(w / 2, 0);
+  shape.lineTo(-w / 2, 0);
+  const geom = new THREE.ExtrudeGeometry(shape, { depth: d, bevelEnabled: false });
+  geom.translate(0, 0, -d / 2);
+  return geom;
+}
+
 const G = {
-  // Laser boat
-  pontoon: new THREE.CylinderGeometry(1.3, 1.45, 0.34, 8),
-  pontoonRim: new THREE.TorusGeometry(1.3, 0.07, 8, 24),
-  hull: new THREE.CylinderGeometry(1.15, 0.8, 0.5, 8),
-  hullStripe: new THREE.TorusGeometry(1.02, 0.045, 8, 24),
-  deck: new THREE.CylinderGeometry(1.2, 1.2, 0.08, 8),
-  bowWedge: new THREE.ConeGeometry(0.85, 0.55, 4),
-  railPost: new THREE.CylinderGeometry(0.02, 0.02, 0.34, 4),
-  railRing: new THREE.TorusGeometry(1.14, 0.02, 6, 24),
-  mastPole: new THREE.CylinderGeometry(0.035, 0.05, 2.6, 6),
-  mastLight: new THREE.SphereGeometry(0.08, 8, 8),
-  laserBase: new THREE.CylinderGeometry(0.75, 0.95, 0.85, 8),
-  laserBridge: new THREE.BoxGeometry(0.9, 0.42, 0.7),
-  laserBridgeWin: new THREE.BoxGeometry(0.92, 0.14, 0.5),
-  laserHead: new THREE.BoxGeometry(0.75, 0.5, 0.9),
-  laserSight: new THREE.BoxGeometry(0.2, 0.3, 0.3),
-  laserBarrel: new THREE.CylinderGeometry(0.09, 0.12, 1.1, 8),
-  laserCore: new THREE.SphereGeometry(0.19, 10, 10),
-  radarBar: new THREE.BoxGeometry(0.95, 0.06, 0.14),
-  radarFin: new THREE.BoxGeometry(0.08, 0.3, 0.08),
-  beaconBall: new THREE.SphereGeometry(0.09, 8, 8),
-  // Freeze
-  freezeBase: new THREE.CylinderGeometry(0.8, 0.95, 0.5, 8),
-  freezePlatform: new THREE.CylinderGeometry(0.95, 1.05, 0.18, 6),
-  freezeCrystal: new THREE.OctahedronGeometry(0.8),
-  freezeShard: new THREE.OctahedronGeometry(0.38),
-  freezeSpike: new THREE.ConeGeometry(0.13, 1.3, 6),
-  freezeRing: new THREE.TorusGeometry(1.0, 0.07, 8, 32),
-  freezeHalo: new THREE.TorusGeometry(1.28, 0.04, 8, 32),
-  frostDisc: new THREE.CircleGeometry(1.05, 24),
-  // Repel
-  repelBase: new THREE.CylinderGeometry(0.95, 1.05, 0.5, 8),
-  repelPole: new THREE.CylinderGeometry(0.1, 0.15, 1.0, 6),
-  repelDish: new THREE.CylinderGeometry(0.14, 1.05, 0.55, 20, 1, true),
-  repelOrb: new THREE.SphereGeometry(0.3, 12, 12),
-  repelFeed: new THREE.CylinderGeometry(0.02, 0.02, 0.7, 4),
-  repelAntenna: new THREE.CylinderGeometry(0.025, 0.04, 2.4, 6),
-  repelSideAntenna: new THREE.CylinderGeometry(0.02, 0.03, 0.85, 4),
-  repelRing: new THREE.TorusGeometry(1, 0.05, 8, 32),
-  // Nuclear twin cooling towers (lathe profile shared by both towers)
+  box: new THREE.BoxGeometry(1, 1, 1),
+  cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 16), // unit dia, unit height
+  cyl8: new THREE.CylinderGeometry(0.5, 0.5, 1, 8),
+  sphere: new THREE.SphereGeometry(0.5, 12, 10), // unit dia
+  cone: new THREE.ConeGeometry(0.5, 1, 10),
+  // Sea-tower floating platform: dia 1.70 deck on a tapered hull.
+  platform: new THREE.CylinderGeometry(0.85, 0.78, 0.20, 20),
+  platformDeck: new THREE.CylinderGeometry(0.78, 0.78, 0.06, 20),
+  hullTaper: new THREE.CylinderGeometry(0.60, 0.38, 0.26, 14),
+  rim: new THREE.TorusGeometry(0.85, 0.025, 6, 36),
+  // Laser turret
+  laserBarrel: new THREE.CylinderGeometry(0.045, 0.055, 0.55, 8),
+  // Freeze crystal cluster
+  freezeCrystal: new THREE.OctahedronGeometry(0.40),
+  freezeShard: new THREE.OctahedronGeometry(0.16),
+  freezeRing: new THREE.TorusGeometry(0.58, 0.025, 6, 36),
+  freezeHalo: new THREE.TorusGeometry(0.68, 0.018, 6, 36),
+  // Repel dish (open cone, dia 1.24) + pedestal rings
+  repelDish: new THREE.CylinderGeometry(0.62, 0.12, 0.28, 24, 1, true),
+  repelRing: new THREE.TorusGeometry(1, 0.022, 6, 40),
+  // Nuclear cooling tower lathe: base r 0.52, waist r 0.38, top r 0.40,
+  // height 1.85 — the hyperboloid silhouette is the recognisable part.
   nukeTower: (() => {
     const pts = [
-      new THREE.Vector2(0.95, 0), new THREE.Vector2(0.82, 0.8),
-      new THREE.Vector2(0.78, 1.5), new THREE.Vector2(0.72, 2.3)
+      new THREE.Vector2(0.52, 0), new THREE.Vector2(0.44, 0.55),
+      new THREE.Vector2(0.38, 1.15), new THREE.Vector2(0.40, 1.85)
     ];
-    return new THREE.LatheGeometry(pts, 28);
+    return new THREE.LatheGeometry(pts, 24);
   })(),
-  nukeRim: new THREE.TorusGeometry(0.72, 0.05, 8, 28),
-  nukeGlow: new THREE.TorusGeometry(0.98, 0.05, 8, 28),
-  nukeTopDisc: new THREE.CircleGeometry(0.7, 24),
-  nukeDome: new THREE.SphereGeometry(0.5, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2)
+  nukeRim: new THREE.TorusGeometry(0.40, 0.03, 6, 28),
+  nukeTopDisc: new THREE.CircleGeometry(0.38, 24),
+  nukeGlow: new THREE.TorusGeometry(0.54, 0.02, 6, 32),
+  dome: new THREE.SphereGeometry(0.5, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+  uniRoof: prismGeometry(1.80, 0.34, 1.12),
+  clockFace: new THREE.CircleGeometry(0.13, 16),
+  crownRing: new THREE.TorusGeometry(0.48, 0.025, 6, 32),
+  // Research radio dish (lathe, dia 0.96)
+  researchDish: (() => {
+    const pts = [
+      new THREE.Vector2(0.05, -0.07), new THREE.Vector2(0.20, -0.045),
+      new THREE.Vector2(0.34, 0.02), new THREE.Vector2(0.48, 0.12)
+    ];
+    return new THREE.LatheGeometry(pts, 24);
+  })()
 };
 const unitCylinderGeom = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
 const repelPulseGeom = new THREE.TorusGeometry(0.3, 0.035, 8, 32);
-// ROUND 13 — thin flat ring (0.99-1.0 of unit radius) scaled to the repel
-// range: the visible boundary of the deflection zone, drawn on the water.
-const repelRangeGeom = new THREE.RingGeometry(0.99, 1.0, 64);
+// Thin flat ring (0.992-1.0 of unit radius) scaled to the repel range:
+// the visible boundary of the deflection zone, drawn on the water. Its
+// outer edge is EXACTLY the gameplay range; band is 0.36 u at range 45.
+const repelRangeGeom = new THREE.RingGeometry(0.992, 1.0, 96);
 export const sharedTowerGeoms = new Set([...Object.values(G), unitCylinderGeom, repelPulseGeom, repelRangeGeom]);
 
-// Shared static materials (never animated per-instance, so sharing is safe).
 const M = {
-  hullDark: new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.6, metalness: 0.4 }),
-  steel: new THREE.MeshStandardMaterial({ color: 0x607d8b, roughness: 0.35, metalness: 0.7 }),
-  steelDark: new THREE.MeshStandardMaterial({ color: 0x37474f, roughness: 0.5, metalness: 0.6 }),
-  steelLight: new THREE.MeshStandardMaterial({ color: 0x90a4ae, roughness: 0.4, metalness: 0.7 }),
-  deckGrey: new THREE.MeshStandardMaterial({ color: 0x455a64, roughness: 0.6, metalness: 0.4 }),
-  concrete: new THREE.MeshStandardMaterial({ color: 0x8d9aa5, roughness: 0.9, metalness: 0.05 }),
-  brick: new THREE.MeshStandardMaterial({ color: 0x8d6e63, roughness: 0.85, metalness: 0.05 }),
-  roofBrown: new THREE.MeshStandardMaterial({ color: 0x6d4c41, roughness: 0.9, metalness: 0.05 }),
-  white: new THREE.MeshStandardMaterial({ color: 0xeceff1, roughness: 0.5, metalness: 0.2 }),
-  nukeWall: new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.7, metalness: 0.25, side: THREE.DoubleSide }),
-  nukeDark: new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.85, metalness: 0.15, side: THREE.DoubleSide }),
-  gold: new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.3, metalness: 0.9 }),
-  teal: new THREE.MeshStandardMaterial({ color: 0x00897b, roughness: 0.4, metalness: 0.5 })
+  hullDark: new THREE.MeshStandardMaterial({ color: 0x2b343a, roughness: 0.65, metalness: 0.35 }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x5d6d75, roughness: 0.45, metalness: 0.6 }),
+  steelDark: new THREE.MeshStandardMaterial({ color: 0x39444b, roughness: 0.55, metalness: 0.55 }),
+  steelLight: new THREE.MeshStandardMaterial({ color: 0x8b9aa2, roughness: 0.45, metalness: 0.6 }),
+  deckGrey: new THREE.MeshStandardMaterial({ color: 0x46525a, roughness: 0.7, metalness: 0.35 }),
+  concrete: new THREE.MeshStandardMaterial({ color: 0x8a949a, roughness: 0.9, metalness: 0.05 }),
+  concreteDark: new THREE.MeshStandardMaterial({ color: 0x5f6a70, roughness: 0.9, metalness: 0.05 }),
+  brick: new THREE.MeshStandardMaterial({ color: 0x7d5a4e, roughness: 0.9, metalness: 0.02 }),
+  roofBrown: new THREE.MeshStandardMaterial({ color: 0x54403a, roughness: 0.9, metalness: 0.02 }),
+  pale: new THREE.MeshStandardMaterial({ color: 0xaeb8bc, roughness: 0.7, metalness: 0.1 }),
+  nukeWall: new THREE.MeshStandardMaterial({ color: 0x9aa7ad, roughness: 0.8, metalness: 0.1, side: THREE.DoubleSide }),
+  nukeDark: new THREE.MeshStandardMaterial({ color: 0x141c22, roughness: 0.95, metalness: 0.05, side: THREE.DoubleSide }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xb08d3e, roughness: 0.4, metalness: 0.8 }),
+  teal: new THREE.MeshStandardMaterial({ color: 0x2e6f66, roughness: 0.55, metalness: 0.35 }),
+  hallGreen: new THREE.MeshStandardMaterial({ color: 0x4c6b52, roughness: 0.75, metalness: 0.1 }),
+  hallGreen2: new THREE.MeshStandardMaterial({ color: 0x5d7d5f, roughness: 0.75, metalness: 0.1 }),
+  labGrey: new THREE.MeshStandardMaterial({ color: 0x707e88, roughness: 0.65, metalness: 0.3 }),
+  stackRed: new THREE.MeshStandardMaterial({ color: 0x9c4a42, roughness: 0.8, metalness: 0.05 }),
+  // Lit windows: warm, modest emissive — night-lights.js boosts these
+  // at night; by day they must not turn the building into a lamp.
+  windowWarm: new THREE.MeshStandardMaterial({ color: 0xd8c49a, emissive: 0xffc978, emissiveIntensity: 0.45, roughness: 0.4 }),
+  glassCyan: new THREE.MeshStandardMaterial({ color: 0x3d6b7a, emissive: 0x2e7d99, emissiveIntensity: 0.35, transparent: true, opacity: 0.85, roughness: 0.25, metalness: 0.4 }),
+  accentLaser: new THREE.MeshStandardMaterial({ color: 0x2e7d99, emissive: 0x2e9dc4, emissiveIntensity: 0.55, roughness: 0.4, metalness: 0.5 }),
+  accentFreeze: new THREE.MeshStandardMaterial({ color: 0x6fa8bf, emissive: 0x4f9dc4, emissiveIntensity: 0.5, roughness: 0.3, metalness: 0.3 }),
+  accentRepel: new THREE.MeshStandardMaterial({ color: 0xa85f33, emissive: 0xc46a24, emissiveIntensity: 0.5, roughness: 0.45, metalness: 0.5 }),
+  accentUni: new THREE.MeshStandardMaterial({ color: 0x5e4a7d, roughness: 0.7, metalness: 0.1 }),
+  dishPale: new THREE.MeshStandardMaterial({ color: 0xaeb8bc, roughness: 0.45, metalness: 0.6, side: THREE.DoubleSide }),
+  clockFace: new THREE.MeshStandardMaterial({ color: 0xe8ddc4, emissive: 0xffe9b0, emissiveIntensity: 0.4, roughness: 0.5 })
 };
-
-function std(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.45, ...opts });
-}
+export const sharedTowerMats = new Set(Object.values(M));
 
 function emissiveMat(color, intensity = 1.2) {
-  return new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity });
+  return new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity, roughness: 0.4 });
 }
 
-// Lit-window canvas texture for the CheungKong skyscraper: one shared texture,
-// used as both map and emissiveMap so the windows glow at dusk.
+// Small builders over the shared unit geometries. Sizes are full
+// extents (width/height/depth or diameter), positions are centres.
+function addBox(parent, mat, w, h, d, x, y, z) {
+  const m = new THREE.Mesh(G.box, mat);
+  m.scale.set(w, h, d);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+function addCyl(parent, mat, dia, h, x, y, z) {
+  const m = new THREE.Mesh(G.cyl, mat);
+  m.scale.set(dia, h, dia);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+function addSphere(parent, mat, dia, x, y, z) {
+  const m = new THREE.Mesh(G.sphere, mat);
+  m.scale.setScalar(dia);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+function addTorusFlat(parent, mat, geom, x, y, z) {
+  const m = new THREE.Mesh(geom, mat);
+  m.rotation.x = Math.PI / 2;
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+
+// Lit-window texture for the CheungKong tower: one shared texture,
+// used as both map and emissiveMap so windows glow at dusk. The base
+// emissive is deliberately low (0.35): the tower is dark glass with
+// lit windows, not a glowing slab; night-lights boosts it after dark.
 function createTowerWindowTexture() {
   const w = 128;
   const h = 256;
@@ -120,7 +191,7 @@ function createTowerWindowTexture() {
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#18242f';
+  ctx.fillStyle = '#1b2833';
   ctx.fillRect(0, 0, w, h);
   const cols = 8;
   const rows = 20;
@@ -131,11 +202,11 @@ function createTowerWindowTexture() {
     for (let c = 0; c < cols; c++) {
       const x = c * cw + 3;
       const y = r * ch + 3;
-      if (Math.random() < 0.62) {
+      if (Math.random() < 0.55) {
         ctx.fillStyle = lit[Math.floor(Math.random() * lit.length)];
-        ctx.globalAlpha = 0.75 + Math.random() * 0.25;
+        ctx.globalAlpha = 0.7 + Math.random() * 0.3;
       } else {
-        ctx.fillStyle = '#0b1218';
+        ctx.fillStyle = '#0d151d';
         ctx.globalAlpha = 1;
       }
       ctx.fillRect(x, y, cw - 6, ch - 6);
@@ -149,121 +220,68 @@ function createTowerWindowTexture() {
 const towerWindowTex = createTowerWindowTexture();
 const towerWindowMat = new THREE.MeshStandardMaterial({
   map: towerWindowTex, emissiveMap: towerWindowTex, emissive: 0xffffff,
-  emissiveIntensity: 0.55, roughness: 0.35, metalness: 0.6
+  emissiveIntensity: 0.35, roughness: 0.4, metalness: 0.5
 });
+sharedTowerMats.add(towerWindowMat);
 
-function makePontoon(accentColor) {
+// Compact floating platform shared by the three sea towers: dia 1.70
+// deck (config footprint dia 1.6, +6%), tapered hull below the
+// waterline, one thin accent rim — no octagon slab.
+function makeSeaPlatform(accentMat) {
   const group = new THREE.Group();
-  const base = new THREE.Mesh(G.pontoon, M.hullDark);
-  base.position.y = 0.17; // spans 0.0–0.34: sits on the waterline
-  group.add(base);
-  const rim = new THREE.Mesh(G.pontoonRim, emissiveMat(accentColor, 0.7));
-  rim.position.y = 0.34;
-  rim.rotation.x = Math.PI / 2;
-  group.add(rim);
-  return group;
-}
-
-// Boat hull below the pontoon so the Laser Tower reads as a vessel, not a
-// hovering disc. Hull bottom sits slightly below the waterline (y < 0).
-// Bow wedge at +z gives the footprint an elongated boat shape from above.
-function makeLaserHull(accentColor) {
-  const group = new THREE.Group();
-  const hull = new THREE.Mesh(G.hull, M.hullDark);
-  hull.position.y = -0.12; // spans -0.37–0.13
+  const hull = new THREE.Mesh(G.hullTaper, M.hullDark);
+  hull.position.y = -0.10; // spans -0.23..0.03, below the waterline
   group.add(hull);
-  const stripe = new THREE.Mesh(G.hullStripe, emissiveMat(accentColor, 0.7));
-  stripe.position.y = -0.12;
-  stripe.rotation.x = Math.PI / 2;
-  group.add(stripe);
-  const bow = new THREE.Mesh(G.bowWedge, M.hullDark);
-  bow.rotation.x = Math.PI / 2;
-  // Local Y is the cone axis (-> world +Z, the bow point); local Z becomes
-  // world Y, so squash it flat and stretch it forward: a low pointed nose.
-  bow.scale.set(1, 1.5, 0.35);
-  bow.position.set(0, 0.15, 1.45);
-  group.add(bow);
-  const deck = new THREE.Mesh(G.deck, M.deckGrey);
-  deck.position.y = 0.38; // spans 0.34–0.42, caps the pontoon
+  const platform = new THREE.Mesh(G.platform, M.steelDark);
+  platform.position.y = 0.04; // spans -0.06..0.14
+  group.add(platform);
+  const deck = new THREE.Mesh(G.platformDeck, M.deckGrey);
+  deck.position.y = 0.17; // top at 0.20
   group.add(deck);
-  // Deck railings: 8 posts + a ring rail, so the deck reads from the side.
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    const post = new THREE.Mesh(G.railPost, M.steelLight);
-    post.position.set(Math.cos(a) * 1.14, 0.59, Math.sin(a) * 1.14);
-    group.add(post);
-  }
-  const rail = new THREE.Mesh(G.railRing, M.steelLight);
-  rail.position.y = 0.76;
-  rail.rotation.x = Math.PI / 2;
-  group.add(rail);
-  // Tall stern mast with a blinking light — the tower's vertical silhouette.
-  const mast = new THREE.Mesh(G.mastPole, M.steelLight);
-  mast.position.set(-0.95, 1.7, -0.5); // spans 0.4–3.0
-  group.add(mast);
-  const light = new THREE.Mesh(G.mastLight, emissiveMat(0xff1744, 2));
-  light.position.set(-0.95, 3.05, -0.5);
-  group.add(light);
-  group.userData.mastLight = light;
+  addTorusFlat(group, accentMat, G.rim, 0, 0.14, 0);
   return group;
 }
 
 // ==================== TOWER MESHES ====================
 export function createTowerMesh(type) {
   const group = new THREE.Group();
-  const cfg = getStructConfig(type);
+  group.name = `structure-${type}`;
 
   if (type === 'LaserTower') {
-    // Total height ~3.1 (hull -0.37 … mast light 3.05); boat footprint ~2.9 long.
-    const hullGroup = makeLaserHull(0x4fc3f7);
-    group.add(hullGroup);
-    group.userData.mastLight = hullGroup.userData.mastLight;
-    group.add(makePontoon(0x4fc3f7));
-    // Armoured base + bridge block with a lit window band
-    const base = new THREE.Mesh(G.laserBase, M.deckGrey);
-    base.position.y = 0.85; // spans 0.42–1.27
-    group.add(base);
-    const bridge = new THREE.Mesh(G.laserBridge, M.steel);
-    bridge.position.set(0, 1.48, -0.35); // spans 1.27–1.69
-    group.add(bridge);
-    const bridgeWin = new THREE.Mesh(
-      G.laserBridgeWin,
-      new THREE.MeshStandardMaterial({ color: 0xfff9c4, emissive: 0xffeb3b, emissiveIntensity: 0.8 })
-    );
-    bridgeWin.position.set(0, 1.52, -0.35);
-    group.add(bridgeWin);
-    // Rotating turret head with twin barrels that aim + recoil.
-    // Head centre y = 2.0 — muzzle math in fireLaser / spawnLaserMuzzle uses 2.0.
+    group.add(makeSeaPlatform(M.accentLaser));
+    // Stern cabin with a lit window band, behind the pedestal.
+    addBox(group, M.steel, 0.62, 0.42, 0.36, 0, 0.41, -0.52);
+    addBox(group, M.windowWarm, 0.54, 0.10, 0.02, 0, 0.48, -0.33);
+    // Short stern mast + blinking light (animated material).
+    addCyl(group, M.steelLight, 0.05, 0.90, -0.60, 0.65, -0.42);
+    const mastLight = addSphere(group, emissiveMat(0xff5252, 1.8), 0.08, -0.60, 1.12, -0.42);
+    group.userData.mastLight = mastLight;
+    // Pedestal + collar the turret yoke stands on.
+    addCyl(group, M.steelDark, 0.72, 0.62, 0, 0.51, 0); // top 0.82
+    addCyl(group, M.accentLaser, 0.80, 0.07, 0, 0.855, 0);
+    addBox(group, M.steelDark, 0.08, 0.36, 0.40, -0.27, 1.04, 0);
+    addBox(group, M.steelDark, 0.08, 0.36, 0.40, 0.27, 1.04, 0);
+    // Rotating turret head, 0.45 wide; centre y = LASER_HEAD_Y (1.28).
     const head = new THREE.Group();
-    head.position.y = 2.0; // head box spans 1.75–2.25
-    const headBox = new THREE.Mesh(G.laserHead, M.steel);
-    head.add(headBox);
-    const sight = new THREE.Mesh(G.laserSight, M.steelDark);
-    sight.position.set(0, 0.4, -0.15); // top of head ~2.4
-    head.add(sight);
-    const core = new THREE.Mesh(G.laserCore, emissiveMat(0xffeb3b, 1.4));
-    core.position.set(0, 0.08, 0.18);
-    head.add(core);
+    head.position.y = 1.28;
+    addBox(head, M.steel, 0.45, 0.36, 0.55, 0, 0, 0);
+    addBox(head, M.steelDark, 0.30, 0.10, 0.34, 0, 0.23, -0.06); // sight housing
+    const core = addSphere(head, emissiveMat(0xffd54f, 1.5), 0.17, 0, 0.02, 0.27);
     const barrels = [];
-    for (const sx of [-0.19, 0.19]) {
-      const barrel = new THREE.Mesh(G.laserBarrel, std(0x4fc3f7, { emissive: 0x4fc3f7, emissiveIntensity: 0.5, metalness: 0.8, roughness: 0.2 }));
+    for (const sx of [-0.12, 0.12]) {
+      const barrel = new THREE.Mesh(G.laserBarrel, M.accentLaser);
       barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(sx, 0.03, 0.72); // tip ~1.27 ahead of head centre
+      barrel.position.set(sx, 0.03, LASER_BARREL_Z); // tip 0.695 ahead
       head.add(barrel);
       barrels.push(barrel);
     }
-    // Spinning radar bar + blinking beacon on top of the head
+    // Spinning radar bar + blinking beacon; beacon top ~1.83.
     const radar = new THREE.Group();
-    radar.position.y = 0.55;
-    const bar = new THREE.Mesh(G.radarBar, M.white);
-    radar.add(bar);
-    const fin = new THREE.Mesh(G.radarFin, M.steelDark);
-    fin.position.y = 0.16;
-    radar.add(fin);
+    radar.position.y = 0.34;
+    addBox(radar, M.steelLight, 0.52, 0.04, 0.10, 0, 0, 0);
+    addBox(radar, M.steelDark, 0.05, 0.14, 0.05, 0, 0.08, 0);
     head.add(radar);
-    const beacon = new THREE.Mesh(G.beaconBall, emissiveMat(0xff1744, 2));
-    beacon.position.y = 0.78; // ~2.78 world
-    head.add(beacon);
+    const beacon = addSphere(head, emissiveMat(0xff5252, 1.8), 0.09, 0, 0.50, 0);
     group.add(head);
     group.userData.turret = head;
     group.userData.barrels = barrels;
@@ -271,150 +289,103 @@ export function createTowerMesh(type) {
     group.userData.radar = radar;
     group.userData.beacon = beacon;
     group.userData.core = core;
-    group.userData.centerOffset = new THREE.Vector3(0, 1.4, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.9, 0);
   } else if (type === 'FreezeTower') {
-    // Total height ~3.0: hex platform, ice spikes, spinning crystal cluster,
-    // main ring + tilted halo. From above: a hexagonal star of ice.
-    group.add(makePontoon(0x81d4fa));
-    const base = new THREE.Mesh(G.freezeBase, M.steelDark);
-    base.position.y = 0.6; // spans 0.35–0.85
-    group.add(base);
-    const platform = new THREE.Mesh(G.freezePlatform, std(0x90a4ae, { roughness: 0.4, metalness: 0.5 }));
-    platform.position.y = 0.94; // spans 0.85–1.03
-    group.add(platform);
-    // Three tall ice spikes around the platform — vertical read + star footprint
+    group.add(makeSeaPlatform(M.accentFreeze));
+    addCyl(group, M.steelDark, 0.92, 0.38, 0, 0.39, 0); // pedestal, top 0.58
+    addTorusFlat(group, M.accentFreeze, G.freezeRing, 0, 0.60, 0)
+      .scale.setScalar(0.80); // collar ring r 0.46
+    // Three ice spikes on the deck — the frozen-platform read.
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
-      const spike = new THREE.Mesh(
-        G.freezeSpike,
-        new THREE.MeshStandardMaterial({ color: 0xb3e5fc, emissive: 0x4fc3f7, emissiveIntensity: 0.4, roughness: 0.15, metalness: 0.3 })
-      );
-      spike.position.set(Math.cos(a) * 0.8, 1.6, Math.sin(a) * 0.8);
-      spike.rotation.z = -Math.cos(a) * 0.22;
-      spike.rotation.x = Math.sin(a) * 0.22;
+      const spike = new THREE.Mesh(G.cone, M.accentFreeze);
+      spike.scale.set(0.18, 0.55, 0.18);
+      spike.position.set(Math.cos(a) * 0.58, 0.47, Math.sin(a) * 0.58);
+      spike.rotation.z = -Math.cos(a) * 0.18;
+      spike.rotation.x = Math.sin(a) * 0.18;
       group.add(spike);
     }
-    // Frost glow disc on the platform
-    const frostDisc = new THREE.Mesh(
-      G.frostDisc,
-      new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false })
-    );
-    frostDisc.rotation.x = -Math.PI / 2;
-    frostDisc.position.y = 1.04;
-    group.add(frostDisc);
-    // Spinning multi-facet crystal cluster, centre y = 2.0 (freeze beam starts there)
-    const frostMat = new THREE.MeshStandardMaterial({ color: 0x81d4fa, emissive: 0x4fc3f7, emissiveIntensity: 0.6, roughness: 0.15, metalness: 0.4 });
+    // Spinning crystal cluster; centre y = FREEZE_CRYSTAL_Y, tip ~1.80.
+    const frostMat = new THREE.MeshStandardMaterial({
+      color: 0x7fb8cc, emissive: 0x3d8fb5, emissiveIntensity: 0.55,
+      roughness: 0.2, metalness: 0.25
+    });
     const crystal = new THREE.Group();
-    crystal.position.y = 2.0;
+    crystal.position.y = FREEZE_CRYSTAL_Y;
     const main = new THREE.Mesh(G.freezeCrystal, frostMat);
+    main.scale.set(1, 1.45, 1); // spans 0.64..1.80
     crystal.add(main);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
       const shard = new THREE.Mesh(G.freezeShard, frostMat);
-      shard.position.set(Math.cos(a) * 0.55, (i % 2 === 0 ? 0.35 : -0.35), Math.sin(a) * 0.55);
+      shard.scale.set(1, 1.5, 1);
+      shard.position.set(Math.cos(a) * 0.38, i % 2 === 0 ? 0.16 : -0.16, Math.sin(a) * 0.38);
       shard.rotation.set(i * 0.7, a, 0.4);
       crystal.add(shard);
     }
-    const topShard = new THREE.Mesh(G.freezeShard, frostMat);
-    topShard.position.y = 0.95; // tip ~3.0
-    topShard.scale.setScalar(0.8);
-    crystal.add(topShard);
     group.add(crystal);
-    // Main ring + tilted halo ring, spinning together
+    // Two thin orbiting rings, inside the platform footprint.
     const iceRing = new THREE.Group();
-    iceRing.position.y = 2.0;
-    const ring = new THREE.Mesh(
-      G.freezeRing,
-      new THREE.MeshBasicMaterial({ color: 0xb3e5fc, transparent: true, opacity: 0.75 })
-    );
+    iceRing.position.y = FREEZE_CRYSTAL_Y;
+    const ring = new THREE.Mesh(G.freezeRing, M.accentFreeze);
     ring.rotation.x = Math.PI / 2;
     iceRing.add(ring);
-    const halo = new THREE.Mesh(
-      G.freezeHalo,
-      new THREE.MeshBasicMaterial({ color: 0x81d4fa, transparent: true, opacity: 0.55 })
-    );
-    halo.rotation.x = Math.PI / 2 + 0.6;
+    const halo = new THREE.Mesh(G.freezeHalo, M.accentFreeze);
+    halo.rotation.x = Math.PI / 2 + 0.55;
     iceRing.add(halo);
     group.add(iceRing);
     group.userData.body = crystal;
     group.userData.iceRing = iceRing;
     group.userData.frostMat = frostMat;
-    group.userData.centerOffset = new THREE.Vector3(0, 1.6, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.95, 0);
   } else if (type === 'RepelTower') {
-    // Total height ~3.3: big tracking dish + orange core, 3 rotating rings,
-    // tall antenna mast. From above: a large dish circle with a glowing core.
-    group.add(makePontoon(0xff8a65));
-    const base = new THREE.Mesh(G.repelBase, M.steelDark);
-    base.position.y = 0.6; // spans 0.35–0.85
-    group.add(base);
-    const pole = new THREE.Mesh(G.repelPole, M.steelLight);
-    pole.position.y = 1.35; // spans 0.85–1.85
-    group.add(pole);
-    // Tall antenna mast beside the dish — vertical silhouette + blinking tip
-    const antenna = new THREE.Mesh(G.repelAntenna, M.steelLight);
-    antenna.position.set(-0.72, 2.05, -0.55); // spans 0.85–3.25
-    group.add(antenna);
-    const antennaLight = new THREE.Mesh(G.beaconBall, emissiveMat(0xff8a00, 2));
-    antennaLight.position.set(-0.72, 3.3, -0.55);
-    group.add(antennaLight);
-    // Four angled side antennae around the base — cross footprint from above
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const sa = new THREE.Mesh(G.repelSideAntenna, M.steelLight);
-      sa.position.set(Math.cos(a) * 0.85, 1.2, Math.sin(a) * 0.85);
-      sa.rotation.z = -Math.cos(a) * 0.5;
-      sa.rotation.x = Math.sin(a) * 0.5;
-      group.add(sa);
-    }
-    // Rotating dish head that faces its target; head centre y = 2.3
+    group.add(makeSeaPlatform(M.accentRepel));
+    addCyl(group, M.steelDark, 0.80, 0.55, 0, 0.475, 0); // pedestal, top 0.75
+    addBox(group, M.steel, 0.44, 0.30, 0.34, 0.42, 0.35, -0.42); // equipment cabinet
+    addBox(group, M.windowWarm, 0.36, 0.08, 0.02, 0.42, 0.42, -0.24);
+    // Side mast + blinking light; mast top ~1.78 is the silhouette peak.
+    addCyl(group, M.steelLight, 0.05, 1.55, -0.58, 0.98, -0.40);
+    const antennaLight = addSphere(group, emissiveMat(0xff8a3d, 1.8), 0.09, -0.58, 1.78, -0.40);
+    group.userData.antennaLight = antennaLight;
+    // Rotating dish head; centre y = REPEL_HEAD_Y, dish dia 1.24.
     const head = new THREE.Group();
-    head.position.y = 2.3;
-    const dish = new THREE.Mesh(
-      G.repelDish,
-      new THREE.MeshStandardMaterial({ color: 0xffd54f, emissive: 0xff8a00, emissiveIntensity: 0.35, metalness: 0.7, roughness: 0.3, side: THREE.DoubleSide })
-    );
-    dish.rotation.x = Math.PI / 3.2;
+    head.position.y = REPEL_HEAD_Y;
+    const dish = new THREE.Mesh(G.repelDish, new THREE.MeshStandardMaterial({
+      color: 0xb59a6b, emissive: 0x8a5a1e, emissiveIntensity: 0.25,
+      metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide
+    }));
+    dish.rotation.x = Math.PI / 3.0;
     head.add(dish);
-    const orb = new THREE.Mesh(G.repelOrb, emissiveMat(0xff6d00, 1.6));
-    orb.position.y = 0.2;
-    head.add(orb);
-    const feed = new THREE.Mesh(G.repelFeed, M.steelLight);
-    feed.position.y = 0.55;
-    feed.rotation.x = Math.PI / 3.2;
-    head.add(feed);
-    const feedTip = new THREE.Mesh(G.beaconBall, emissiveMat(0xffe082, 1.5));
-    feedTip.scale.setScalar(0.7);
-    feedTip.position.set(0, 0.72, 0.42);
-    head.add(feedTip);
+    const orb = addSphere(head, emissiveMat(0xff7a2e, 1.5), 0.28, 0, 0.10, 0.10);
+    const feed = addCyl(head, M.steelLight, 0.035, 0.42, 0, 0.24, 0.22);
+    feed.rotation.x = Math.PI / 3.0;
     group.add(head);
     group.userData.atField = head;
     group.userData.dishCore = orb;
-    group.userData.antennaLight = antennaLight;
+    // Two thin field rings around the pedestal.
     const rings = [];
-    const ringRadii = [0.65, 0.9, 1.15];
-    for (let i = 0; i < 3; i++) {
-      const r = new THREE.Mesh(
-        G.repelRing,
-        new THREE.MeshBasicMaterial({ color: 0xffab40, transparent: true, opacity: 0.6 - i * 0.15 })
-      );
-      r.scale.setScalar(ringRadii[i]);
-      r.position.y = 0.95 + i * 0.42;
-      r.rotation.x = Math.PI / 2 + i * 0.25;
+    for (let i = 0; i < 2; i++) {
+      const r = new THREE.Mesh(G.repelRing, M.accentRepel);
+      r.scale.setScalar(i === 0 ? 0.52 : 0.64);
+      r.position.y = 0.55 + i * 0.32;
+      r.rotation.x = Math.PI / 2 + (i === 0 ? 0.12 : -0.18);
       group.add(r);
       rings.push(r);
     }
     group.userData.rings = rings;
-    group.userData.centerOffset = new THREE.Vector3(0, 1.5, 0);
-    // ROUND 13 — the deflection zone, drawn on the water: a thin orange
-    // ring at the repel range (scaled to t.range in updateTowers, so the
-    // CheungKong +10 boost shows). Pulsing opacity; the expanding wave in
-    // updateRepelPulse is the second half of the same signal.
+    group.userData.centerOffset = new THREE.Vector3(0, 0.9, 0);
+    // Deflection-zone boundary on the water: outer edge exactly at the
+    // tower's gameplay range (scaled in updateTowers, so the CheungKong
+    // +10 boost shows). Thin ring, no filled disc.
     const rangeRing = new THREE.Mesh(
       repelRangeGeom,
-      new THREE.MeshBasicMaterial({ color: 0xff8a00, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false })
     );
+    rangeRing.name = 'repelRangeRing';
+    rangeRing.userData.excludeFromBounds = true; // UI ring at gameplay range, not structure geometry
     rangeRing.rotation.x = -Math.PI / 2;
-    rangeRing.position.y = 0.15;
+    rangeRing.position.y = 0.06;
+    rangeRing.renderOrder = 3;
     group.add(rangeRing);
     group.userData.repelRangeRing = rangeRing;
   }
@@ -426,348 +397,167 @@ export function createTowerMesh(type) {
 // ==================== BUILDING MESHES ====================
 export function createBuildingMesh(type) {
   const group = new THREE.Group();
+  group.name = `structure-${type}`;
 
   if (type === 'PowerPlant') {
-    // Multi-building complex: main hall + second hall + annex, 4 chimneys +
-    // 1 tall banded stack with beacons. Footprint ~3.0 x 2.4, height ~2.5.
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.18, 2.4), M.concrete);
-    plinth.position.y = 0.09;
-    group.add(plinth);
-    const hallMat = std(0x66bb6a, { roughness: 0.6, metalness: 0.1 });
-    const hall = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.1, 1.6), hallMat);
-    hall.position.set(-0.4, 0.73, 0);
-    group.add(hall);
-    const hallRoof = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.1, 1.66), M.steelDark);
-    hallRoof.position.set(-0.4, 1.33, 0);
-    group.add(hallRoof);
-    const hall2 = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.85, 1.2), std(0x43a047, { roughness: 0.6, metalness: 0.1 }));
-    hall2.position.set(0.85, 0.6, -0.35);
-    group.add(hall2);
-    const hall2Roof = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.09, 1.26), M.steelDark);
-    hall2Roof.position.set(0.85, 1.07, -0.35);
-    group.add(hall2Roof);
-    const annex = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.6, 0.9), std(0x81c784, { roughness: 0.65, metalness: 0.1 }));
-    annex.position.set(0.8, 0.48, 0.6);
-    group.add(annex);
-    // Lit window strips on the halls
-    const winMat = new THREE.MeshStandardMaterial({ color: 0xfff9c4, emissive: 0xffee58, emissiveIntensity: 0.7 });
-    for (const [x, y, z, w] of [[-0.4, 0.95, 0.81, 1.6], [-0.4, 0.6, 0.81, 1.6], [0.85, 0.75, 0.26, 1.0]]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, 0.03), winMat);
-      strip.position.set(x, y, z);
-      group.add(strip);
-    }
-    // Roof cooling pipes
-    const pipeMat = std(0x78909c, { roughness: 0.9 });
-    for (const [x, z] of [[-0.9, 0.2], [-0.2, -0.4]]) {
-      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.1, 8), pipeMat);
-      pipe.rotation.z = Math.PI / 2;
-      pipe.position.set(x, 1.45, z);
-      group.add(pipe);
-    }
-    // 4 chimneys on the main hall roof + 1 tall banded stack
-    const chimneyGeom = new THREE.CylinderGeometry(0.13, 0.2, 1.0, 8);
-    const chimneyPositions = [[-1.15, 1.35, -0.5], [-0.15, 1.35, -0.5], [-1.15, 1.35, 0.5], [-0.15, 1.35, 0.5]];
-    for (const pos of chimneyPositions) {
-      const pipe = new THREE.Mesh(chimneyGeom, pipeMat);
-      pipe.position.set(pos[0], pos[1] + 0.5, pos[2]); // spans 1.35–2.35
-      group.add(pipe);
-    }
-    const stackBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 1.4, 8), new THREE.MeshStandardMaterial({ color: 0xef5350, roughness: 0.8 }));
-    stackBase.position.set(0.85, 1.8, -0.35); // spans 1.1–2.5
-    group.add(stackBase);
-    const stackBand = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.25, 8), M.white);
-    stackBand.position.set(0.85, 2.1, -0.35);
-    group.add(stackBand);
-    const beacons = [];
-    for (const [x, y, z] of [[0.85, 2.56, -0.35], [-1.15, 2.42, -0.5]]) {
-      const b = new THREE.Mesh(G.beaconBall, emissiveMat(0xff5252, 2));
-      b.position.set(x, y, z);
-      group.add(b);
-      beacons.push(b);
-    }
+    // Two turbine halls + banded stack. Footprint 1.91 x 1.66 (config
+    // dia 2.0), stack top ~2.0. No plinth slab.
+    addBox(group, M.hallGreen, 1.55, 0.72, 1.05, -0.18, 0.36, -0.25);
+    addBox(group, M.steelDark, 1.62, 0.07, 1.12, -0.18, 0.755, -0.25);
+    addBox(group, M.hallGreen2, 0.95, 0.55, 0.80, 0.48, 0.275, 0.48);
+    addBox(group, M.steelDark, 1.00, 0.06, 0.85, 0.48, 0.58, 0.48);
+    addBox(group, M.windowWarm, 1.30, 0.10, 0.02, -0.18, 0.52, 0.285);
+    addBox(group, M.windowWarm, 1.30, 0.10, 0.02, -0.18, 0.28, 0.285);
+    addBox(group, M.windowWarm, 0.72, 0.09, 0.02, 0.48, 0.38, 0.89);
+    // Roof pipe run + vents.
+    const pipe = addCyl(group, M.steelLight, 0.14, 1.10, -0.30, 0.86, -0.45);
+    pipe.rotation.z = Math.PI / 2;
+    addBox(group, M.steelDark, 0.22, 0.16, 0.22, 0.25, 0.87, -0.10);
+    // Three short chimneys on the main hall roof, tops ~1.60.
+    const chimneyXZ = [[-0.72, -0.55], [-0.18, -0.55], [0.36, -0.55]];
+    for (const [x, z] of chimneyXZ) addCyl(group, M.concreteDark, 0.20, 0.82, x, 1.19, z);
+    // Tall banded stack beside the halls, top 1.95 + beacon.
+    addCyl(group, M.stackRed, 0.26, 1.95, 0.72, 0.975, -0.58);
+    addCyl(group, M.pale, 0.28, 0.18, 0.72, 1.55, -0.58);
+    addCyl(group, M.pale, 0.28, 0.18, 0.72, 1.85, -0.58);
+    const beacons = [addSphere(group, emissiveMat(0xff5252, 1.8), 0.09, 0.72, 2.00, -0.58)];
     group.userData.beacons = beacons;
     group.userData.smokePositions = [
-      ...chimneyPositions.map(p => new THREE.Vector3(p[0], p[1] + 1.0, p[2])),
-      new THREE.Vector3(0.85, 2.55, -0.35)
+      ...chimneyXZ.map(([x, z]) => new THREE.Vector3(x, 1.62, z)),
+      new THREE.Vector3(0.72, 1.98, -0.58)
     ];
     group.userData.hasSmoke = true;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.9, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.95, 0);
   } else if (type === 'NuclearPlant') {
-    // TWIN cooling towers + reactor building with dome + green glow rings.
-    // Footprint ~3.2 x 2.0, towers 2.3 tall.
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.15, 2.0), M.concrete);
-    plinth.position.y = 0.075;
-    group.add(plinth);
+    // Twin hyperboloid cooling towers (1.88 tall) + reactor hall with
+    // dome. Footprint 2.28 x 1.76 (config dia 2.4).
     const glowRings = [];
-    for (const sx of [-0.95, 0.95]) {
+    for (const sx of [-0.62, 0.62]) {
       const tower = new THREE.Mesh(G.nukeTower, M.nukeWall);
-      tower.position.set(sx, 0.15, -0.15); // spans 0.15–2.45
+      tower.position.set(sx, 0.03, -0.28); // top 1.88
       group.add(tower);
-      const inner = new THREE.Mesh(G.nukeTower, M.nukeDark);
-      inner.scale.setScalar(0.96);
-      inner.position.set(sx, 0.16, -0.15);
-      group.add(inner);
-      const rim = new THREE.Mesh(G.nukeRim, M.steelLight);
-      rim.position.set(sx, 2.45, -0.15);
-      rim.rotation.x = Math.PI / 2;
-      group.add(rim);
-      const topDisc = new THREE.Mesh(
-        G.nukeTopDisc,
-        new THREE.MeshBasicMaterial({ color: 0x0a1826, side: THREE.DoubleSide })
-      );
+      addTorusFlat(group, M.steelLight, G.nukeRim, sx, 1.88, -0.28);
+      const topDisc = new THREE.Mesh(G.nukeTopDisc, M.nukeDark);
       topDisc.rotation.x = -Math.PI / 2;
-      topDisc.position.set(sx, 2.44, -0.15);
+      topDisc.position.set(sx, 1.86, -0.28);
       group.add(topDisc);
-      const glow = new THREE.Mesh(
-        G.nukeGlow,
-        new THREE.MeshBasicMaterial({ color: 0x00e676, transparent: true, opacity: 0.55 })
-      );
-      glow.position.set(sx, 0.2, -0.15);
+      const glow = new THREE.Mesh(G.nukeGlow, new THREE.MeshBasicMaterial({
+        color: 0x2ee6a8, transparent: true, opacity: 0.35, depthWrite: false
+      }));
       glow.rotation.x = Math.PI / 2;
+      glow.position.set(sx, 0.07, -0.28);
       group.add(glow);
       glowRings.push(glow);
     }
     group.userData.glowRings = glowRings;
-    // Reactor building between the towers, with a dome
-    const reactor = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 1.1), std(0x78909c, { roughness: 0.6, metalness: 0.3 }));
-    reactor.position.set(0, 0.6, 0.55);
-    group.add(reactor);
-    const dome = new THREE.Mesh(G.nukeDome, M.teal);
-    dome.position.set(0, 1.05, 0.55);
+    addBox(group, M.labGrey, 1.05, 0.62, 0.75, 0, 0.31, 0.58);
+    addBox(group, M.windowWarm, 0.85, 0.09, 0.02, 0, 0.42, 0.965);
+    const dome = new THREE.Mesh(G.dome, M.teal);
+    dome.scale.setScalar(0.68); // dia 0.68, top ~0.96
+    dome.position.set(0, 0.62, 0.58);
     group.add(dome);
-    const domeTip = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.3, 6), M.steelLight);
-    domeTip.position.set(0, 1.65, 0.55);
-    group.add(domeTip);
-    // Vapour wisps from both tower tops (2 points each)
+    addCyl(group, M.steelLight, 0.06, 0.30, 0, 1.05, 0.58);
     group.userData.smokePositions = [
-      new THREE.Vector3(-0.95, 2.5, -0.15),
-      new THREE.Vector3(-0.65, 2.5, 0.1),
-      new THREE.Vector3(0.95, 2.5, -0.15),
-      new THREE.Vector3(0.65, 2.5, 0.1)
+      new THREE.Vector3(-0.62, 1.92, -0.28),
+      new THREE.Vector3(0.62, 1.92, -0.28)
     ];
     group.userData.hasSmoke = true;
     group.userData.smokeChance = 0.8;
-    group.userData.centerOffset = new THREE.Vector3(0, 1.1, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.95, 0);
   } else if (type === 'University') {
-    // Main hall + clock tower + dome + flags. Footprint ~2.8 x 2.2, spire ~2.85.
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.15, 2.2), M.concrete);
-    plinth.position.y = 0.075;
-    group.add(plinth);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.1, 1.55), M.brick);
-    body.position.y = 0.7; // spans 0.15–1.25
-    group.add(body);
-    const windowMat = new THREE.MeshStandardMaterial({ color: 0xffe0b2, emissive: 0xffe0b2, emissiveIntensity: 0.35 });
-    const windowGeom = new THREE.BoxGeometry(0.13, 0.17, 0.02);
-    for (let side = -1; side <= 1; side += 2) {
-      for (let row = 0; row < 2; row++) {
-        for (let col = 0; col < 4; col++) {
-          const w = new THREE.Mesh(windowGeom, windowMat);
-          w.position.set(-0.7 + col * 0.46, 0.47 + row * 0.34, side * 0.78);
-          group.add(w);
-        }
-      }
-    }
-    // Front portico: 4 columns + pediment + steps
-    const colGeom = new THREE.CylinderGeometry(0.07, 0.08, 0.7, 8);
+    // Brick hall, pitched roof, portico, clock tower + spire.
+    // Footprint 1.82 x 1.46 (config dia 2.0), spire top ~2.14.
+    addBox(group, M.brick, 1.70, 0.78, 1.05, -0.08, 0.39, -0.18);
+    const roof = new THREE.Mesh(G.uniRoof, M.roofBrown);
+    roof.position.set(-0.08, 0.78, -0.18); // ridge top 1.12
+    group.add(roof);
+    addBox(group, M.windowWarm, 1.40, 0.11, 0.02, -0.18, 0.56, 0.355);
+    addBox(group, M.windowWarm, 1.40, 0.11, 0.02, -0.18, 0.30, 0.355);
+    // Portico: 4 columns, pediment, steps.
     for (let i = 0; i < 4; i++) {
-      const col = new THREE.Mesh(colGeom, M.white);
-      col.position.set(-0.75 + i * 0.5, 0.5, 0.92);
-      group.add(col);
+      addCyl(group, M.pale, 0.09, 0.62, -0.52 + i * 0.30, 0.31, 0.48);
     }
-    const pediment = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.16, 0.3), M.white);
-    pediment.position.set(0, 0.92, 0.92);
-    group.add(pediment);
-    const steps = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.5), M.concrete);
-    steps.position.set(0, 0.21, 1.0);
-    group.add(steps);
-    // Pitched roof
-    const roofShape = new THREE.Shape();
-    roofShape.moveTo(-1.15, 0);
-    roofShape.lineTo(0, 0.5);
-    roofShape.lineTo(1.15, 0);
-    roofShape.lineTo(-1.15, 0);
-    const roofMesh = new THREE.Mesh(
-      new THREE.ExtrudeGeometry(roofShape, { depth: 1.6, bevelEnabled: false }),
-      M.roofBrown
-    );
-    roofMesh.position.set(0, 1.25, -0.8);
-    group.add(roofMesh);
-    // Dome on the roof centre-left + finial
-    const dome = new THREE.Mesh(G.nukeDome, M.gold);
-    dome.scale.setScalar(0.9);
-    dome.position.set(-0.45, 1.55, 0);
-    group.add(dome);
-    const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.3, 6), M.gold);
-    finial.position.set(-0.45, 2.1, 0);
-    group.add(finial);
-    // Clock tower + spire at the right end
-    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.15, 0.45), M.brick);
-    towerBase.position.set(0.72, 1.82, 0); // spans 1.25–2.4
-    group.add(towerBase);
-    const clockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.5 });
-    for (const [x, z, ry] of [[0.95, 0, Math.PI / 2], [0.72, 0.23, 0]]) {
-      const face = new THREE.Mesh(new THREE.CircleGeometry(0.12, 12), clockMat);
-      face.position.set(x, 2.2, z);
-      face.rotation.y = ry;
-      group.add(face);
-    }
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.45, 6), M.roofBrown);
-    spire.position.set(0.72, 2.62, 0); // top ~2.85
+    addBox(group, M.pale, 1.15, 0.10, 0.28, -0.07, 0.68, 0.48);
+    addBox(group, M.concrete, 1.20, 0.07, 0.34, -0.07, 0.035, 0.55);
+    // Clock tower at the front-right corner + spire.
+    addBox(group, M.brick, 0.42, 1.55, 0.42, 0.68, 0.775, 0.42);
+    addBox(group, M.accentUni, 0.46, 0.08, 0.46, 0.68, 1.58, 0.42);
+    const faceFront = new THREE.Mesh(G.clockFace, M.clockFace);
+    faceFront.position.set(0.68, 1.32, 0.635);
+    group.add(faceFront);
+    const faceSide = new THREE.Mesh(G.clockFace, M.clockFace);
+    faceSide.position.set(0.895, 1.32, 0.42);
+    faceSide.rotation.y = Math.PI / 2;
+    group.add(faceSide);
+    const spire = new THREE.Mesh(G.cone, M.roofBrown);
+    spire.scale.set(0.60, 0.52, 0.60);
+    spire.position.set(0.68, 1.88, 0.42); // top 2.14
     group.add(spire);
-    // Two waving flags on the roof
+    addSphere(group, M.gold, 0.07, 0.68, 2.16, 0.42);
+    // Two small flags on the roof ridge.
     const flags = [];
-    const flagMat = new THREE.MeshStandardMaterial({ color: 0x7e57c2, side: THREE.DoubleSide, roughness: 0.8 });
-    const flagMat2 = new THREE.MeshStandardMaterial({ color: 0xffd54f, side: THREE.DoubleSide, roughness: 0.8 });
-    const poleGeom = new THREE.CylinderGeometry(0.02, 0.02, 0.7, 4);
-    const flagGeom = new THREE.PlaneGeometry(0.3, 0.18);
+    const flagMats = [M.accentUni, M.gold];
     for (let i = 0; i < 2; i++) {
-      const px = i === 0 ? -0.95 : 0.15;
-      const pole = new THREE.Mesh(poleGeom, M.steelLight);
-      pole.position.set(px, 1.9, -0.55);
-      group.add(pole);
-      const flag = new THREE.Mesh(flagGeom, i === 0 ? flagMat : flagMat2);
-      flag.position.set(px + 0.16, 2.14, -0.55);
-      group.add(flag);
+      const px = i === 0 ? -0.62 : 0.18;
+      addCyl(group, M.steelLight, 0.035, 0.42, px, 1.28, -0.18);
+      const flag = addBox(group, flagMats[i], 0.22, 0.13, 0.015, px + 0.12, 1.42, -0.18);
       flags.push(flag);
     }
     group.userData.flags = flags;
     group.userData.centerOffset = new THREE.Vector3(0, 1.0, 0);
   } else if (type === 'ResearchCenter') {
-    // Main lab + glass atrium + rotating radio dish + antenna mast with
-    // blinking light. Footprint 2.0 x 2.0, mast ~2.7.
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.15, 2.2), M.concrete);
-    plinth.position.y = 0.075;
-    group.add(plinth);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.05, 1.9), std(0x90a4ae, { roughness: 0.6, metalness: 0.3 }));
-    body.position.y = 0.675; // spans 0.15–1.2
-    group.add(body);
-    const windowMat = new THREE.MeshStandardMaterial({ color: 0xb0bec5, emissive: 0x4fc3f7, emissiveIntensity: 0.25 });
-    const windowGeom = new THREE.BoxGeometry(0.17, 0.13, 0.02);
-    for (let side = -1; side <= 1; side += 2) {
-      for (let row = 0; row < 2; row++) {
-        for (let col = 0; col < 3; col++) {
-          const w = new THREE.Mesh(windowGeom, windowMat);
-          w.position.set(-0.46 + col * 0.46, 0.47 + row * 0.38, side * 0.96);
-          group.add(w);
-        }
-      }
-    }
-    // Glass atrium on the front face
-    const atrium = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0, 0.7, 0.4),
-      new THREE.MeshStandardMaterial({ color: 0x4fc3f7, emissive: 0x4fc3f7, emissiveIntensity: 0.45, transparent: true, opacity: 0.75, roughness: 0.2, metalness: 0.4 })
-    );
-    atrium.position.set(0, 0.55, 1.05);
-    group.add(atrium);
-    const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.09, 1.98), M.steelDark);
-    roofSlab.position.y = 1.24;
-    group.add(roofSlab);
-    // Second lab block on the roof
-    const block2 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.9), std(0x78909c, { roughness: 0.6, metalness: 0.3 }));
-    block2.position.set(-0.45, 1.55, -0.45);
-    group.add(block2);
-    // Roof vents
-    const ventGeom = new THREE.BoxGeometry(0.25, 0.18, 0.25);
-    for (const [x, z] of [[0.55, 0.5], [0.55, -0.55]]) {
-      const vent = new THREE.Mesh(ventGeom, M.steelDark);
-      vent.position.set(x, 1.37, z);
-      group.add(vent);
-    }
-    // Main rotating radio dish
-    const dishPole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.45, 6), M.steelLight);
-    dishPole.position.set(0.45, 1.5, 0.45);
-    group.add(dishPole);
+    // Lab block, glass atrium, rotating radio dish (dia 0.96), mast.
+    // Footprint 1.81 x 1.58 (config dia 2.0), mast top ~1.94.
+    addBox(group, M.labGrey, 1.55, 0.80, 1.25, -0.10, 0.40, -0.15);
+    addBox(group, M.steelDark, 1.62, 0.06, 1.32, -0.10, 0.83, -0.15);
+    addBox(group, M.glassCyan, 0.85, 0.58, 0.30, -0.10, 0.32, 0.62);
+    addBox(group, M.windowWarm, 1.30, 0.09, 0.02, -0.10, 0.62, 0.485);
+    addBox(group, M.labGrey, 0.75, 0.42, 0.70, -0.42, 1.07, -0.35);
+    addBox(group, M.steelDark, 0.20, 0.14, 0.20, 0.28, 0.93, -0.55); // roof vent
+    // Rotating dish on the roof.
+    addCyl(group, M.steelLight, 0.10, 0.28, 0.42, 0.99, 0.28);
     const dishGroup = new THREE.Group();
-    dishGroup.position.set(0.45, 1.78, 0.45);
+    dishGroup.position.set(0.42, 1.14, 0.28);
     const tiltGroup = new THREE.Group();
     tiltGroup.rotation.x = 0.6;
     dishGroup.add(tiltGroup);
-    const dishProfile = [
-      new THREE.Vector2(0.07, -0.09),
-      new THREE.Vector2(0.22, -0.06),
-      new THREE.Vector2(0.4, 0.03),
-      new THREE.Vector2(0.58, 0.15)
-    ];
-    tiltGroup.add(new THREE.Mesh(
-      new THREE.LatheGeometry(dishProfile, 24),
-      new THREE.MeshStandardMaterial({ color: 0xb0bec5, roughness: 0.4, metalness: 0.8, side: THREE.DoubleSide })
-    ));
-    const dishAntenna = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.22, 4), M.steelLight);
-    dishAntenna.position.y = 0.14;
-    tiltGroup.add(dishAntenna);
+    tiltGroup.add(new THREE.Mesh(G.researchDish, M.dishPale));
+    addCyl(tiltGroup, M.steelLight, 0.03, 0.24, 0, 0.12, 0);
     group.add(dishGroup);
     group.userData.dish = dishGroup;
-    // Small fixed satellite dish on the second block
-    const smallDish = new THREE.Mesh(
-      new THREE.LatheGeometry([
-        new THREE.Vector2(0.05, -0.05),
-        new THREE.Vector2(0.16, -0.03),
-        new THREE.Vector2(0.3, 0.08)
-      ], 16),
-      new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.4, metalness: 0.8, side: THREE.DoubleSide })
-    );
-    smallDish.position.set(-0.45, 1.95, -0.45);
-    smallDish.rotation.x = 0.5;
-    group.add(smallDish);
-    // Antenna mast with blinking light — the building's vertical silhouette
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 1.3, 6), M.steelLight);
-    mast.position.set(0.75, 1.9, -0.7); // spans 1.25–2.55
-    group.add(mast);
-    const antennaLight = new THREE.Mesh(G.beaconBall, emissiveMat(0xff1744, 2));
-    antennaLight.position.set(0.75, 2.6, -0.7);
-    group.add(antennaLight);
+    // Antenna mast + blinking light.
+    addCyl(group, M.steelLight, 0.05, 1.05, 0.72, 1.38, -0.62); // top 1.90
+    const antennaLight = addSphere(group, emissiveMat(0xff5252, 1.8), 0.09, 0.72, 1.94, -0.62);
     group.userData.antennaLight = antennaLight;
-    group.userData.centerOffset = new THREE.Vector3(0, 0.9, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 0.95, 0);
   } else if (type === 'CheungKong') {
-    // Tall stepped skyscraper with lit-window texture, corner fins, crown and
-    // beacon. Footprint 1.6 x 1.6 (podium), tower ~4.6 tall.
-    const podium = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.35, 1.6), M.steelDark);
-    podium.position.y = 0.175;
-    group.add(podium);
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.08, 0.5), M.gold);
-    canopy.position.set(0, 0.42, 0.85);
-    group.add(canopy);
+    // Stepped dark-glass HQ, lit windows, gold crown. Footprint
+    // 1.85 x 1.85 (config dia 2.4), beacon top ~3.20.
+    addBox(group, M.steelDark, 1.85, 0.28, 1.85, 0, 0.14, 0); // podium
+    addBox(group, M.gold, 0.80, 0.06, 0.42, 0, 0.32, 0.98); // entrance canopy
     const sections = [
-      { h: 1.1, w: 1.15, y: 0.9 },
-      { h: 0.95, w: 1.02, y: 1.92 },
-      { h: 0.9, w: 0.88, y: 2.85 },
-      { h: 0.8, w: 0.74, y: 3.7 }
+      { h: 0.72, w: 1.35 }, { h: 0.68, w: 1.18 },
+      { h: 0.64, w: 1.00 }, { h: 0.56, w: 0.82 }
     ];
+    let y = 0.28;
     for (const sec of sections) {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(sec.w, sec.h, sec.w), towerWindowMat);
-      box.position.y = sec.y;
-      group.add(box);
-      // Setback ledge between sections
-      const ledge = new THREE.Mesh(new THREE.BoxGeometry(sec.w + 0.06, 0.06, sec.w + 0.06), M.steelLight);
-      ledge.position.y = sec.y + sec.h / 2;
-      group.add(ledge);
+      addBox(group, towerWindowMat, sec.w, sec.h, sec.w, 0, y + sec.h / 2, 0);
+      y += sec.h;
+      addBox(group, M.steelLight, sec.w + 0.05, 0.045, sec.w + 0.05, 0, y, 0); // setback ledge
     }
-    // Corner fins run the full tower height — vertical lines from above
-    const finGeom = new THREE.BoxGeometry(0.07, 3.75, 0.07);
-    for (const [x, z] of [[-0.58, -0.58], [0.58, -0.58], [-0.58, 0.58], [0.58, 0.58]]) {
-      const fin = new THREE.Mesh(finGeom, M.gold);
-      fin.position.set(x, 2.22, z);
-      group.add(fin);
-    }
-    const totalHeight = 4.1;
-    const crown = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.16, 0.78), M.steelLight);
-    crown.position.y = totalHeight + 0.08;
-    group.add(crown);
+    // y = 2.88 at the top section roof.
+    addBox(group, M.steelDark, 0.88, 0.12, 0.88, 0, 2.94, 0); // crown
     const crownRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.42, 0.035, 8, 24),
-      new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.8 })
+      G.crownRing,
+      new THREE.MeshBasicMaterial({ color: 0xd8b45e, transparent: true, opacity: 0.75 })
     );
-    crownRing.position.y = totalHeight + 0.18;
     crownRing.rotation.x = Math.PI / 2;
+    crownRing.position.y = 3.02;
     group.add(crownRing);
-    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, 0.3, 6), M.steelLight);
-    antenna.position.y = totalHeight + 0.3;
-    group.add(antenna);
-    const beacon = new THREE.Mesh(G.beaconBall, emissiveMat(0xff1744, 2));
-    beacon.position.y = totalHeight + 0.48; // ~4.58
-    group.add(beacon);
+    addCyl(group, M.steelLight, 0.035, 0.16, 0, 3.08, 0);
+    const beacon = addSphere(group, emissiveMat(0xff5252, 1.8), 0.08, 0, 3.16, 0);
     group.userData.beacon = beacon;
-    group.userData.centerOffset = new THREE.Vector3(0, 2.0, 0);
+    group.userData.centerOffset = new THREE.Vector3(0, 1.55, 0);
   }
 
   group.traverse((c) => { if (c.isMesh) c.castShadow = true; });
@@ -894,16 +684,14 @@ function acquireLaserTarget(t) {
 function fireLaser(tower) {
   const target = tower.target;
   if (!target || !target.alive) return;
-  // Aim into the cloud mass (laserAimY: 2.3 + 1.2 x storm scale), not at
-  // the group's sea-level origin — the beam must strike the visible storm,
-  // which towers up to ~21 world units at full size. Muzzle at the head
-  // height (2.0); barrel tip ~1.1 ahead of centre.
+  // Aim into the cloud mass (laserAimY), not at the group's sea-level
+  // origin. Muzzle at the turret head height (LASER_HEAD_Y = 1.28);
+  // barrel tip 0.70 ahead of the head centre.
   const ty = laserAimY(target);
-  _dir.set(target.x - tower.wx, ty - 2.0, target.z - tower.wz);
-  const aimDist = _dir.length();
-  const muzzle = _v1.copy(_dir).normalize().multiplyScalar(1.1);
+  _dir.set(target.x - tower.wx, ty - LASER_HEAD_Y, target.z - tower.wz);
+  const muzzle = _v1.copy(_dir).normalize().multiplyScalar(0.70);
   const mx = tower.wx + muzzle.x;
-  const my = 2.0 + muzzle.y;
+  const my = LASER_HEAD_Y + muzzle.y;
   const mz = tower.wz + muzzle.z;
   spawnLaserBeam(mx, my, mz, target.x, ty, target.z, 0xffeb3b);
   spawnLaserMuzzle(tower, target);
@@ -988,7 +776,7 @@ export function updateTowers(dt) {
     if (t.mesh.userData.recoil > 0) {
       t.mesh.userData.recoil = Math.max(0, t.mesh.userData.recoil - dt * 6);
       for (const b of t.mesh.userData.barrels || []) {
-        b.position.z = 0.72 - t.mesh.userData.recoil * 0.25;
+        b.position.z = LASER_BARREL_Z - t.mesh.userData.recoil * 0.12;
       }
     }
 
@@ -1014,7 +802,7 @@ export function updateTowers(dt) {
       if (t.mesh.userData.repelRangeRing) {
         const ring = t.mesh.userData.repelRangeRing;
         ring.scale.setScalar(t.range);
-        ring.material.opacity = 0.10 + Math.sin(state.gameTime * 2 + t.wx) * 0.05;
+        ring.material.opacity = 0.30 + Math.sin(state.gameTime * 2 + t.wx) * 0.10;
       }
     }
 
@@ -1138,62 +926,78 @@ export function updateTowers(dt) {
 }
 
 // ==================== TOWER ATTACK VISUALS ====================
+// ROUND 16 effect scale (audit §9): freeze beam core dia 0.09, glow dia
+// 0.22; repel pulse rings grow to radius 0.45 / 0.54; the repel wave is
+// a thin fading ring whose final radius is EXACTLY the gameplay range
+// (spawnShockwaveRing final radius = 2.4 x scale). Beam origins match
+// the rebuilt mesh heights (crystal 1.22, dish 1.18) and targets sit at
+// laserAimY, inside the cloud mass. No per-frame allocations: module
+// temps only; last-beam endpoints are allocated once per tower.
+const _beamStart = new THREE.Vector3();
+const _beamEnd = new THREE.Vector3();
+const _zAxis = new THREE.Vector3(0, 0, 1);
+
 function updateFreezeBeam(tower, target, dt) {
   const wx = tower.wx, wz = tower.wz;
-  const start = new THREE.Vector3(wx, 2.0, wz); // crystal centre height
-  const end = new THREE.Vector3(target.x, 2.3, target.z);
-  if (end.distanceTo(start) < 0.1) return;
+  const ty = laserAimY(target);
+  _beamStart.set(wx, FREEZE_CRYSTAL_Y, wz);
+  _beamEnd.set(target.x, ty, target.z);
+  if (_beamEnd.distanceTo(_beamStart) < 0.1) return;
+
+  if (!tower._freezeLastStart) {
+    tower._freezeLastStart = new THREE.Vector3();
+    tower._freezeLastEnd = new THREE.Vector3();
+  }
 
   if (tower._beamGroup) {
-    for (const line of tower._beamGroup.children) {
-      if (!line.isLine) continue;
-      const pos = line.geometry.attributes.position;
-      pos.setXYZ(0, start.x, start.y, start.z);
-      pos.setXYZ(1, end.x, end.y, end.z);
-      pos.needsUpdate = true;
-    }
     for (const child of tower._beamGroup.children) {
-      if (child.userData?.freezeTube) updateBeamTube(child, start, end);
+      if (child.isLine) {
+        const pos = child.geometry.attributes.position;
+        pos.setXYZ(0, _beamStart.x, _beamStart.y, _beamStart.z);
+        pos.setXYZ(1, _beamEnd.x, _beamEnd.y, _beamEnd.z);
+        pos.needsUpdate = true;
+      } else if (child.userData?.freezeTube) {
+        updateBeamTube(child, _beamStart, _beamEnd);
+      }
     }
     tower._freezeTrailTimer = (tower._freezeTrailTimer || 0) - dt;
-    const changed = !tower._freezeLastEnd || tower._freezeLastEnd.distanceTo(end) > 0.08;
     if (tower._freezeTrailTimer <= 0) {
-      spawnFreezeAfterimage(changed ? (tower._freezeLastStart || start) : start, changed ? (tower._freezeLastEnd || end) : end);
+      spawnFreezeAfterimage(tower._freezeLastStart, tower._freezeLastEnd);
       tower._freezeTrailTimer = 0.08;
     }
-    // Frost impact at the target, throttled like the trail timer — bright
-    // burst + expanding ring so the freeze reads at region scale
+    // Frost impact at the target, throttled like the trail timer.
     tower._frostTimer = (tower._frostTimer || 0) - dt;
     if (tower._frostTimer <= 0) {
-      spawnBurst(target.x, 2.3, target.z, 0xb3e5fc, 10);
-      spawnImpactRing(target.x, 2.3, target.z, wx, wz, 0x7dd3fc, 1.5);
+      spawnBurst(target.x, ty, target.z, 0xb3e5fc, 8, 1.4);
+      spawnImpactRing(target.x, ty, target.z, wx, wz, 0x7dd3fc, 1);
       tower._frostTimer = 0.15;
     }
-    tower._freezeLastStart = start.clone();
-    tower._freezeLastEnd = end.clone();
+    tower._freezeLastStart.copy(_beamStart);
+    tower._freezeLastEnd.copy(_beamEnd);
     return;
   }
 
   const group = new THREE.Group();
   scene.add(group);
-  group.add(makeBeamLine(start, end, 0xc8ffff, 1.0, 3));
-  group.add(makeBeamLine(start, end, 0x00e5ff, 0.62, 7));
-  group.add(makeBeamTube(start, end, 0.12, 0x00e5ff, 0.5)); // thick cyan core
-  group.add(makeBeamTube(start, end, 0.22, 0x7dd3fc, 0.18)); // outer glow
-  tower._freezeLastStart = start.clone();
-  tower._freezeLastEnd = end.clone();
+  group.add(makeBeamLine(_beamStart, _beamEnd, 0xc8ffff, 0.9));
+  group.add(makeBeamTube(_beamStart, _beamEnd, 0.045, 0x35c4e8, 0.55)); // core dia 0.09
+  group.add(makeBeamTube(_beamStart, _beamEnd, 0.11, 0x7dd3fc, 0.16)); // glow dia 0.22
+  tower._freezeLastStart.copy(_beamStart);
+  tower._freezeLastEnd.copy(_beamEnd);
   tower._freezeTrailTimer = 0.08;
   tower._frostTimer = 0.15;
   tower._beamGroup = group;
 }
 
-function makeBeamLine(start, end, color, opacity, lineWidth = 1) {
+function makeBeamLine(start, end, color, opacity) {
   const geom = new THREE.BufferGeometry().setFromPoints([start, end]);
   const mat = new THREE.LineBasicMaterial({
-    color, transparent: true, opacity, linewidth: lineWidth,
+    color, transparent: true, opacity,
     blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
   });
-  return new THREE.Line(geom, mat);
+  const line = new THREE.Line(geom, mat);
+  line.renderOrder = 20;
+  return line;
 }
 
 function makeBeamTube(start, end, radius, color, opacity) {
@@ -1204,6 +1008,7 @@ function makeBeamTube(start, end, radius, color, opacity) {
   const mesh = new THREE.Mesh(unitCylinderGeom, mat);
   mesh.userData.freezeTube = true;
   mesh.userData.radius = radius;
+  mesh.renderOrder = 20;
   updateBeamTube(mesh, start, end);
   return mesh;
 }
@@ -1212,78 +1017,68 @@ function updateBeamTube(mesh, start, end) {
   _dir.copy(end).sub(start);
   const len = _dir.length();
   if (len < 0.1) return;
-  mesh.position.copy(start).add(_dir.clone().multiplyScalar(0.5));
+  mesh.position.copy(start).addScaledVector(_dir, 0.5);
   const radius = mesh.userData.radius ?? 1;
   mesh.scale.set(radius, len, radius);
   mesh.quaternion.setFromUnitVectors(_up, _dir.normalize());
 }
 
 function spawnFreezeAfterimage(start, end) {
-  const line = makeBeamLine(start, end, 0x8ff8ff, 0.42, 6);
-  scene.add(line);
-  effects.push({ mesh: line, mat: line.material, life: 0.75, maxLife: 0.75, geom: line.geometry, _laserBeam: true, _baseOpacity: 0.42 });
-  const tube = makeBeamTube(start, end, 0.09, 0x00e5ff, 0.24);
+  const tube = makeBeamTube(start, end, 0.035, 0x35c4e8, 0.22);
   scene.add(tube);
-  effects.push({ mesh: tube, mat: tube.material, life: 0.75, maxLife: 0.75, geom: null, _laserBeam: true, _baseOpacity: 0.24 });
+  effects.push({ mesh: tube, mat: tube.material, life: 0.5, maxLife: 0.5, geom: null, _laserBeam: true, _baseOpacity: 0.22 });
 }
 
 function updateRepelPulse(tower, target, dt) {
-  tower._repelPulseTimer = (tower._repelPulseTimer || 0) - dt;
-  // ROUND 13 — expanding wave from the tower, one every ~1.4 s while a
-  // target is in range: the ring grows to the full repel range, so the
-  // deflection zone reads even between pulses.
+  // Expanding wave from the tower, one every ~1.4 s while a target is
+  // in range: a thin ring growing to exactly the gameplay range, so
+  // the deflection zone reads even between pulses. It never exceeds
+  // the range (final radius = 2.4 x range/2.4).
   tower._repelWaveTimer = (tower._repelWaveTimer || 0) - dt;
   if (tower._repelWaveTimer <= 0) {
     tower._repelWaveTimer = 1.4;
-    spawnShockwaveRing(tower.wx, 0.6, tower.wz, 0xff8a00, tower.range / 3.6);
+    spawnShockwaveRing(tower.wx, 0.25, tower.wz, 0xff8a3d, tower.range / 2.4);
   }
+  tower._repelPulseTimer = (tower._repelPulseTimer || 0) - dt;
   if (tower._repelPulseTimer > 0) return;
   tower._repelPulseTimer = 0.13;
 
-  const start = new THREE.Vector3(tower.wx, 2.3, tower.wz); // dish head height
-  const end = new THREE.Vector3(target.x, 2.3, target.z);
-  _dir.copy(end).sub(start);
+  const ty = laserAimY(target);
+  _beamStart.set(tower.wx, REPEL_HEAD_Y, tower.wz);
+  _beamEnd.set(target.x, ty, target.z);
+  _dir.copy(_beamEnd).sub(_beamStart);
   const len = _dir.length();
   if (len < 0.1) return;
-  const dirNorm = _dir.clone().normalize();
-  const life = 0.42;
+  _dir.normalize();
+  // Fast pulse ring + slower trailing ring, both travelling to the
+  // target; radii stay at structure scale (see effects.js _repelRing).
+  spawnRepelRing(_beamStart, _dir, len, 0.42, 0xff8a3d, 0.8, false);
+  spawnRepelRing(_beamStart, _dir, len, 0.7, 0xffb74d, 0.45, true);
+  // Impact at the target, throttled.
+  tower._repelImpactTimer = (tower._repelImpactTimer || 0) - dt;
+  if (tower._repelImpactTimer <= 0) {
+    tower._repelImpactTimer = 0.26;
+    spawnBurst(target.x, ty, target.z, 0xffb74d, 7, 1.4);
+    spawnImpactRing(target.x, ty, target.z, tower.wx, tower.wz, 0xff8a3d, 1);
+  }
+}
+
+function spawnRepelRing(start, dirNorm, len, life, color, opacity, slow) {
   const mat = new THREE.MeshBasicMaterial({
-    color: 0xff8a00, transparent: true, opacity: 0.82,
+    color, transparent: true, opacity,
     blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
   });
   const ring = new THREE.Mesh(repelPulseGeom, mat);
-  ring.position.copy(start).add(dirNorm.clone().multiplyScalar(0.35));
-  ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dirNorm);
+  ring.position.copy(start).addScaledVector(dirNorm, 0.35);
+  ring.quaternion.setFromUnitVectors(_zAxis, dirNorm);
+  ring.renderOrder = 20;
   scene.add(ring);
   const speed = len / life;
   effects.push({
     mesh: ring, mat, geom: null, life, maxLife: life,
-    _repelRing: true, _baseOpacity: 0.82,
+    _repelRing: true, _repelSlow: slow, _baseOpacity: opacity,
     _vx: dirNorm.x * speed, _vy: dirNorm.y * speed, _vz: dirNorm.z * speed
   });
-  // Second, slower, larger ring trailing the first pulse
-  const slowLife = 0.7;
-  const slowMat = new THREE.MeshBasicMaterial({
-    color: 0xffb74d, transparent: true, opacity: 0.5,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
-  });
-  const slowRing = new THREE.Mesh(repelPulseGeom, slowMat);
-  slowRing.position.copy(start).add(dirNorm.clone().multiplyScalar(0.35));
-  slowRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dirNorm);
-  scene.add(slowRing);
-  const slowSpeed = len / slowLife;
-  effects.push({
-    mesh: slowRing, mat: slowMat, geom: null, life: slowLife, maxLife: slowLife,
-    _repelRing: true, _repelSlow: true, _baseOpacity: 0.5,
-    _vx: dirNorm.x * slowSpeed, _vy: dirNorm.y * slowSpeed, _vz: dirNorm.z * slowSpeed
-  });
-  // Bright impact at the target so the repel reads at region scale
-  tower._repelImpactTimer = (tower._repelImpactTimer || 0) - dt;
-  if (tower._repelImpactTimer <= 0) {
-    tower._repelImpactTimer = 0.26;
-    spawnBurst(target.x, 2.3, target.z, 0xffb74d, 8);
-    spawnImpactRing(target.x, 2.3, target.z, tower.wx, tower.wz, 0xff8a00, 1.5);
-  }
 }
 
 export function removeTowerBeam(tower) {
@@ -1294,12 +1089,11 @@ export function removeTowerBeam(tower) {
         if (Array.isArray(child.material)) child.material.forEach(m => { m.dispose(); });
         else child.material.dispose();
       }
-      if (child.geometry) child.geometry.dispose();
+      // Beam tubes share unitCylinderGeom — never dispose shared geometry.
+      if (child.geometry && !sharedTowerGeoms.has(child.geometry)) child.geometry.dispose();
     });
     tower._beamGroup = null;
   }
-  tower._freezeLastStart = null;
-  tower._freezeLastEnd = null;
   tower._repelPulseTimer = 0;
   tower._repelWaveTimer = 0;
   tower._hadFreezeTarget = false;
@@ -1379,7 +1173,7 @@ export function updateBuildings(dt) {
     // Nuclear green glow rings pulse
     if (ud.glowRings) {
       for (let i = 0; i < ud.glowRings.length; i++) {
-        ud.glowRings[i].material.opacity = 0.4 + Math.sin(t * 2 + i * 1.3) * 0.2;
+        ud.glowRings[i].material.opacity = 0.32 + Math.sin(t * 2 + i * 1.3) * 0.14;
       }
     }
   }

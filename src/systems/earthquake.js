@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { scene, camera, renderer } from '../core/three-setup.js';
 import { CONFIG } from '../core/config.js';
 import { getStructConfig, isStructureUnlocked, state } from '../core/state.js';
-import { buildings, towers } from './towers.js';
+import { buildings, towers, sharedTowerGeoms, sharedTowerMats } from './towers.js';
 import { effects, spawnBurst, spawnEffect } from './effects.js';
 import { gridCells } from '../world/map.js';
 import { playEarthquakeSound } from './audio.js';
@@ -67,36 +67,46 @@ function randomQuakePosition() {
   return { x: Math.cos(a) * r, z: Math.sin(a) * r };
 }
 
+// ROUND 16 warning zone (audit §9): the blast radius (20-25 u) is
+// gameplay information, so the ring's outer edge is EXACTLY that
+// radius and never pulses beyond it — urgency is shown by opacity,
+// not by growing the circle past the area it will actually destroy.
+// Thin ring (band 0.18 u) + translucent fill (opacity 0.08-0.16), no
+// additive blending (it washed out to a solid disc over bright land).
+// depthTest off: this is a UI warning overlay, and a flat circle at
+// y=0.1 would otherwise be buried by any hillside inside the zone.
 function createQuakeCircle(x, z, radius) {
-  const ringGeom = new THREE.RingGeometry(0.1, radius, 48);
+  const fillGeom = new THREE.CircleGeometry(radius, 64);
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0xff1744, transparent: true, opacity: 0.10,
+    side: THREE.DoubleSide, depthWrite: false, depthTest: false
+  });
+  const fill = new THREE.Mesh(fillGeom, fillMat);
+  fill.rotation.x = -Math.PI / 2;
+  fill.position.set(x, 0.10, z);
+  fill.renderOrder = 24;
+  scene.add(fill);
+
+  const ringGeom = new THREE.RingGeometry(radius - 0.18, radius, 96);
   const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xff1744, transparent: true, opacity: 0.25,
-    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+    color: 0xff5252, transparent: true, opacity: 0.65,
+    side: THREE.DoubleSide, depthWrite: false, depthTest: false
   });
-  const mesh = new THREE.Mesh(ringGeom, ringMat);
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.set(x, 0.1, z);
-  scene.add(mesh);
+  const ring = new THREE.Mesh(ringGeom, ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(x, 0.11, z);
+  ring.renderOrder = 25;
+  scene.add(ring);
 
-  const outerRingGeom = new THREE.RingGeometry(radius * 0.95, radius, 48);
-  const outerRingMat = new THREE.MeshBasicMaterial({
-    color: 0xff5252, transparent: true, opacity: 0.35,
-    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
-  });
-  const outerMesh = new THREE.Mesh(outerRingGeom, outerRingMat);
-  outerMesh.rotation.x = -Math.PI / 2;
-  outerMesh.position.set(x, 0.11, z);
-  scene.add(outerMesh);
-
-  return { inner: mesh, innerMat: ringMat, outer: outerMesh, outerMat: outerRingMat };
+  return { inner: fill, innerMat: fillMat, outer: ring, outerMat: ringMat };
 }
 
+const _screenVec = new THREE.Vector3();
 function worldToScreen(wx, wy, wz) {
-  const vec = new THREE.Vector3(wx, wy, wz);
-  vec.project(camera);
+  _screenVec.set(wx, wy, wz).project(camera);
   return {
-    x: (vec.x * 0.5 + 0.5) * window.innerWidth,
-    y: (-vec.y * 0.5 + 0.5) * window.innerHeight
+    x: (_screenVec.x * 0.5 + 0.5) * window.innerWidth,
+    y: (-_screenVec.y * 0.5 + 0.5) * window.innerHeight
   };
 }
 
@@ -136,32 +146,37 @@ function getQuakeSpawnCooldown(year) {
   return 8 + Math.random() * 15;
 }
 
+const _debrisGeom = new THREE.BoxGeometry(0.05, 0.05, 0.05);
 function destroyBuilding(building) {
   const { wx, wz, type, mesh } = building;
-  spawnBurst(wx, 0.5, wz, 0xff6d00, 14);
-  spawnBurst(wx, 0.5, wz, 0xff1744, 8);
+  spawnBurst(wx, 0.5, wz, 0xff6d00, 12, 1.5);
+  spawnBurst(wx, 0.5, wz, 0xff1744, 7, 1.3);
   spawnEffect(wx, 0.7, wz, 0xffab00, 0.6);
   for (let i = 0; i < 8; i++) {
     const a = Math.random() * Math.PI * 2;
-    const spd = 2 + Math.random() * 4;
-    const geom = new THREE.BoxGeometry(0.06, 0.06, 0.06);
+    const spd = 0.8 + Math.random() * 1.4;
     const mat = new THREE.MeshBasicMaterial({ color: 0xff6d00, transparent: true, opacity: 1 });
-    const debris = new THREE.Mesh(geom, mat);
+    const debris = new THREE.Mesh(_debrisGeom, mat);
     debris.position.set(wx, 0.5, wz);
     scene.add(debris);
     effects.push({
-      mesh: debris, mat, life: 0.8, maxLife: 0.8, geom,
+      mesh: debris, mat, life: 0.8, maxLife: 0.8, geom: null,
+      _baseScale: 1,
       _vx: Math.cos(a) * spd, _vz: Math.sin(a) * spd,
-      _vy: 1.5 + Math.random() * 3, _burst: true
+      _vy: 1.0 + Math.random() * 1.6, _burst: true
     });
   }
   scene.remove(mesh);
   mesh.traverse(c => {
+    // Structures are built from shared geometries/materials (towers.js)
+    // and may carry night-lights markers — dispose only per-structure
+    // resources, never the shared set other structures still use.
+    if (c.name === 'nightMarker' || c.name === 'nightPool') return;
     if (c.material) {
-      if (Array.isArray(c.material)) c.material.forEach(m => { m.dispose(); });
-      else c.material.dispose();
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      for (const m of mats) if (!sharedTowerMats.has(m)) m.dispose();
     }
-    if (c.geometry) c.geometry.dispose();
+    if (c.geometry && !sharedTowerGeoms.has(c.geometry)) c.geometry.dispose();
   });
   if (building.cell) building.cell.occupied = null;
   const idx = buildings.indexOf(building);
@@ -213,14 +228,14 @@ export function updateEarthquakes(dt) {
 
     if (q.countdown > 0) {
       const displayText = Math.ceil(q.countdown).toString();
-      const pulse = 1 + Math.sin(q.elapsed * 6) * 0.03;
-      q.meshes.inner.scale.setScalar(pulse);
-      q.meshes.outer.scale.setScalar(1 + Math.sin(q.elapsed * 4 + 1) * 0.04);
+      // Opacity pulse only — the ring stays at exactly the blast radius.
       const urgency = 1 - Math.min(1, q.countdown / q.maxCountdown);
-      q.meshes.innerMat.opacity = 0.2 + urgency * 0.2;
-      q.meshes.outerMat.opacity = 0.3 + urgency * 0.3;
+      q.meshes.innerMat.opacity = 0.08 + urgency * 0.08;
+      q.meshes.outerMat.opacity = 0.55 + urgency * 0.35;
       if (q.countdown < 2) {
-        q.meshes.innerMat.opacity *= 0.5 + Math.sin(q.elapsed * 20) * 0.5;
+        const blink = 0.6 + Math.sin(q.elapsed * 20) * 0.4;
+        q.meshes.innerMat.opacity *= blink;
+        q.meshes.outerMat.opacity *= blink;
       }
       showCountdownLabel(q.label, q.x, q.z, displayText);
     }
@@ -236,9 +251,9 @@ export function updateEarthquakes(dt) {
         if (dist <= radius) destroyBuilding(b);
       }
       q.meshes.innerMat.color.setHex(0xffffff);
-      q.meshes.innerMat.opacity = 0.6;
+      q.meshes.innerMat.opacity = 0.30;
       q.meshes.outerMat.color.setHex(0xffffff);
-      q.meshes.outerMat.opacity = 0.5;
+      q.meshes.outerMat.opacity = 0.85;
     }
 
     q.elapsed += dt;

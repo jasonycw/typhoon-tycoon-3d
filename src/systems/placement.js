@@ -93,11 +93,13 @@ function getDistantTerrainMesh() {
 export function checkPlacementOverlap(wx, wz, type) {
   const cfg = getStructConfig(type);
   if (!cfg || !cfg.radius) return false;
-  for (const s of [...towers, ...buildings]) {
-    const otherCfg = getStructConfig(s.type);
-    if (!otherCfg || !otherCfg.radius) continue;
-    const dist = Math.hypot(s.wx - wx, s.wz - wz);
-    if (dist < cfg.radius + otherCfg.radius) return true;
+  for (const list of [towers, buildings]) {
+    for (const s of list) {
+      const otherCfg = getStructConfig(s.type);
+      if (!otherCfg || !otherCfg.radius) continue;
+      const dist = Math.hypot(s.wx - wx, s.wz - wz);
+      if (dist < cfg.radius + otherCfg.radius) return true;
+    }
   }
   return false;
 }
@@ -233,51 +235,22 @@ let rangeRing = null;
 let rangeRingTimer = 0;
 let rangeRingBaseOpacity = 0.55;
 
-/** ROUND 8 — minimum screen size for the ghost: at Region (~550 units
- *  out) a true-scale Power Plant footprint is ~6 px and invisible under
- *  the cursor, even though placement itself works. Scale ONLY the
- *  footprint core (footprint + outline ring) up so its on-screen
- *  diameter is at least GHOST_MIN_PX; the tower range ring is true
- *  scale by definition (it shows real coverage) and is never scaled.
- *  Scale is >= 1 (never shrinks a close-up ghost) and capped at 12x.
- *  Called from updatePreview (on pointer move) and from updatePlacement
- *  every frame (so zooming without moving the pointer stays correct).
- *  Round 8: was 36 px / cap 8x — live at Region the ghost was "very
- *  small and pale": a Laser Tower (r 0.8, core 1.8 u = 4.3 px at
- *  Region) hit the 8x cap and only reached 34 px, and every child was
- *  flattened to 0.4 opacity by updatePreview, so the outline ring
- *  (built at 0.15) never read as an outline. Now 48 px / cap 12x,
- *  per-child base opacities (footprint 0.65, ring 0.9, range ring 0.6),
- *  a 0.35-wide ring band, and the ghost floats 0.12-0.18 above the
- *  surface instead of 0.04-0.08 (at 550 u the old 0.04-0.08 offsets
- *  are below depth-buffer resolution, so the ghost z-fought the
- *  terrain — part of the "pale"). At the default camera (121 u) the
- *  ghost is 48 px for every structure type — visible but a
- *  translucent cursor, not a wall: footprint opacity 0.65 green/red.
- *  ROUND 9 — the crescent: the flat disc is positioned at the SINGLE
- *  centre height (updatePreview: groundHeight at the cursor) with the
- *  children only 0.12/0.18 above it, but rescalePreviewGhost() blows
- *  the footprint up ~8.6x at Region (Power Plant: ring outer radius
- *  1.175 u -> 10.1 u). Across that scaled disc the Guangzhou terrain
- *  rises 1.9-2.9 u above the centre (measured against the real
- *  groundHeight, /tmp/ghostcheck/check.mjs: centre 1.47, max 3.33 at
- *  (-55,-55); 2.47-2.90 u at offset hover points) — 10-16x the 0.18
- *  raise — so the whole uphill sector of the ring sinks below the
- *  surface and only the downhill arc stays visible: a green crescent.
- *  The unscaled footprint is fine (rise 0.02 u), so the round-8
- *  scaling itself created the clipping: the bigger the disc, the more
- *  slope it spans. Fix (this round): the ghost is raised to the
- *  HIGHEST sampled terrain under its SCALED footprint + 0.35
- *  clearance, recomputed in rescalePreviewGhost() (so zooming without
- *  moving the pointer stays correct), and the ghost materials skip the
- *  depth test (renderOrder 999) so no residual mesh-vs-analytic
- *  mismatch or intervening ridge at the oblique Region angle can eat
- *  a sector. Cost of the lift at Region is ~0.5 px (0.35 u vertical
- *  subtends ~0.5 px at 550 u); at close range the scaled footprint is
- *  small, so the lift there is ~0.35 u too. Sea ghosts stay at y=0 —
- *  the water plane is flat, there is no slope to clip on. */
-const GHOST_MIN_PX = 48;
-const GHOST_MAX_SCALE = 12;
+/** ROUND 16 — ghost footprint follows the config radius exactly
+ *  (disc radius = cfg.radius, outline band +-0.06 around it), matching
+ *  the rebuilt structures' 1.6-2.4 u footprint diameters. The old
+ *  round-8 minimum-screen-size scaling (48 px floor, 12x cap) blew the
+ *  footprint up to a 10-20 u disc at the Region camera — a giant disc
+ *  that lied about the structure's size and clipped into slopes
+ *  (round 9). The floor is now 20 px with a hard 2x cap: at Region
+ *  (~2.1 px/u) the ghost is at most ~7-10 px across and never more
+ *  than twice its true footprint; at the default camera it is true
+ *  size. The tower range ring is true gameplay radius and is never
+ *  scaled. Land ghosts are still raised to the highest sampled
+ *  terrain under the (now small) scaled footprint + clearance, and
+ *  ghost materials skip the depth test (renderOrder 999) so terrain
+ *  can never eat a sector of the ring. */
+const GHOST_MIN_PX = 20;
+const GHOST_MAX_SCALE = 2;
 /** Clearance above the highest terrain sampled under the ghost's
  *  scaled footprint (round 9): covers the coarse distant mesh's
  *  interpolation error vs analytic groundHeight (~0.2 u worst case
@@ -301,19 +274,17 @@ function rescalePreviewGhost() {
   const dist = camera.position.distanceTo(previewGhost.position);
   if (dist <= 0) return;
   const pxPerUnit = window.innerHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-  // Visual extent of the core: the outline ring's outer diameter (2r + 0.35).
-  const corePx = (2 * previewGhostRadius + 0.35) * pxPerUnit;
+  // Visual extent of the core: the outline ring's outer diameter.
+  const corePx = (2 * previewGhostRadius + 0.12) * pxPerUnit;
   const s = Math.min(GHOST_MAX_SCALE, Math.max(1, GHOST_MIN_PX / corePx));
-  previewGhost.children.forEach(child => {
+  for (const child of previewGhost.children) {
     if (child !== previewRangeRing) child.scale.setScalar(s);
-  });
-  // ROUND 9: conform the ghost's height to the SCALED footprint. The
-  // outline ring's outer radius ((r + 0.175) * s) is the largest child
-  // extent (footprint box half-diagonal 0.85*r*s, tower cylinder
-  // 0.8*r*s), so sampling out to it covers every child. Land only:
-  // sea ghosts sit on the flat y=0 water plane.
+  }
+  // Conform the ghost's height to the scaled footprint: sample out to
+  // the outline ring's outer radius ((r + 0.06) * s). Land only: sea
+  // ghosts sit on the flat y=0 water plane.
   if (previewGhost.userData.isLand) {
-    const extent = (previewGhostRadius + 0.175) * s;
+    const extent = (previewGhostRadius + 0.06) * s;
     previewGhost.position.y = ghostBaseHeight(previewGhost.position.x, previewGhost.position.z, extent);
   }
 }
@@ -324,49 +295,46 @@ function buildPreviewGhost(type) {
   const group = new THREE.Group();
   const isTower = cfg.builtOn === 'sea';
   const r = cfg.radius || 0.8;
-  group.userData.isLand = !isTower; // round 9: rescalePreviewGhost() raises land ghosts to the highest terrain under the scaled footprint
+  group.userData.isLand = !isTower; // rescalePreviewGhost() raises land ghosts to the highest terrain under the scaled footprint
 
-  // ROUND 9: the ghost is a UI preview, not world geometry — its
-  // materials skip the depth test (renderOrder 999) so terrain can
-  // never occlude part of it. The terrain-conforming raise in
-  // rescalePreviewGhost() keeps it physically above the ground, so
-  // this only guards the residual cases (mesh-vs-analytic mismatch,
-  // a ridge between the Region camera and the disc's far edge); it
-  // does not make the ghost float through hills at close range.
+  // The ghost is a UI preview, not world geometry — its materials skip
+  // the depth test (renderOrder 999) so terrain can never occlude part
+  // of it; the terrain-conforming raise in rescalePreviewGhost() keeps
+  // it physically above the ground at close range.
+  // Footprint disc radius = cfg.radius exactly (the structure's real
+  // footprint), translucent so the terrain/sea reads through it.
   const footprint = new THREE.Mesh(
-    isTower
-      ? new THREE.CylinderGeometry(r * 0.8, r * 0.8, 0.06, 16)
-      : new THREE.BoxGeometry(r * 1.2, 0.06, r * 1.2),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, depthWrite: false, depthTest: false })
+    new THREE.CylinderGeometry(r, r, 0.05, 36),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false, depthTest: false })
   );
-  footprint.position.y = 0.12; // round 8: 0.04 -> 0.12 (depth separation at Region distance)
-  footprint.userData.baseOpacity = 0.65;
+  footprint.position.y = 0.10;
+  footprint.userData.baseOpacity = 0.45;
   footprint.renderOrder = 999;
   group.add(footprint);
 
-  // Thick footprint ring (band 0.35 wide — round 8: was 0.2) sitting on
-  // the surface. Its base opacity (0.9) is stored per child: the old
-  // updatePreview flattened every child to the same 0.4/0.2, so the
-  // ring never read as an outline.
+  // Outline ring centred on the config radius (band +-0.06). Its base
+  // opacity (0.9) is stored per child so updatePreview keeps the
+  // outline stronger than the footprint fill.
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 0.175, r + 0.175, 32),
+    new THREE.RingGeometry(r - 0.06, r + 0.06, 48),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.18; // round 8: 0.08 -> 0.18 (depth separation at Region distance)
+  ring.position.y = 0.14;
   ring.userData.baseOpacity = 0.9;
   ring.renderOrder = 999;
   group.add(ring);
 
-  // Range ring for towers — thick band (~0.24 wide) showing exactly what the tower will cover
+  // Range ring for towers — thin band centred exactly on the gameplay
+  // range, never rescaled by the ghost's minimum-screen-size rule.
   if (isTower && cfg.range) {
     const rr = new THREE.Mesh(
-      new THREE.RingGeometry(cfg.range - 0.12, cfg.range + 0.12, 64),
-      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
+      new THREE.RingGeometry(cfg.range - 0.08, cfg.range + 0.08, 96),
+      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
     );
     rr.rotation.x = -Math.PI / 2;
-    rr.position.y = 0.18; // round 8: 0.08 -> 0.18 (depth separation at Region distance)
-    rr.userData.baseOpacity = 0.6;
+    rr.position.y = 0.14;
+    rr.userData.baseOpacity = 0.65;
     rr.renderOrder = 999;
     group.add(rr);
     previewRangeRing = rr; // true scale — rescalePreviewGhost() skips it
@@ -414,27 +382,25 @@ function updatePreview(event) {
   if (!world) { previewGhost.visible = false; return; }
   const cfg = getStructConfig(state.selectedType);
   if (!cfg) { previewGhost.visible = false; return; }
-  // Ghost sits ON the surface: land at terrain height, sea at the waterline (0).
-  // Round 9: for land this centre height is only the starting point —
-  // rescalePreviewGhost() (below) re-raises the group to the highest
-  // terrain under the SCALED footprint + 0.35, so the disc cannot clip
-  // into a slope; sea ghosts stay at y=0 (flat water plane).
+  // Ghost sits ON the surface: land at terrain height, sea at the
+  // waterline (0). For land rescalePreviewGhost() re-raises the group
+  // to the highest terrain under the scaled footprint + clearance, so
+  // the disc cannot clip into a slope.
   const yPos = cfg.builtOn === 'land' ? Math.max(groundHeight(world.x, world.z), 0.05) : 0;
   previewGhost.position.set(world.x, yPos, world.z);
   previewGhost.visible = true;
   rescalePreviewGhost(); // minimum screen size (see above)
   const valid = isPlacementValid(world.x, world.z, state.selectedType);
   const tintColor = valid ? 0x69f0ae : 0xff1744;
-  previewGhost.children.forEach(child => {
+  for (const child of previewGhost.children) {
     if (child.isMesh && child.material) {
       child.material.color.setHex(tintColor);
-      // Round 8: per-child base opacity (stored in userData at build),
-      // halved when invalid — the old flat 0.4/0.2 wiped out the
-      // ring's outline opacity and the range ring's own opacity.
+      // Per-child base opacity (stored in userData at build), halved
+      // when invalid so the outline stays readable either way.
       const base = child.userData.baseOpacity ?? 0.4;
       child.material.opacity = valid ? base : base * 0.5;
     }
-  });
+  }
   previewValid = valid;
 }
 
@@ -443,7 +409,7 @@ export function showRangeRing(wx, wz, range) {
   hideRangeRing();
   rangeRingBaseOpacity = 0.55;
   rangeRing = new THREE.Mesh(
-    new THREE.RingGeometry(range - 0.12, range + 0.12, 64),
+    new THREE.RingGeometry(range - 0.08, range + 0.08, 96),
     new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: rangeRingBaseOpacity, side: THREE.DoubleSide, depthWrite: false })
   );
   rangeRing.rotation.x = -Math.PI / 2;
