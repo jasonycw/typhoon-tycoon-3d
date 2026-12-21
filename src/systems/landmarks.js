@@ -4,6 +4,37 @@ import { scene, camera } from '../core/three-setup.js';
 import { groundHeight } from '../world/map.js';
 
 // ==================== REGIONAL LANDMARKS (scenery only) ====================
+// ROUND 22 (bridge-silhouette / port-ship pass):
+//  BRIDGE: R21 towers still read as white wedges and the pale cable
+//  fans vanished at whole-crossing distance (cable dia 0.019 u ~1 px,
+//  white-on-pale-sea/sky). Towers + cables are now DARK steel-blue
+//  (silhouette against sea, sky and the pale deck ribbon alike;
+//  emissive lift kept so they survive night), legs r 0.038/0.042,
+//  cables r 0.014, fan anchors 6 -> 8 levels and spread widened
+//  (twin to +-1.23 u, sail +1.37/-0.85), tower heights raised again
+//  as a documented px-minimum vertical exception (knot 0.30, sail
+//  0.34, dolphin 0.27 above sea; true 163/109/120 m = 0.20/0.14/
+//  0.15 at 800 m/u). DECK WIDTH UNCHANGED at the documented
+//  px-minimum 0.062 (true 33.1 m = 0.028, sub-pixel at default
+//  view) -- silhouette comes from towers/cables, not a wider slab.
+//  Sea islands enlarged (west 0.78x0.40, HKBCF 0.68x0.38) with a
+//  dark seawall skirt/ring and mid-concrete (not pale) top so they
+//  read as distinct reclaimed land; terminus unchanged and the
+//  R21-deleted western link-road arms stay deleted (no cross).
+//  PORT: berthed ship enlarged as a documented readability
+//  exception (0.46x0.072 -> 0.62x0.098; true ULCS 0.34x0.052 read
+//  as a barge under the cranes): longer tapered bow, rust
+//  waterline band, 12 container bays in two rows across the beam
+//  with lashing-bridge gaps (stack top ~0.155), full-beam white
+//  accommodation + funnel to ~0.19 at the stern. Crane trolley/
+//  spreader moved over the ship centreline (lx -0.338), spreader
+//  raised clear of the taller stacks; crane legs/boom thickened,
+//  cranes stay on the quay rails. Yard denser/taller (blocks
+//  0.098x0.118, ~99% fill, 75% caps). Quay blended into the urban
+//  coast: mid-concrete quay top (not a pale slab), end ramps at
+//  both quay ends, green verge + coast road on the backland, and
+//  a second taller urban block row behind the first.
+//  AIRPORT: untouched (no shared-material changes reach it).
 // ROUND 21 (landmarks pass):
 //  WESTERN CROSS: R20's dark link roads still formed the cross --
 //  measured arms Zhuhai 2.70 u (bounds x -28.15..-26.2, z 9.65..11.5,
@@ -256,10 +287,14 @@ const M = {
   white: std(0xdfe3e4, 0.6, 0.1),
   steel: std(0x8a979e, 0.45, 0.55),
   steelDark: std(0x424c52, 0.55, 0.45),
-  cable: std(0xeef4f6, 0.35, 0.7, { emissive: 0x9fb4c0, emissiveIntensity: 0.32 }),
-  // R21: tower legs blue-grey with a slight emissive lift so they
-  // separate from white cables, pale deck and bright sea alike.
-  towerLeg: std(0xc9d4d9, 0.5, 0.35, { emissive: 0x5d707c, emissiveIntensity: 0.22 }),
+  // R22: dark steel-blue cables -- pale fans vanished against sea/sky
+  // at whole-crossing distance; emissive lift keeps them at night.
+  cable: std(0x2e404c, 0.45, 0.6, { emissive: 0x2c4250, emissiveIntensity: 0.55 }),
+  // R22: dark steel-blue tower legs (was pale blue-grey = white
+  // wedges). Silhouette against sea, sky and pale deck; emissive
+  // lift so the pylons still read after dark.
+  towerLeg: std(0x3a4e5c, 0.5, 0.4, { emissive: 0x33485a, emissiveIntensity: 0.5 }),
+  seawallDark: std(0x3d4540, 0.95), // R22 island skirt/ring outline
   jetBridge: std(0x4e5c63, 0.7, 0.25),
   craneTeal: std(0x128a7c, 0.55, 0.3),
   craneWhite: std(0xe8eae4, 0.6, 0.25),
@@ -506,24 +541,24 @@ function buildDeck(parent, ax, az, bx, bz, y0 = DECK_Y, y1 = DECK_Y, towers = []
       for (const s of stations) {
         const tt = t + (s / len);
         if (tt < 0.01 || tt > 0.99) continue;
-        cableInst.addStrut(a, pt(tt, deckLat, yAt(tt) + 0.005), 0.0095);
+        cableInst.addStrut(a, pt(tt, deckLat, yAt(tt) + 0.005), 0.014);
       }
     };
     // Waterline plinth: grounds the pylon so it never reads as a
     // stick poking out of the sea / a ball island.
-    const plinth = box(0.16, 0.055, 0.13, M.seawall, base.x, 0.012, base.z, parent);
+    const plinth = box(0.16, 0.055, 0.13, M.seawallDark, base.x, 0.012, base.z, parent);
     plinth.rotation.y = angle;
-    const plinthRim = box(0.18, 0.012, 0.15, M.concrete, base.x, 0.042, base.z, parent);
+    const plinthRim = box(0.18, 0.012, 0.15, M.steelDark, base.x, 0.042, base.z, parent);
     plinthRim.rotation.y = angle;
     if (form === 'sail') {
       // Single inclined central mast, asymmetric fan (Jianghai sail).
       const foot = pt(t, 0, groundY);
       const top = pt(t, 0, topY); top.x -= ux * 0.04; top.z -= uz * 0.04;
-      strutMesh(foot, top, 0.034, 0.015, M.towerLeg, parent);
-      for (const f of [0.35, 0.5, 0.65, 0.8, 0.92, 1.0]) {
+      strutMesh(foot, top, 0.042, 0.019, M.towerLeg, parent);
+      for (const f of [0.26, 0.38, 0.5, 0.62, 0.74, 0.85, 0.94, 1.0]) {
         const ay = deckY + (topY - deckY) * f;
-        fan(0, ay, [0.35 + 0.75 * f, -(0.25 + 0.45 * f)], 0.026);
-        fan(0, ay, [0.35 + 0.75 * f, -(0.25 + 0.45 * f)], -0.026);
+        fan(0, ay, [0.42 + 0.95 * f, -(0.30 + 0.55 * f)], 0.026);
+        fan(0, ay, [0.42 + 0.95 * f, -(0.30 + 0.55 * f)], -0.026);
       }
     } else {
       // Twin edge columns; 'dolphin' converges to a fin, 'knot' stays
@@ -532,27 +567,27 @@ function buildDeck(parent, ax, az, bx, bz, y0 = DECK_Y, y1 = DECK_Y, towers = []
         const foot = pt(t, 0.034 * side, groundY);
         const topLat = form === 'dolphin' ? 0.008 * side : 0.030 * side;
         const top = pt(t, topLat, topY);
-        strutMesh(foot, top, 0.030, 0.014, M.towerLeg, parent);
-        for (const f of [0.35, 0.5, 0.65, 0.8, 0.92, 1.0]) {
+        strutMesh(foot, top, 0.038, 0.018, M.towerLeg, parent);
+        for (const f of [0.26, 0.38, 0.5, 0.62, 0.74, 0.85, 0.94, 1.0]) {
           const ay = deckY + (topY - deckY) * f;
           const aLat = 0.034 * side + (topLat - 0.034 * side) * f;
-          fan(aLat, ay, [0.30 + 0.65 * f, -(0.30 + 0.65 * f)], 0.026 * side);
+          fan(aLat, ay, [0.38 + 0.85 * f, -(0.38 + 0.85 * f)], 0.026 * side);
         }
       }
       for (const f of [0.12, 0.38, 0.64, 0.9]) {
         const y = deckY + (topY - deckY) * f;
         const lat = form === 'dolphin' ? 0.034 - 0.026 * f : 0.032;
         // Dark steel crossbeams (R21): white-on-white beams vanished.
-        towerBeamInst.addStrut(pt(t, -lat, y), pt(t, lat, y), 0.011);
+        towerBeamInst.addStrut(pt(t, -lat, y), pt(t, lat, y), 0.014);
         if (form === 'knot') {
           const y2 = deckY + (topY - deckY) * Math.min(1, f + 0.26);
-          towerBeamInst.addStrut(pt(t, -lat, y), pt(t, lat, y2), 0.006);
-          towerBeamInst.addStrut(pt(t, lat, y), pt(t, -lat, y2), 0.006);
+          towerBeamInst.addStrut(pt(t, -lat, y), pt(t, lat, y2), 0.008);
+          towerBeamInst.addStrut(pt(t, lat, y), pt(t, -lat, y2), 0.008);
         }
       }
       if (form === 'dolphin') {
         // Fin cap above the converging columns.
-        const fin = box(0.014, 0.04, 0.12, M.towerLeg, base.x, topY + 0.012, base.z, parent);
+        const fin = box(0.02, 0.05, 0.15, M.towerLeg, base.x, topY + 0.014, base.z, parent);
         fin.rotation.y = angle;
       }
     }
@@ -581,19 +616,20 @@ function buildIsland(parent, cx, cz, len, wid, rotY, grounded = false) {
   g.rotation.y = rotY;
   parent.add(g);
   // Seawall skirt flares at the waterline, body rises to the top.
-  extrudeShape(islandOutline(len * 1.1, wid * 1.22), -0.05, 0.045, M.seawall, g);
-  extrudeShape(islandOutline(len, wid), -0.01, top + 0.01, M.seawall, g);
+  extrudeShape(islandOutline(len * 1.1, wid * 1.22), -0.05, 0.045, M.seawallDark, g);
+  extrudeShape(islandOutline(len, wid), -0.01, top + 0.01, M.seawallDark, g);
   // Dark seawall outline ring under the pale top (R21) so sea
   // islands read as distinct reclaimed land against the water;
   // terrain-grounded terminus gets a concrete (not pale) top.
-  extrudeShape(islandOutline(len * 0.99, wid * 0.96), top - 0.007, 0.004, M.seawall, g);
-  extrudeShape(islandOutline(len * 0.95, wid * 0.9), top - 0.004, 0.005,
-    grounded ? M.concrete : M.concretePale, g);
+  // R22: wider dark ring + mid-concrete top (pale top washed into
+  // the sea glare); terminus keeps concrete too, no pale hub.
+  extrudeShape(islandOutline(len * 1.0, wid * 0.98), top - 0.008, 0.005, M.seawallDark, g);
+  extrudeShape(islandOutline(len * 0.9, wid * 0.8), top - 0.004, 0.005, M.concrete, g);
   // Flush grass insets either side of the road (flat, top + 0.0015).
   for (const side of [-1, 1]) {
     flatShape([
-      [-len * 0.34, side * wid * 0.17], [len * 0.28, side * wid * 0.17],
-      [len * 0.4, side * wid * 0.34], [-len * 0.26, side * wid * 0.4]
+      [-len * 0.36, side * wid * 0.14], [len * 0.3, side * wid * 0.14],
+      [len * 0.42, side * wid * 0.36], [-len * 0.28, side * wid * 0.42]
     ], top + 0.0015, M.grass, g);
   }
   // Road strip along the axis + pale edge lines.
@@ -638,7 +674,7 @@ function islandBuilding(parent, x, z, w, d, h, top) {
 function buildBridge() {
   const g = new THREE.Group();
   g.name = 'asset-hzmb';
-  g.userData.boundsNote = 'deck w 0.062 pale ribbon y 0.09 (px min); towers maxY 0.26/0.30/0.23 leg r 0.030-0.034 cable r 0.0095 fan +-0.95 (px-min vertical exception); islands 0.66x0.34/0.58x0.32/0.55x0.28 top 0.045 (terminus terrain-grounded, NO link-road arms R21); portals 0.075x0.042';
+  g.userData.boundsNote = 'deck w 0.062 pale ribbon y 0.09 (documented px-minimum, true 0.028); dark towers maxY 0.30/0.34/0.27 leg r 0.038-0.042 dark cables r 0.014 fan +-1.23 sail +1.37/-0.85 8 levels (px-min vertical exception); islands 0.78x0.40/0.68x0.38/0.55x0.28 dark seawall ring top 0.045 (terminus terrain-grounded, NO link-road arms R21/R22); portals 0.075x0.042';
   landmarksGroup.add(g);
   pierInst = new Inst(G.cyl, M.steelDark);
   pierBeamInst = new Inst(G.box, M.steelDark);
@@ -651,11 +687,11 @@ function buildBridge() {
   const bridgeAngle = Math.atan2(TERMINUS[0] - WEST_ISLE[0], TERMINUS[1] - WEST_ISLE[1]);
 
   // HKBCF island + boundary-crossing building.
-  const hk = buildIsland(g, HKBCF[0], HKBCF[1], 0.58, 0.32, tunnelAngle + Math.PI / 2);
-  islandBuilding(hk.group, 0.06, 0, 0.2, 0.11, 0.02, hk.top);
+  const hk = buildIsland(g, HKBCF[0], HKBCF[1], 0.68, 0.38, tunnelAngle + Math.PI / 2);
+  islandBuilding(hk.group, 0.06, 0, 0.24, 0.13, 0.028, hk.top);
   // Western tunnel island + operations building.
-  const west = buildIsland(g, WEST_ISLE[0], WEST_ISLE[1], 0.66, 0.34, tunnelAngle + Math.PI / 2);
-  islandBuilding(west.group, -0.08, 0, 0.14, 0.08, 0.016, west.top);
+  const west = buildIsland(g, WEST_ISLE[0], WEST_ISLE[1], 0.78, 0.40, tunnelAngle + Math.PI / 2);
+  islandBuilding(west.group, -0.08, 0, 0.17, 0.10, 0.022, west.top);
   // Terminus island (grounded on coastal terrain) + Zhuhai/Macau ports.
   const term = buildIsland(g, TERMINUS[0], TERMINUS[1], 0.55, 0.28, bridgeAngle + Math.PI / 2, true);
   islandBuilding(term.group, 0, -0.07, 0.17, 0.08, 0.015, term.top);
@@ -665,9 +701,9 @@ function buildBridge() {
   // deliberately no deck over the immersed tunnel).
   const tdx = WEST_ISLE[0] - HKBCF[0], tdz = WEST_ISLE[1] - HKBCF[1];
   const tLen = Math.hypot(tdx, tdz), tux = tdx / tLen, tuz = tdz / tLen;
-  buildPortal(g, HKBCF[0] + tux * 0.23, HKBCF[1] + tuz * 0.23, hk.top,
+  buildPortal(g, HKBCF[0] + tux * 0.27, HKBCF[1] + tuz * 0.27, hk.top,
     Math.atan2(tux, tuz));
-  buildPortal(g, WEST_ISLE[0] - tux * 0.26, WEST_ISLE[1] - tuz * 0.26, west.top,
+  buildPortal(g, WEST_ISLE[0] - tux * 0.31, WEST_ISLE[1] - tuz * 0.31, west.top,
     Math.atan2(tux, tuz) + Math.PI);
   // Short ramps from island tops up to deck height at the portals' backs
   // are the road throats; the sea crossing itself is tunnel here.
@@ -686,9 +722,9 @@ function buildBridge() {
   const bLen = Math.hypot(bdx, bdz), bux = bdx / bLen, buz = bdz / bLen;
   const landfall = [TERMINUS[0] - bux * 2.0, TERMINUS[1] - buz * 2.0];
   buildDeck(g, WEST_ISLE[0], WEST_ISLE[1], landfall[0], landfall[1], DECK_Y, DECK_Y, [
-    { t: 0.30, height: 0.26, form: 'knot' },
-    { t: 0.556, height: 0.30, form: 'sail' },
-    { t: 0.813, height: 0.23, form: 'dolphin' }
+    { t: 0.30, height: 0.30, form: 'knot' },
+    { t: 0.556, height: 0.34, form: 'sail' },
+    { t: 0.813, height: 0.27, form: 'dolphin' }
   ]);
   const SEG = 8;
   const rampY = (t) => {
@@ -992,7 +1028,7 @@ const QUAY_TOP = 0.09;
 function buildPort() {
   const g = new THREE.Group();
   g.name = 'asset-port';
-  g.userData.boundsNote = 'quay 2.2x0.55 rot 0.68 centre (-3.13,-4.69) top 0.09 (ocean-clamp clearance; boom tip x -0.34 local); backland apron to lx 0.78 + warehouses top 0.115 + urban blocks lx 0.74 top <=0.16; cranes h 0.14 above quay leg r 0.0088 on rails; yard solid 16 rows blocks 0.092x0.11 h 0.026-0.060';
+  g.userData.boundsNote = 'quay 2.2x0.55 rot 0.68 centre (-3.13,-4.69) top 0.09 (ocean-clamp clearance; boom tip x -0.36 local, trolley over ship centre lx -0.338); backland apron to lx 0.78 + end ramps + verge/coast road + warehouses top 0.115 + urban rows lx 0.74/0.92 top <=0.20; cranes h 0.14 above quay leg r 0.0105 on quay rails; yard dense 16 rows blocks 0.098x0.118 h 0.03-0.072';
   g.position.set(PORT_CENTRE.x, 0, PORT_CENTRE.z);
   g.rotation.y = PORT_ROT;
   landmarksGroup.add(g);
@@ -1004,7 +1040,15 @@ function buildPort() {
   ], -0.055, QUAY_TOP + 0.055, M.seawall, g);
   extrudeShape([
     [-0.265, -1.08], [0.13, -1.08], [0.265, -0.78], [0.265, 1.08], [-0.265, 1.08]
-  ], QUAY_TOP - 0.004, 0.005, M.concretePale, g);
+  ], QUAY_TOP - 0.004, 0.005, M.concrete, g); // R22 mid-grey, not pale slab
+  // R22 end ramps: quay ends slope down into the coast instead of
+  // ending as detached slab corners.
+  for (const end of [-1, 1]) {
+    const ramp = box(0.5, 0.018, 0.34, M.apronDark, 0.02, QUAY_TOP - 0.028, end * 1.24, g);
+    ramp.rotation.x = end * 0.16;
+    const rampRoad = box(0.09, 0.004, 0.34, M.asphalt, 0.1, QUAY_TOP - 0.016, end * 1.24, g);
+    rampRoad.rotation.x = end * 0.16;
+  }
   // Dark yard apron behind the crane rails so container blocks and
   // crane legs contrast with the ground they stand on.
   box(0.4, 0.003, 2.14, M.apronDark, 0.055, QUAY_TOP + 0.0015, 0, g);
@@ -1035,6 +1079,12 @@ function buildPort() {
     const lane = box(0.008, 0.002, 2.18, M.markWhite, lx, ly, 0, g);
     lane.rotation.z = -backSlope;
   }
+  // R22 green verge + dark coast road along the backland so the
+  // quay reads as part of the built coast, not a slab on the hill.
+  const verge = box(0.07, 0.003, 2.24, M.grassDry, 0.60, 0.079, 0, g);
+  verge.rotation.z = -backSlope;
+  const coastRoad = box(0.09, 0.003, 2.24, M.asphalt, 0.68, 0.0765, 0, g);
+  coastRoad.rotation.z = -backSlope;
   for (const rz of [-0.72, -0.24, 0.24, 0.72]) {
     const cross = box(0.5, 0.002, 0.03, M.taxiway, 0.51, 0.082, rz, g);
     cross.rotation.z = -backSlope;
@@ -1057,6 +1107,13 @@ function buildPort() {
     box(0.16, uh, 0.14, M.facade, 0.74, 0.05 + uh / 2, uz, g);
     box(0.17, 0.005, 0.15, M.steelDark, 0.74, 0.052 + uh, uz, g);
   }
+  // R22 second, taller staggered row behind the first: the quay
+  // backland now steps up into a city edge instead of stopping.
+  for (let uz = -0.94; uz <= 1.02; uz += 0.19) {
+    const uh = 0.09 + urbanRand() * 0.06;
+    box(0.18, uh, 0.16, M.facade, 0.93, 0.05 + uh / 2, uz, g);
+    box(0.19, 0.005, 0.17, M.steelDark, 0.93, 0.052 + uh, uz, g);
+  }
 
   // ---- STS cranes: 0.10 high (was 0.25), outreach 0.054, backreach
   // 0.021, span 0.025. Shorter but chunkier: thick teal legs, white
@@ -1076,12 +1133,12 @@ function buildPort() {
     const topY = QUAY_TOP + 0.14;
     for (const lx of legX) {
       for (const lz of legZ) {
-        tealStruts.addStrut(V3(lx, QUAY_TOP, lz), V3(lx, boomY, lz), 0.0088);
+        tealStruts.addStrut(V3(lx, QUAY_TOP, lz), V3(lx, boomY, lz), 0.0105);
       }
     }
     // Bogies on the rails: feet planted on the quay edge (R20).
     for (const lx of legX) {
-      box(0.02, 0.012, 0.085, M.craneAccent, lx, QUAY_TOP + 0.006, cz, g);
+      box(0.026, 0.014, 0.095, M.craneAccent, lx, QUAY_TOP + 0.007, cz, g);
     }
     // Portal bracing on both leg frames + sill / mid beams.
     for (const lx of legX) {
@@ -1099,9 +1156,9 @@ function buildPort() {
     }
     // Boom lattice: outreach to x -0.34, over the berthed ship's
     // centreline (-0.315); backreach to x -0.19 over the yard.
-    const boomTipX = -0.34, backX = -0.19;
+    const boomTipX = -0.36, backX = -0.19;
     for (const dz of [-0.013, 0.013]) {
-      whiteStruts.addStrut(V3(boomTipX, boomY, cz + dz), V3(backX, boomY, cz + dz), 0.007);
+      whiteStruts.addStrut(V3(boomTipX, boomY, cz + dz), V3(backX, boomY, cz + dz), 0.0085);
       whiteStruts.addStrut(V3(boomTipX, boomY + 0.016, cz + dz),
         V3(backX, boomY + 0.016, cz + dz), 0.0036);
       for (let i = 0; i < 8; i++) {
@@ -1117,13 +1174,15 @@ function buildPort() {
     }
     // Machinery house, operator cab, trolley + spreader over the ship.
     box(0.045, 0.018, 0.042, M.craneAccent, -0.215, boomY + 0.024, cz, g);
-    box(0.018, 0.01, 0.018, M.glass, -0.30, boomY - 0.011, cz, detail);
-    box(0.02, 0.006, 0.022, M.craneAccent, -0.315, boomY - 0.004, cz, detail);
-    for (const dz of [-0.008, 0.008]) {
-      tealStruts.addStrut(V3(-0.315, boomY - 0.007, cz + dz),
-        V3(-0.315, QUAY_TOP + 0.035, cz + dz), 0.0018);
+    box(0.02, 0.012, 0.02, M.glass, -0.32, boomY - 0.012, cz, detail);
+    // Trolley/spreader over the R22 ship centreline lx -0.338,
+    // spreader held just above the taller container stacks.
+    box(0.024, 0.007, 0.026, M.craneAccent, -0.338, boomY - 0.004, cz, detail);
+    for (const dz of [-0.01, 0.01]) {
+      tealStruts.addStrut(V3(-0.338, boomY - 0.007, cz + dz),
+        V3(-0.338, QUAY_TOP + 0.078, cz + dz), 0.0022);
     }
-    box(0.018, 0.005, 0.028, M.craneAccent, -0.315, QUAY_TOP + 0.032, cz, detail);
+    box(0.03, 0.006, 0.042, M.craneAccent, -0.338, QUAY_TOP + 0.075, cz, detail);
     const lamp = new THREE.Mesh(G.sphere, M.lamp);
     lamp.scale.setScalar(0.0055);
     lamp.position.set(-0.243, topY + 0.006, cz);
@@ -1146,13 +1205,13 @@ function buildPort() {
   // Footprint unchanged (bx -0.10..0.215, bz -0.975..0.975).
   for (let row = 0; row < 16; row++) {
     for (let col = 0; col < 4; col++) {
-      if (rand() < 0.03) continue;
+      if (rand() < 0.01) continue;
       const bx = -0.10 + col * 0.105, bz = -0.975 + row * 0.13;
-      const h = 0.026 + rand() * 0.016;
-      yardInst.add(bx, QUAY_TOP + h / 2, bz, 0.092, h, 0.11, 0, tints[yi++ % tints.length]);
-      if (rand() < 0.5) {
-        const hCap = 0.01 + rand() * 0.008;
-        yardInst.add(bx, QUAY_TOP + h + hCap / 2, bz, 0.088, hCap, 0.104, 0,
+      const h = 0.030 + rand() * 0.020;
+      yardInst.add(bx, QUAY_TOP + h / 2, bz, 0.098, h, 0.118, 0, tints[yi++ % tints.length]);
+      if (rand() < 0.75) {
+        const hCap = 0.012 + rand() * 0.010;
+        yardInst.add(bx, QUAY_TOP + h + hCap / 2, bz, 0.094, hCap, 0.112, 0,
           tints[yi++ % tints.length]);
       }
     }
@@ -1193,62 +1252,74 @@ function buildPort() {
   return g;
 }
 
-/** Berthed ULCS 0.46 long x 0.072 beam (R21 px-min exception; true 408x62 m = 0.34x0.052),
- *  alongside the berth edge: local centre x -0.325 (east hull edge
- *  -0.289, 0.014 clear of the quay face), rotated with the port.
- *  Deck y 0.06 / stacks to ~0.105 / accommodation to ~0.115: the
- *  ocean clamp pins local water up to ~0.059 here, so freeboard is
- *  measured from that sheet, not from y 0 (see header). Sibling of
- *  asset-port so the quay bounds stay the audit aggregate; the
- *  second ship is a separate group so asset-ship bounds stay one
- *  vessel. */
+/** Berthed ULCS 0.62 long x 0.098 beam (R22 readability exception;
+ *  true 408x62 m = 0.34x0.052, R21's 0.46x0.072 still read as a
+ *  barge under the cranes), alongside the berth edge: local centre
+ *  x -0.338 (east hull edge -0.289, 0.014 clear of the quay face),
+ *  rotated with the port. Ships at localZ -0.40/+0.55 span
+ *  -0.71..-0.09 / +0.24..+0.86, inside the 2.2 quay. Deck y 0.08 /
+ *  stacks to ~0.155 / funnel to ~0.19: the ocean clamp pins local
+ *  water up to ~0.059 here, so freeboard is measured from that
+ *  sheet, not from y 0 (see header). Sibling of asset-port so the
+ *  quay bounds stay the audit aggregate; the second ship is a
+ *  separate group so asset-ship bounds stay one vessel. */
 function buildShip(localZ, name) {
   const g = new THREE.Group();
   g.name = name;
-  g.userData.boundsNote = 'ship 0.46 long x 0.072 beam (R21 px-min exception, true ULCS 0.34x0.052); deck 0.06, stack top ~0.12, funnel top ~0.145';
-  const lx = -0.325;
+  g.userData.boundsNote = 'ship 0.62 long x 0.098 beam (R22 readability exception, true ULCS 0.34x0.052); deck 0.08, 12 bays x2 rows stack top ~0.155, accommodation/funnel top ~0.19';
+  const lx = -0.338;
   g.position.set(
     PORT_CENTRE.x + lx * Math.cos(PORT_ROT) + localZ * Math.sin(PORT_ROT), 0,
     PORT_CENTRE.z - lx * Math.sin(PORT_ROT) + localZ * Math.cos(PORT_ROT));
   g.rotation.y = PORT_ROT;
   landmarksGroup.add(g);
-  // Hull plan (length along Z, bow north): extruded from below water.
-  // R21 px-minimum exception: 0.46x0.072 (true 0.34x0.052 read as a
-  // tiny barge under the cranes at ?shot=port); east hull edge
-  // lx -0.289, same 0.014 quay clearance as R20.
+  // Hull plan (length along Z, bow north): long tapered bow, square
+  // stern, extruded from below water to deck y 0.08.
   const hullPts = [
-    [-0.036, 0.195], [-0.036, -0.115], [-0.024, -0.195], [0, -0.23],
-    [0.024, -0.195], [0.036, -0.115], [0.036, 0.195], [0.026, 0.23], [-0.026, 0.23]
+    [-0.049, 0.26], [-0.049, -0.14], [-0.036, -0.25], [0, -0.31],
+    [0.036, -0.25], [0.049, -0.14], [0.049, 0.26], [0.038, 0.31], [-0.038, 0.31]
   ];
-  extrudeShape(hullPts, -0.02, 0.08, M.hullDark, g);           // deck y 0.06
-  extrudeShape(hullPts.map(([x, z]) => [x * 1.03, z]), 0.015, 0.03, M.hullRust, g);
-  box(0.068, 0.004, 0.41, M.steelDark, 0, 0.061, 0, g);        // deck plate
-  box(0.07, 0.003, 0.41, M.markYellow, 0, 0.0585, 0, g);       // deck-edge stripe
-  // Container stacks on deck (aggregate textured blocks).
+  extrudeShape(hullPts, -0.02, 0.10, M.hullDark, g);           // deck y 0.08
+  // Rust waterline band proud of the hull sides (visible freeboard
+  // stripe above the pinned water sheet).
+  extrudeShape(hullPts.map(([x, z]) => [x * 1.04, z]), 0.018, 0.038, M.hullRust, g);
+  box(0.092, 0.004, 0.52, M.steelDark, 0, 0.081, 0.01, g);    // deck plate
+  box(0.096, 0.003, 0.52, M.markYellow, 0, 0.0785, 0.01, g);  // deck-edge stripe
+  // Raised forecastle at the bow + mooring gear block.
+  box(0.07, 0.014, 0.08, M.hullDark, 0, 0.087, -0.255, g);
+  box(0.04, 0.01, 0.03, M.steelDark, 0, 0.099, -0.26, g);
+  // Container bays: 12 bays, two rows across the beam with a centre
+  // gap and dark lashing bridges between bays, so the deck reads
+  // as stacked containers, not one slab. Varied heights per row.
   const stackInst = new Inst(G.box, M.yard);
   const rand = seeded(name === 'asset-ship' ? 907 : 1207);
   const tints = [0xf2ece2, 0xe4ecee, 0xe8eee0, 0xf2e4da].map((c) => new THREE.Color(c));
   let si = 0;
-  for (let bay = 0; bay < 9; bay++) {
-    const h = 0.042 + rand() * 0.016; // stack top 0.105-0.121 (R21)
-    stackInst.add(0, 0.063 + h / 2, -0.175 + bay * 0.038,
-      0.064, h, 0.035, 0, tints[si++ % tints.length]);
+  for (let bay = 0; bay < 12; bay++) {
+    const bz = -0.19 + bay * 0.036; // bays -0.208..0.225, clear of forecastle/castle
+    for (const rowX of [-0.0235, 0.0235]) {
+      const h = 0.052 + rand() * 0.020; // stack top 0.135-0.155
+      stackInst.add(rowX, 0.083 + h / 2, bz, 0.043, h, 0.033, 0,
+        tints[si++ % tints.length]);
+    }
+    if (bay < 11) box(0.09, 0.02, 0.004, M.steelDark, 0, 0.093, bz + 0.018, g);
   }
   stackInst.build(g, 'ship-stacks');
-  // Accommodation block + funnel at the stern (R21: wider/taller
-  // white block + rust funnel so the stern reads at port view).
-  box(0.06, 0.058, 0.04, M.hullWhite, 0, 0.063 + 0.029, 0.185, g);
-  box(0.062, 0.013, 0.042, M.glass, 0, 0.114, 0.185, g);
-  box(0.03, 0.026, 0.024, M.craneAccent, 0, 0.132, 0.208, g);
-  box(0.032, 0.006, 0.026, M.steelDark, 0, 0.147, 0.208, g);
+  // Full-beam white accommodation + bridge wings + funnel at the
+  // stern, tall enough to read as the ship's castle at port view.
+  box(0.082, 0.072, 0.05, M.hullWhite, 0, 0.083 + 0.036, 0.255, g);
+  box(0.096, 0.014, 0.052, M.glass, 0, 0.146, 0.255, g);      // bridge deck + wings
+  box(0.084, 0.005, 0.054, M.steelDark, 0, 0.156, 0.255, g);
+  box(0.042, 0.034, 0.03, M.craneAccent, 0, 0.172, 0.288, g); // funnel
+  box(0.044, 0.007, 0.032, M.steelDark, 0, 0.192, 0.288, g);
   const mast = new THREE.Mesh(G.cyl6, M.steelDark);
-  mast.scale.set(0.002, 0.034, 0.002);
-  mast.position.set(0, 0.08, -0.205);
+  mast.scale.set(0.0025, 0.045, 0.0025);
+  mast.position.set(0, 0.105, -0.27);
   g.add(mast);
-  for (const [mat, x, z] of [[M.navRed, -0.03, -0.15], [M.navGreen, 0.03, -0.15]]) {
+  for (const [mat, x, z] of [[M.navRed, -0.042, -0.18], [M.navGreen, 0.042, -0.18]]) {
     const light = new THREE.Mesh(G.sphere, mat);
-    light.scale.setScalar(0.0035);
-    light.position.set(x, 0.068, z);
+    light.scale.setScalar(0.004);
+    light.position.set(x, 0.088, z);
     g.add(light);
   }
   return g;
