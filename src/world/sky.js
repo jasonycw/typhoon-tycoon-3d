@@ -302,10 +302,11 @@ export function createSky(sceneRef) {
   // (crest 0.13 over a 55-unit wavelength) plus the whitecaps, wind streaks
   // and glitter are fragment-shader effects that do not depend on vertex
   // density. From the ~60-unit play camera the 16-unit medium waves and
-  // vertex displacement carry the motion. Vertex waves are deliberately
-  // modest (max crest +0.47 offshore even in a storm, ~+0.16 near coasts
-  // where the amplitude is scaled down): the sea must stay above the seabed
-  // and below the beach bench (+0.25) / shoreline strips (+0.22).
+  // vertex displacement carry the motion. ROUND 16: vertex displacement
+  // is scaled to a max crest of ~+0.06 even in a storm (was +0.47), so
+  // true-scale decks/islands/quays (0.025-0.16) are not drowned; the
+  // Gerstner NORMALS keep their round-15 steepness (see gerstnerWave),
+  // so fresnel/specular/moon-patch/detail/foam shading is unchanged.
   // Round 13: the vertex displacement is now a true 6-train Gerstner sum
   // (see the vertex shader) instead of the old 3-train vertical-only
   // sine profile — sharp trochoid crests, a second cross swell, and
@@ -387,11 +388,20 @@ export function createSky(sceneRef) {
       // and L is in game units: Q = A*k for the wanted amplitude A (see
       // the wave table in main()). The normal comes from the
       // tangent/binormal accumulation in the jsfiddle (the exact
-      // Gerstner normal, no finite differences), so the shading matches
-      // the displaced surface. qScale folds the coast/storm amplitude
-      // scale (and the ?ocean=flat|noswell kill switch) into BOTH the
-      // displacement and the normal, so the normal always matches the
-      // surface actually drawn.
+      // Gerstner normal, no finite differences). qScale folds the
+      // coast/storm amplitude scale (and the ?ocean=flat|noswell kill
+      // switch) into the normal at full round-15 steepness.
+      // ROUND 16 DECOUPLING: displacement (dxz/dy) is scaled by
+      // DISP_SCALE = 0.13 while tangent/binormal (the normal) are NOT.
+      // Sum A = 0.32, storm qScale capped 1.3, mean lift 0.005, so the
+      // worst crest is 0.32*1.3*0.13 + 0.005 = 0.059 and the worst
+      // trough -0.049 (calm offshore +0.047/-0.037, near coast ~0.02).
+      // The normal therefore overstates the drawn slope ~7.7x — that
+      // is deliberate: it preserves the accepted round-15 sea read
+      // (swell shading, fresnel bands control, moon patch, caps via
+      // the remapped vCrest) while the geometry no longer clips the
+      // lowered bridge deck (0.16), islands (0.035), airfield (0.03)
+      // or quay (0.025). Fragment detail chop is untouched.
       void gerstnerWave(vec4 wave, vec2 p, float qScale, inout vec2 dxz, inout float dy, inout vec3 tanV, inout vec3 binV) {
         float Q = wave.z * qScale;
         float k = 6.2831853 / wave.w;
@@ -401,8 +411,8 @@ export function createSky(sceneRef) {
         float a = Q / k;
         float sf = sin(f);
         float cf = cos(f);
-        dxz += D * (a * cf);
-        dy += a * sf;
+        dxz += D * (a * cf) * 0.13; // DISP_SCALE (round 16, see above)
+        dy += a * sf * 0.13;
         tanV += vec3(-D.x * D.x * Q * sf, D.x * Q * cf, -D.x * D.y * Q * sf);
         binV += vec3(-D.x * D.y * Q * sf, D.y * Q * cf, -D.y * D.y * Q * sf);
       }
@@ -433,12 +443,11 @@ export function createSky(sceneRef) {
         vec3 nSwellOnly;
         if (uOceanDebug == 7.0) {
           // --- LEGACY (round 12) vertical-only sine profile: the
-          // ?ocean=nogerstner A/B comparison (mode 7). The Gerstner
-          // sum below is symmetric (+-0.32 at full scale), so it caps
-          // its storm scale at x1.3 (see there); the legacy profile's
-          // trough is only -0.30 of amplitude, so it keeps the old
-          // uncapped ampScale here and reproduces the round-12 sea
-          // exactly: Swell 55u / medium 16u / chop 7u; k = 2*PI/L.
+          // ?ocean=nogerstner A/B comparison (mode 7). Round 16: its
+          // displacement is scaled by 0.07 (worst storm crest
+          // 0.315*2.45*0.07 = 0.054, within the same <=0.06 budget)
+          // while its analytic normal gradient is unscaled, matching
+          // the Gerstner decoupling. Swell 55u / medium 16u / chop 7u.
           float ph0 = dot(p, vec2(0.83, 0.55)) * 0.1142 + uTime * 0.50;
           float ph1 = dot(p, vec2(-0.45, 0.89)) * 0.3927 - uTime * 0.85;
           float ph2 = dot(p, vec2(0.94, -0.34)) * 0.8976 + uTime * 1.40;
@@ -448,7 +457,7 @@ export function createSky(sceneRef) {
           float w0 = pow(0.5 + 0.5 * s0, 1.5);
           float w1 = pow(0.5 + 0.5 * s1, 1.5);
           float w2 = pow(0.5 + 0.5 * s2, 1.5);
-          disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale * swellOn;
+          disp = (0.30 * (w0 - 0.30) + 0.10 * (w1 - 0.30) + 0.05 * (w2 - 0.30)) * ampScale * swellOn * 0.07;
           // Analytic normals. d(wprof)/d(ph) = 0.75 * sqrt(u) * cos(ph).
           float d0 = 0.30 * 0.75 * sqrt(0.5 + 0.5 * s0) * c0 * 0.1142;
           float d1 = 0.10 * 0.75 * sqrt(0.5 + 0.5 * s1) * c1 * 0.3927;
@@ -479,14 +488,12 @@ export function createSky(sceneRef) {
           // still apply — the swell tilt is now SMALLER (Q1 = 0.0149
           // rad max, vs 0.0257 for the old sine profile), so the
           // de-tilt has more margin, not less. The storm scale is
-          // capped at x1.3: the Gerstner sum is symmetric, so the old
-          // x2.45 storm factor would drive troughs to -0.79, below the
-          // sea skirt (-0.45) and the seabed; capped, the worst trough
-          // is -0.32*1.3 + 0.05 = -0.37 (0.08 clear of the skirt). The
-          // +0.05 mean lift matches the old profile's mean (+0.09)
-          // closely enough that the harbour floor (-0.015) stays
-          // covered, and the floor clamp below still guards the
-          // shallows.
+          // capped at x1.3 (normal steepness cap, as round 15); with
+          // DISP_SCALE the worst trough is -0.049, clear of the sea
+          // skirt (raised to -0.08, round 16). Mean lift is +0.005
+          // (was +0.05): sea level now sits at the true waterline so
+          // 0.025-0.035 island/quay tops keep freeboard, and the
+          // floor clamp below still guards the shallows.
           vec2 dxz = vec2(0.0);
           float dy = 0.0;
           vec3 tanV = vec3(1.0, 0.0, 0.0);
@@ -507,9 +514,9 @@ export function createSky(sceneRef) {
           gerstnerWave(vec4(0.83, 0.55, 0.0149, 55.0), p, qScale, dxzS, dyS, tanS, binS);
           nFull = normalize(cross(binV, tanV));
           nSwellOnly = normalize(cross(binS, tanS));
-          disp = dy + 0.05;
+          disp = dy + 0.005;
           // Horizontal displacement: the vertex's world xz moves with
-          // the water (up to 0.32 u offshore, 0.11 u at the shore).
+          // the water (up to 0.054 u storm offshore, round 16).
           // vUv stays on the undisplaced grid so the coast/foam bands
           // stay glued to the shoreline; the fragment terms that read
           // vPos move with the water, as they should.
@@ -520,14 +527,17 @@ export function createSky(sceneRef) {
         // would break up (the old plane's troughs reached -0.11 and exposed
         // the seabed). Sea only (G channel); on land the terrain hides the
         // plane and the clamp must not lift the ocean over low shorelines.
-        // Margin is +0.06, not +0.03: a fine-grid check found sub-vertex
-        // shallow flats (e.g. -0.054 seabed at (-8.8, 8)) that sit up to
-        // 0.018 above the texture-sampled floor, so +0.03 alone still let a
-        // trough expose a sliver of seabed there.
+        // Round 16 margin is +0.02 (was +0.06): troughs are now only
+        // -0.049, and +0.06 would pin harbour/quay water at bed+0.06
+        // (above the 0.025 quay top). +0.02 still covers the
+        // sub-vertex flats found up to 0.018 above the sampled floor.
         float y = disp;
-        if (coast.g > 0.5) y = max(y, bed + 0.06);
+        if (coast.g > 0.5) y = max(y, bed + 0.02);
         vec3 p2 = vec3(p.x, y, p.y);
-        vCrest = clamp((disp + 0.14) / 0.46, 0.0, 1.0);
+        // vCrest remapped to the reduced displacement range so the
+        // whitecap threshold fires on the same relative crests as
+        // round 15 (mean ~0.47, calm crest ~0.96, trough ~0).
+        vCrest = clamp((disp + 0.035) / 0.085, 0.0, 1.0);
         vec4 wp = modelMatrix * vec4(p2, 1.0);
         vPos = wp.xyz;
         vNormalW = nFull;
@@ -1079,9 +1089,10 @@ export function createSky(sceneRef) {
   // The region ocean ends exactly at the region bounds, so from any
   // pulled-back camera the 432x270 slab floated in a grey-blue void (the
   // sky dome's flat below-horizon colour) and clouds drifted over nothing.
-  // A 1200-unit disc at y = -0.45 extends the sea to the horizon: it sits
-  // below the deepest wave trough (about -0.33 even in a storm, and the
-  // floor clamp keeps the ocean above it everywhere), is hidden under the
+  // A 1200-unit disc at y = -0.08 extends the sea to the horizon: it sits
+  // below the deepest wave trough (-0.049 storm, round 16; was -0.45
+  // when troughs reached -0.37, which would now leave a 0.45 step at
+  // the region edge), is hidden under the
   // region ocean inside the bounds, and carries no high-frequency terms at
   // all — a flat disc cannot alias — just the same deep/sky water colours,
   // fogged exactly like the ocean, then blended to the dome's horizon
@@ -1132,7 +1143,7 @@ export function createSky(sceneRef) {
       }`
   });
   const skirt = new THREE.Mesh(skirtGeom, skirtMat);
-  skirt.position.set(MAP_OFFSET_X, -0.45, MAP_OFFSET_Z);
+  skirt.position.set(MAP_OFFSET_X, -0.08, MAP_OFFSET_Z);
   skirt.name = 'seaSkirt';
   sceneRef.add(skirt);
 
