@@ -75,9 +75,15 @@ import { initNightLights, updateNightLights } from './night-lights.js';
 //     path all night, so after sunset it sat BELOW the horizon and lit
 //     nothing — night ran on hemi/ambient only, which is why the terrain
 //     went unreadable. The directional is now the moon at night
-//     (intensity 0.5, from discDir — see updateSeasons), hemi 0.55,
-//     ambient 0.38. sky.js floors were raised to match (sun 0.18, hemi
-//     0.30, ambient 0.25 under storm darkening).
+//     (from discDir — see updateSeasons). Round 17 raised the night
+//     floors again after the live check still read near-black
+//     terrain: moonlight 0.85, hemi 0.75, ambient 0.52, with a
+//     lifted night palette; sky.js storm floors match (sun 0.45,
+//     hemi 0.50, ambient 0.38). Total night light is still well
+//     under half of day, so night reads as night — moonlit, not
+//     daylight. City-light points shrank drastically the same
+//     round (core 0.45 -> 0.16 u, halo 1.6 -> 0.5 u): they were
+//     huge glowing balls, now they are points.
 //   * MOON: a crisp textured disc in the sky dome (sky.js, moonF).
 //   * LIT BUILDINGS: night-lights.js adds a per-structure glow sprite +
 //     ground light pool and brightens the static emissive windows at
@@ -103,10 +109,10 @@ export const SEASONS = [
 
 // Night palette (shared by all seasons; the season tint fades out at night).
 const NIGHT = {
-  skyTop: new THREE.Color(0x0a1226), skyHor: new THREE.Color(0x1c2a44),
-  fog: new THREE.Color(0x0e1626), hemiSky: new THREE.Color(0x1a2440),
-  hemiGround: new THREE.Color(0x0a0f0c), ambient: new THREE.Color(0x2a3648),
-  moon: new THREE.Color(0x9db8e8), moonDisc: new THREE.Color(0xe8eefc)
+  skyTop: new THREE.Color(0x101c38), skyHor: new THREE.Color(0x24365a),
+  fog: new THREE.Color(0x16233c), hemiSky: new THREE.Color(0x2a3a5c),
+  hemiGround: new THREE.Color(0x16211a), ambient: new THREE.Color(0x3d4f6b),
+  moon: new THREE.Color(0xaec6ee), moonDisc: new THREE.Color(0xe8eefc)
 };
 const DAY = {
   hemiGround: new THREE.Color(0x3d5a3a), ambient: new THREE.Color(0x8899bb)
@@ -207,8 +213,9 @@ function sampleCityLights() {
         wz = def.cz + Math.sin(a) * rr * def.rz;
       }
       if (isSeaAt(wx, wz)) continue;
-      // Window height: 0.15..0.7 above the ground (city towers are 0.12..0.95 tall).
-      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.15 + Math.random() * 0.55;
+      // Window height: 0.03..0.21 above the ground (x1.5 city
+      // towers are 0.045..0.28 tall in the core, lower regionally).
+      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.03 + Math.random() * 0.18;
       pos[i * 3] = wx;
       pos[i * 3 + 1] = y;
       pos[i * 3 + 2] = wz;
@@ -233,8 +240,8 @@ function makeGlowSprite() {
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
   g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.35, 'rgba(255,255,255,0.9)');
-  g.addColorStop(0.7, 'rgba(255,255,255,0.25)');
+  g.addColorStop(0.3, 'rgba(255,255,255,0.75)');
+  g.addColorStop(0.65, 'rgba(255,255,255,0.14)');
   g.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
@@ -250,12 +257,12 @@ export function initSeasons(scene) {
   geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
   const sprite = makeGlowSprite();
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: 0xffc46b, size: 0.45, sizeAttenuation: true, map: sprite,
+    color: 0xffc46b, size: 0.16, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: 0xffb84d, size: 1.6, sizeAttenuation: true, map: sprite,
+    color: 0xffb84d, size: 0.5, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
@@ -367,23 +374,21 @@ export function updateSeasons(dt) {
   const duskF = sunY > 0 ? clamp01(1 - sunY * 4.5) : 0; // warm glow near the horizon
   const sunUp = sunY > -0.02;
 
-  // Sun / moon light (round 13): day sun 2.4 * season factor, night
-  // MOONLIGHT 0.5 from the moon direction (see the disc block below,
-  // which sets _env.sunDir to discDir at night). The old night value
-  // was 0.15 AND the light stayed on the true sun path, i.e. below the
-  // horizon all night — it lit nothing, and night readability came only
-  // from hemi/ambient. Hemi 0.55 / ambient 0.38 at night (was 0.30 /
-  // 0.22) lift the terrain to readable without washing out the night:
-  // total night light (0.5 + 0.55 + 0.38) is still far below day
-  // (2.4 + 0.85 + 0.35), so night still reads as night.
+  // Sun / moon light: day sun 2.4 * season factor, night MOONLIGHT
+  // from the moon direction (see the disc block below, which sets
+  // _env.sunDir to discDir at night). Round 17 floors: moonlight
+  // 0.85 / hemi 0.75 / ambient 0.52 at full night (round 13's
+  // 0.5 / 0.55 / 0.38 still left terrain near-black live). Total
+  // night light (0.85 + 0.75 + 0.52) vs day (2.4 + 0.85 + 0.35):
+  // night is moonlit-readable and still unmistakably night.
   _env.sunIntensity = sunUp
-    ? 0.5 + (2.4 * _cur.sunI - 0.5) * dayF
-    : 0.5;
+    ? 0.85 + (2.4 * _cur.sunI - 0.85) * dayF
+    : 0.85;
   _env.sunColor.copy(NIGHT.moon).lerp(_cur.sun, dayF);
-  _env.hemiIntensity = 0.55 + (0.85 - 0.55) * dayF;
+  _env.hemiIntensity = 0.75 + (0.85 - 0.75) * dayF;
   _env.hemiSky.copy(NIGHT.hemiSky).lerp(_cur.hemiSky, dayF);
   _env.hemiGround.copy(NIGHT.hemiGround).lerp(DAY.hemiGround, dayF);
-  _env.ambientIntensity = 0.38 - 0.03 * dayF;
+  _env.ambientIntensity = 0.52 - 0.17 * dayF;
   _env.ambientColor.copy(NIGHT.ambient).lerp(DAY.ambient, dayF);
 
   // Sky + fog: night palette -> season palette by dayF, then dusk warmth.
@@ -432,7 +437,7 @@ export function updateSeasons(dt) {
   // Round 13 — moonlight direction: at night the directional light comes
   // from the moon (discDir), not from below the horizon (see the sun
   // block above). The switch happens at sunUp=false, when the light is
-  // at its 0.5 night floor — no visible pop.
+  // at its night floor — no visible pop.
   if (!sunUp) _env.sunDir.copy(_env.discDir);
   _env.waterSunDir.copy(_env.discDir);
   _env.fogNear = _cur.fogNear;
@@ -449,8 +454,8 @@ export function updateSeasons(dt) {
   if (terrain) terrain.material.color.copy(_cur.terrain).lerp(_WHITE, 0.5);
 
   // --- city lights fade in with the night ---
-  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.22;
+  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.8;
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.10;
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);

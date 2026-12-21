@@ -101,10 +101,16 @@ import { MAP_MASK_W, MAP_MASK_H, MAP_MASK_B64 } from '../../assets/map-mask.js';
 //   scale (see systems/landmarks.js) — at the regional scale the bridge
 //   terminus would land mid-estuary and the airport would be 1/11 of HK
 //   Island (true length ratio 1:2.6). Taiwan follows the regional scale.
-//   Vertical scale is EXAGGERATED x4 for readability: 1 unit = 300 m, so
-//   Victoria Peak (552 m) summits at 1.84 units and Tai Mo Shan (957 m) at
-//   3.19 units above sea level. Peak amps below are derived from that:
-//   amp = target + SEA - blobSum(at the summit).
+//   Vertical scale is EXAGGERATED x1.5 (round 17; was x4, which made
+//   every island a smooth cone with stretched satellite texture and
+//   ICC/IFC needles): in the HK core 1 vertical unit = 800 m, so
+//   Victoria Peak (552 m) summits at 0.69 units and Tai Mo Shan
+//   (957 m) at 1.20 units; at the regional scale 1 vertical unit is
+//   ~2.47 km. terrainHeight() applies the x0.375 relief compression
+//   above LAND_EPS (see compressRelief), so the coastline / land-sea
+//   classification is bit-identical to the x4 field while every
+//   summit and slope above the waterline drops to 3/8 of its old
+//   height. Peak amps below are derived from that.
 //   Deliberate differences from Google Maps (inherited from the original
 //   map.png, which the mask follows): the Pearl River estuary is compressed
 //   ~2.3x (real ~29 km wide, game ~13 km), so real lon/lat -> game coords
@@ -150,17 +156,29 @@ const BLOBS = [
 ];
 
 const PEAKS = [
-  // cx, cz, radius, amp — mountain summits on top of the blobs.
-  // Summit heights (terrainHeight at the summit) follow the x4 vertical
-  // exaggeration: 1 unit = 300 m. Victoria Peak 552 m -> 1.84, Tai Mo
-  // Shan 957 m -> 3.19 (tallest in HK), Lantau Peak 934 m -> 3.11,
-  // Lion Rock 495 m -> 1.65, Sharp Peak (Sai Kung) 468 m -> 1.56.
-  // Amps derived as target + SEA - blobSum(summit); verified numerically.
-  [-1.5, 3.8, 1.0, 1.35], // Victoria Peak (west HK Island)
-  [0.5, -7.5, 1.4, 2.51], // Tai Mo Shan (tallest peak in HK)
-  [-7.5, 3.5, 1.3, 2.59], // Lantau Peak (central Lantau)
-  [1.2, -3.0, 0.8, 1.30], // Lion Rock (north Kowloon; real lon/lat -> game (1.7,-2.8))
-  [7.5, -3.0, 1.0, 0.94] // Sharp Peak (Sai Kung)
+  // Mountain summits on top of the blobs (format below).
+  // Summit heights (terrainHeight at the summit) follow the x1.5
+  // vertical exaggeration: 1 unit = 800 m in the HK core. Victoria
+  // Peak 552 m -> 0.69, Tai Mo Shan 957 m -> 1.20 (tallest in HK),
+  // Lantau Peak 934 m -> 1.17, Lion Rock 495 m -> 0.62, Sharp Peak
+  // (Sai Kung) 468 m -> 0.59 — each exactly 0.375x its x4 height.
+  // Radii are wider than round 16 along each massif's ridge axis
+  // (broad shoulders, not single cones — the narrow Gaussians
+  // stretched the satellite texture vertically) but stay narrow
+  // across the harbour / Lamma Channel / south shore, and the
+  // profile has compact support (blobHeight cuts tails off beyond
+  // ~1.9 radii) so a widened shoulder can never fill a channel:
+  // an isotropic 1.7-radius Victoria Peak put the Lamma Channel
+  // above LAND_EPS. Amps are the x4 amps minus 0.10, which offsets
+  // the LAND_EPS datum in compressRelief so the compressed summits
+  // land on the targets above. Verified numerically (summits +
+  // harbour/channel sea points + whole-map land/sea diff).
+  // cx, cz, rx, rz, amp
+  [-1.5, 3.8, 1.3, 1.05, 1.25], // Victoria Peak (west HK Island)
+  [0.5, -7.5, 2.3, 2.0, 2.41], // Tai Mo Shan (tallest peak in HK)
+  [-7.5, 3.5, 1.65, 1.3, 2.49], // Lantau Peak (central Lantau)
+  [1.2, -3.0, 1.35, 1.0, 1.20], // Lion Rock (north Kowloon; real lon/lat -> game (1.7,-2.8))
+  [7.5, -3.0, 1.5, 1.25, 0.84] // Sharp Peak (Sai Kung)
 ];
 
 const SEA = 0.32; // height-field value below which is water
@@ -239,20 +257,24 @@ function smoothstep(a, b, x) {
 // and half-strength in seasons.js, the hillshade clamp is +-0.15, the
 // texture gets a gamma-0.8 lift at load, and the terrain halves its own
 // fog factor — see createMap.)
+// Stop heights are the round-16 heights passed through the same
+// x0.375-above-LAND_EPS compression as the terrain itself, so the
+// luminance shape tracks the new relief (mainland crests ~3.0,
+// Taiwan ~6.4) instead of sitting above it.
 const COLOR_STOPS = [
   [-0.60, 0.90, 0.94, 0.97],
   [0.00, 0.95, 0.97, 0.99],
   [0.06, 0.93, 0.93, 0.93],
-  [0.30, 0.90, 0.90, 0.90],
-  [1.00, 0.87, 0.87, 0.87],
-  [2.50, 0.84, 0.84, 0.84],
-  [4.00, 0.82, 0.82, 0.82],
-  [5.00, 0.82, 0.82, 0.82],
-  [6.00, 0.85, 0.85, 0.85],
-  [7.50, 0.89, 0.89, 0.89],
-  [9.00, 0.92, 0.92, 0.92],
-  [12.00, 0.95, 0.95, 0.95],
-  [16.00, 0.97, 0.97, 0.97]
+  [0.15, 0.90, 0.90, 0.90],
+  [0.41, 0.87, 0.87, 0.87],
+  [0.98, 0.84, 0.84, 0.84],
+  [1.54, 0.82, 0.82, 0.82],
+  [1.91, 0.82, 0.82, 0.82],
+  [2.29, 0.85, 0.85, 0.85],
+  [2.85, 0.89, 0.89, 0.89],
+  [3.41, 0.92, 0.92, 0.92],
+  [4.54, 0.95, 0.95, 0.95],
+  [6.04, 0.97, 0.97, 0.97]
 ];
 
 /** Write the vertex colour for height h into out[0..2]. */
@@ -394,11 +416,17 @@ function reliefNoise(x, z) {
   return (a * (1 - sx) + b * sx) * (1 - sz) + (c * (1 - sx) + d * sx) * sz;
 }
 
-/** Ridged relief in 0..~1 (mean ~0.5): 1 on crests, 0 in valleys. */
+/** Ridged relief in 0..~1 (mean ~0.5): 1 on crests, 0 in valleys.
+ *  Round 17 smoothing: the short octave drops from ~13 u to ~18 u
+ *  wavelength and 0.35 -> 0.28 weight, and the sum passes through a
+ *  smoothstep S-curve, so crests/valleys flatten into broad
+ *  shoulders instead of sharp single-cone ridges (the sharp creases
+ *  stretched the satellite texture on every island slope). */
 function ridgedRelief(x, z) {
   const o1 = 1 - Math.abs(2 * reliefNoise(x * 0.025, z * 0.025) - 1); // ~40 u
-  const o2 = 1 - Math.abs(2 * reliefNoise(x * 0.077 + 13.7, z * 0.077 + 7.3) - 1); // ~13 u
-  return 0.65 * o1 + 0.35 * o2;
+  const o2 = 1 - Math.abs(2 * reliefNoise(x * 0.055 + 13.7, z * 0.055 + 7.3) - 1); // ~18 u
+  const r = 0.72 * o1 + 0.28 * o2;
+  return r * r * (3 - 2 * r);
 }
 
 // City flattening discs (cx, cz, radius, centre amp multiplier): the ground
@@ -421,22 +449,23 @@ const CITY_FLATS = [
  *  in open water sits at/below the waterline instead of poking up as a
  *  single-vertex cone spike on the coarse distant mesh (and no tree can
  *  spawn on it — isSeaAt follows this same height field). The coastal
- *  plain rises to ridged relief above adds height inland — mainland crests
- *  ~8 units (mean ~4.7), Taiwan roughly double (crests ~17, mean ~9.5).
+ *  plain rises to ridged relief above adds height inland — after the
+ *  x0.375 relief compression in terrainHeight, mainland crests read
+ *  ~3.0 units, Taiwan roughly double (crests ~6.4).
  *  Seabed stays below the waterline. Relief lives ONLY here; do not add a
  *  second relief pass.
  *
  *  WHY THESE AMPLITUDES (readability from the Region camera): the Region
  *  preset sits 480 units out at polar 0.62 rad (35.5 deg from vertical), so
- *  a vertical feature is foreshortened by sin(35.5) = 0.58 and subtends
- *  ~0.58*H/520 radians from the mainland / Taiwan. At 45 deg FOV, 1080p,
- *  1 deg = 24 px. The old 2.7-unit hills subtended ~0.17 deg (~4 px) —
- *  invisible. An 8-unit mainland crest subtends ~0.51 deg (~12 px) as a
- *  ridge silhouette tens of units wide, with rock-grey colour and slope
- *  shading on top; a 17-unit Taiwan summit subtends ~1.1 deg (~26 px) and
- *  is unmistakably the tallest thing in the region. True-scale relief
- *  (Taiwan's 3952 m peak is ~2 units at the map's ~1.85 km/unit) can never
- *  read at this distance, so the exaggeration is deliberate.
+ *  a vertical feature is foreshortened by sin(35.5) = 0.58. Round 16's
+ *  8-unit mainland / 17-unit Taiwan crests read as smooth cones with
+ *  stretched texture at Default/HK distances, so round 17 compresses
+ *  all relief above LAND_EPS by x0.375 (the x4 -> x1.5 contract):
+ *  mainland crests ~3.0 units (~5 px silhouette at Region, carried by
+ *  slope shading + hillshade), Taiwan ~6.4 (still unmistakably the
+ *  tallest land). The raw amplitudes below stay at their round-16
+ *  values because the compression lives in terrainHeight, applied
+ *  once to the blended field.
  *
  *  MESH RESOLUTION: the relief wavelengths are unchanged (~40 / ~13 units),
  *  so the coarse distant mesh (1.5-unit steps) still samples the short
@@ -484,9 +513,12 @@ function blobHeight(x, z) {
   for (let i = 0; i < PEAKS.length; i++) {
     const p = PEAKS[i];
     const dx = (x - p[0]) / p[2];
-    const dz = (z - p[1]) / p[2];
+    const dz = (z - p[1]) / p[3];
     const d2 = dx * dx + dz * dz;
-    if (d2 < 9) h += p[3] * Math.exp(-d2);
+    // Compact support: shoulders stay broad inside ~1.2 radii, then
+    // the tail is cut to zero by 1.9 radii so widened massifs
+    // cannot raise the harbour / channels above LAND_EPS.
+    if (d2 < 3.61) h += p[4] * Math.exp(-d2) * (1 - smoothstep(1.2, 1.9, Math.sqrt(d2)));
   }
   return h - SEA;
 }
@@ -501,11 +533,22 @@ function distToSegment(px, pz, ax, az, bx, bz) {
   return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
 }
 
+/** Round-17 relief compression (x4 -> x1.5 vertical contract):
+ *  heights at/below LAND_EPS pass through untouched, heights above
+ *  it scale by 0.375 around the LAND_EPS datum. The sign of
+ *  (h - LAND_EPS) is preserved everywhere, so the coastline, the
+ *  placement grid classification and isSeaAt are exactly the
+ *  round-16 ones — sea stays sea, land stays land — while summits
+ *  and slopes drop to 3/8 (Victoria Peak 1.84 -> 0.69). */
+function compressRelief(h) {
+  return h <= LAND_EPS ? h : LAND_EPS + (h - LAND_EPS) * 0.375;
+}
+
 /** Raw height-field value (before sea-level offset). */
 export function terrainHeight(x, z) {
   const r = Math.hypot(x, z);
   const w = 1 - smoothstep(10, 14, r); // 1 near HK, 0 out on the regional map
-  let h = w * blobHeight(x, z) + (1 - w) * maskHeight(x, z);
+  let h = compressRelief(w * blobHeight(x, z) + (1 - w) * maskHeight(x, z));
   // (Regional relief lives inside maskHeight now — ridged noise, land-only,
   //  faded in away from Hong Kong. No Gaussian hill blobs: they rendered as
   //  smooth grey pyramids on the coarse distant mesh.)
@@ -787,19 +830,17 @@ function buildGridGeometry(xs, zs) {
       // (a pure function of x/z, so the local patch and the distant
       // strips agree exactly on shared edge vertices): crests up to 15%
       // lighter, valley floors up to 15% darker. Sun- and fog-independent.
-      // 6 units (not 3): the relief wavelengths are ~13 / ~40 units, so a
-      // 3-unit baseline barely sees the ridges (mainland h-rMean sd 0.08)
-      // while 6 units does (sd 0.25; Taiwan sd 2.43, so it saturates the
-      // clamp there — appropriate for the tallest land). Gain 0.18 / clamp
-      // +-0.15 (round 5; was gain 0.35 / +-0.30): the old +-30% could
-      // multiply the satellite texture by 0.7 on valley floors, and
-      // stacked on the 0.55 vertex floor and the season tint that crushed
-      // some channels to ~0.04 of the texture. The ridge/valley cue
-      // survives at ~5% on the mainland; Taiwan still saturates the clamp.
-      // Cost: 4 extra terrainHeight calls per vertex, ~0.2 s at load.
+      // 6 units (not 3): the relief wavelengths are ~18 / ~40 units, so a
+      // 3-unit baseline barely sees the ridges while 6 units does.
+      // Gain 0.45 / clamp +-0.13 (round 17): heights are compressed
+      // x0.375, so the gain rises ~2.5x to keep the same ridge/valley
+      // colour cue the gentler slopes no longer shade by themselves;
+      // the clamp stays tight so valley floors cannot crush the
+      // satellite texture (round-5 root cause). Cost: 4 extra
+      // terrainHeight calls per vertex, ~0.2 s at load.
       const rMean = (terrainHeight(x + 6, z) + terrainHeight(x - 6, z)
         + terrainHeight(x, z + 6) + terrainHeight(x, z - 6)) * 0.25;
-      const shade = 1 + Math.max(-0.15, Math.min(0.15, (h - rMean) * 0.18));
+      const shade = 1 + Math.max(-0.13, Math.min(0.13, (h - rMean) * 0.45));
       colors[p - 3] = col[0] * shade;
       colors[p - 2] = col[1] * shade;
       colors[p - 1] = col[2] * shade;

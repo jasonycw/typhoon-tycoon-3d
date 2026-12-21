@@ -6,11 +6,12 @@ import { getStructConfig } from '../core/state.js';
 // Night readability (audit §11): structures stay readable under
 // moonlight by silhouette; emissive is reserved for windows, lamps
 // and accents — never whole glowing bodies or discs. Per structure:
-//   1. a small accent glow sprite (0.8 u, about half the footprint)
+//   1. a small accent glow sprite (0.34 u; round 17 shrank it from
+//      0.8 u after the live check read them as huge glowing balls)
 //      just above the structure's centre — a position marker, not a
 //      halo that swallows the building;
-//   2. a warm ground light pool sized to the config footprint radius
-//      (dia 1.6-2.4 u, matching the structure), low opacity;
+//   2. a warm ground light pool at 0.72x the config footprint
+//      radius, low opacity;
 //   3. an emissive boost of the structure's own static lit windows
 //      (window strips, atrium glass, clock faces, CheungKong window
 //      texture). Materials animated per frame in towers.js (beacons,
@@ -42,9 +43,9 @@ function makeGlowTexture() {
   c.width = c.height = 64;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,255,255,0.9)');
-  g.addColorStop(0.35, 'rgba(255,255,255,0.55)');
-  g.addColorStop(0.7, 'rgba(255,255,255,0.16)');
+  g.addColorStop(0, 'rgba(255,255,255,0.85)');
+  g.addColorStop(0.3, 'rgba(255,255,255,0.35)');
+  g.addColorStop(0.65, 'rgba(255,255,255,0.08)');
   g.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
@@ -74,7 +75,7 @@ function ensureNightMarkers(s) {
   const sprite = new THREE.Sprite(spriteMat);
   sprite.name = 'nightMarker';
   sprite.position.set(0, centerY + 0.35, 0);
-  sprite.scale.setScalar(0.8);
+  sprite.scale.setScalar(0.34);
   sprite.renderOrder = 5;
   s.mesh.add(sprite);
   _markerMats.push(spriteMat);
@@ -84,7 +85,7 @@ function ensureNightMarkers(s) {
   pool.rotation.x = -Math.PI / 2;
   // Sea towers: just above the deck (top 0.20). Land: on the ground.
   pool.position.y = SEA_BUILT.has(s.type) ? 0.22 : 0.05;
-  pool.scale.setScalar(radius);
+  pool.scale.setScalar(radius * 0.72);
   pool.renderOrder = 4;
   s.mesh.add(pool);
 
@@ -116,7 +117,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.5;
-  _poolMat.opacity = nightF * 0.22;
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.6);
+  for (const m of _markerMats) m.opacity = nightF * 0.28;
+  _poolMat.opacity = nightF * 0.12;
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.0);
 }

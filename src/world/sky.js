@@ -1225,9 +1225,10 @@ export function updateSky(dt, time) {
  *   - _env: the season + day/night base state (setEnvironment, every frame)
  *   - _storm: the typhoon storm mood 0..1 (setStormMood, on change)
  * Final = base, darkened by the storm, with hard readability floors so
- * night + storm can never go pitch black: sun >= 0.18, hemi >= 0.30,
- * ambient >= 0.25 (round 13: raised from 0.12 / 0.22 / 0.18 — night must
- * stay readable with real moonlight, see seasons.js). The fill light in three-setup.js (0.35, warm) is
+ * night + storm can never go pitch black: sun >= 0.45, hemi >= 0.50,
+ * ambient >= 0.38 (round 17: raised again from 0.18 / 0.30 / 0.25 —
+ * moonlit terrain must stay readable even under storm darkening,
+ * see seasons.js). The fill light in three-setup.js (0.35, warm) is
  * untouched — it is a fixed readability floor on top of all of this.
  * No per-frame allocation: _env is preallocated and copied into.
  */
@@ -1273,19 +1274,18 @@ function applyLighting() {
   const nightF = _env.nightF;
 
   // --- sun / moon directional light (positioned along the disc dir) ---
-  // Round 13 floors raised (sun 0.12 -> 0.18, hemi 0.22 -> 0.30,
-  // ambient 0.18 -> 0.25): the old floors were set when night was only
-  // hemi/ambient-readable; with real moonlight (seasons.js now points
-  // this light at the moon) the storm+night worst case must still read.
+  // Round 17 floors (sun 0.45, hemi 0.50, ambient 0.38): storm +
+  // night worst case must still read as moonlit terrain, matching
+  // the raised seasons.js night floors.
   sunLight.position.copy(_env.sunDir).multiplyScalar(40);
-  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.18);
+  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.45);
   sunLight.color.copy(lerpColor(_env.sunColor, SUN_COL[1], t, _tmpColor));
 
   // --- hemisphere + ambient (floors keep night readable) ---
-  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.30);
+  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.50);
   hemiLight.color.copy(lerpColor(_env.hemiSky, _tmpColor2.setHex(0x2c3542), t * 0.6, _tmpColor));
   hemiLight.groundColor.copy(lerpColor(_env.hemiGround, _tmpColor2.setHex(0x141a14), t * 0.6, _tmpColor));
-  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.25);
+  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.38);
   ambientLight.color.copy(_env.ambientColor);
 
   // --- sky dome: season/day base, storm-darkened; disc = sun by day, moon at night ---
