@@ -25,6 +25,11 @@
 #   --duration SEC      clip length 6-10 s (default 8; a 6-8 s source is
 #                       used whole, never padded; longer is trimmed)
 #   --width PX          MP4 max width (default 1280; GIF is 960)
+#   --expect-1920x1080  require the source to be exactly 1920x1080 (the
+#                       fixed ?capture=<scene> size). Without it a
+#                       different-sized smooth source only warns and is
+#                       still converted — valid clips are not rejected
+#                       for size alone.
 #   --contact-sheet     also write <output-basename>-contact.jpg
 #                       (8 frames, 1 per second, tiled 4x2) as evidence
 #
@@ -42,7 +47,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VALIDATE="$SCRIPT_DIR/validate-clip.sh"
 
-usage() { sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 die() { echo "make-clip: $*" >&2; exit 1; }
 
 [ "$#" -ge 2 ] || { usage >&2; exit 2; }
@@ -51,6 +56,7 @@ START=0
 DURATION=8
 WIDTH=1280
 CONTACT=0
+EXPECT_1080=0
 INPUT=""
 OUT=""
 FRAMES_DIR=""
@@ -68,6 +74,7 @@ else
       --start)    START="${2:?--start needs seconds}"; shift 2 ;;
       --duration) DURATION="${2:?--duration needs seconds}"; shift 2 ;;
       --width)    WIDTH="${2:?--width needs pixels}"; shift 2 ;;
+      --expect-1920x1080) EXPECT_1080=1; shift ;;
       --contact-sheet) CONTACT=1; shift ;;
       *) die "unknown option: $1" ;;
     esac
@@ -121,7 +128,17 @@ else
   esac
   SRC_FPS="$(awk -v f="${src_frames:-0}" -v d="$src_duration" \
     'BEGIN { print (d > 0) ? f / d : 0 }')"
-  echo "make-clip: source $INPUT duration=${src_duration}s counted_frames=${src_frames} avg_frame_rate=$src_fps_raw (effective ${SRC_FPS} fps)"
+  src_width="$(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=width -of csv=p=0 "$INPUT" | head -n 1)"
+  src_height="$(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=height -of csv=p=0 "$INPUT" | head -n 1)"
+  echo "make-clip: source $INPUT ${src_width:-?}x${src_height:-?} duration=${src_duration}s counted_frames=${src_frames} avg_frame_rate=$src_fps_raw (effective ${SRC_FPS} fps)"
+  if [ "$src_width" != "1920" ] || [ "$src_height" != "1080" ]; then
+    if [ "$EXPECT_1080" -eq 1 ]; then
+      die "source is ${src_width:-?}x${src_height:-?}, expected fixed capture size 1920x1080 (--expect-1920x1080). Re-record with ?capture=<scene>; a portrait take means the capture viewport fix is not live."
+    fi
+    echo "make-clip: WARNING source is ${src_width:-?}x${src_height:-?}, not the fixed capture size 1920x1080; continuing (pass --expect-1920x1080 to enforce for ?capture= sources)" >&2
+  fi
   awk -v d="$src_duration" 'BEGIN { exit !(d >= 5.95) }' \
     || die "source is ${src_duration}s < 6s; record a full 6-10s take (padding with duplicate frames is forbidden)"
   awk -v f="$SRC_FPS" 'BEGIN { exit !(f >= 30) }' \

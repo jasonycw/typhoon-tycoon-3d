@@ -15,7 +15,12 @@
 #                          duplicated/padded/interpolated-PPT frames fail)
 #
 # Usage:
-#   tools/validate-clip.sh <clip.mp4|clip.gif|clip.webm|clip.mov> [more...]
+#   tools/validate-clip.sh [--expect-size WxH] <clip.mp4|clip.gif|clip.webm|clip.mov> [more...]
+#
+# --expect-size is opt-in (e.g. --expect-size 1920x1080 for a raw
+# ?capture=<scene> WebM source, which is recorded at exactly that size).
+# Without it, dimensions are reported but not gated, so valid smooth
+# clips at other sizes (the 1280-wide MP4 / 960-wide GIF outputs) pass.
 #
 # Prints one ffprobe summary + one machine-readable metrics line per file:
 #   file=... codec=... width=... height=... duration=... frames=...
@@ -25,8 +30,29 @@
 # Requires ffmpeg/ffprobe.
 set -uo pipefail
 
-if [ "$#" -lt 1 ]; then
-  echo "usage: $0 <clip.mp4|clip.gif|clip.webm|clip.mov> [more...]" >&2
+EXPECT_W=""
+EXPECT_H=""
+files=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --expect-size)
+      case "${2:-}" in
+        *x*) EXPECT_W="${2%%x*}"; EXPECT_H="${2##*x}" ;;
+        *) echo "usage: --expect-size WxH (e.g. 1920x1080)" >&2; exit 2 ;;
+      esac
+      case "$EXPECT_W$EXPECT_H" in
+        ''|*[!0-9]*) echo "usage: --expect-size WxH (e.g. 1920x1080)" >&2; exit 2 ;;
+      esac
+      shift 2 ;;
+    --expect-1920x1080) EXPECT_W=1920; EXPECT_H=1080; shift ;;
+    --) shift; while [ "$#" -gt 0 ]; do files+=("$1"); shift; done ;;
+    --*) echo "usage: $0 [--expect-size WxH|--expect-1920x1080] <clip> [more...]" >&2; exit 2 ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+
+if [ "${#files[@]}" -lt 1 ]; then
+  echo "usage: $0 [--expect-size WxH] <clip.mp4|clip.gif|clip.webm|clip.mov> [more...]" >&2
   exit 2
 fi
 
@@ -38,7 +64,7 @@ probe_field() {
 
 overall=0
 
-for file in "$@"; do
+for file in "${files[@]}"; do
   echo "== $file"
   if [ ! -f "$file" ]; then
     echo "FAIL $file: no such file"
@@ -95,11 +121,15 @@ for file in "$@"; do
   verdict="$(awk \
     -v duration="${duration:-0}" -v frames="${frames:-0}" \
     -v min_fps="$min_fps" -v hash_total="$hash_total" \
-    -v hash_unique="$hash_unique" -v frozen="${frozen:-0}" '
+    -v hash_unique="$hash_unique" -v frozen="${frozen:-0}" \
+    -v width="${width:-0}" -v height="${height:-0}" \
+    -v expect_w="${EXPECT_W:-0}" -v expect_h="${EXPECT_H:-0}" '
     BEGIN {
       fails = ""
       fps = (duration > 0) ? frames / duration : 0
       ratio = (hash_total > 0) ? hash_unique / hash_total : 0
+      if (expect_w > 0 && (width != expect_w || height != expect_h))
+        fails = fails sprintf("size %dx%d != expected %dx%d (capture sources are fixed 1920x1080 landscape); ", width, height, expect_w, expect_h)
       if (duration < 5.95 || duration > 10.05)
         fails = fails sprintf("duration %.3fs outside 6-10s; ", duration)
       if (fps < min_fps)
@@ -117,7 +147,7 @@ for file in "$@"; do
   awk_status=$?
 
   metrics="$(printf '%s\n' "$verdict" | head -n 1)"
-  echo "file=$file codec=${codec:-?} width=${width:-?} height=${height:-?} duration=${duration:-?} frames=${frames:-?} $metrics unique_frames=${hash_unique}/${hash_total} min_fps=$min_fps"
+  echo "file=$file codec=${codec:-?} width=${width:-?} height=${height:-?} duration=${duration:-?} frames=${frames:-?} $metrics unique_frames=${hash_unique}/${hash_total} min_fps=$min_fps${EXPECT_W:+ expect_size=${EXPECT_W}x${EXPECT_H}}"
   result="$(printf '%s\n' "$verdict" | tail -n 1)"
   if [ "$awk_status" -ne 0 ] || [ "$result" != "PASS" ]; then
     echo "FAIL $file: ${result#FAIL }"

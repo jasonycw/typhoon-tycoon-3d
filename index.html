@@ -20,6 +20,71 @@
       }
       #overlay .card { margin: 0; }
     }
+    /* Portrait HUD (e.g. 886x1920 canvas / ~443x960 CSS px): the desktop
+       HUD boxes, camera pills, status line and two build rows stacked to
+       bury the scene. Compact everything in portrait only — landscape
+       desktop is untouched — while keeping the two-row keyboard build
+       UI (1-4 on top, Q/W/E/R below) fully visible and tappable. The
+       bottom stack (camera pills + status + build rows) is budgeted to
+       ~180px and the top HUD to ~120px, leaving the middle of the
+       screen to the game. Lives here, not style.css, alongside the
+       overlay rule above. */
+    @media (orientation: portrait) and (max-width: 1000px) {
+      /* top HUD: smaller boxes, tighter type, no tall wrap */
+      #hud-top { padding: 6px; gap: 6px; }
+      #hud-left { gap: 5px; max-width: 60%; }
+      #hud-right { gap: 5px; }
+      .hud-box { min-width: 0; padding: 4px 7px; border-radius: 9px; }
+      .hsi-box { min-width: 96px; }
+      .season-box { min-width: 84px; }
+      .hud-box-label { font-size: 8px; letter-spacing: 1px; }
+      .hud-box-value { font-size: 16px; }
+      .season-box .hud-box-value { font-size: 14px; }
+      .year-of { font-size: 11px; }
+      .hud-box-sub { font-size: 8px; margin-top: 1px; }
+      .hud-box-sub-value { font-size: 11px; }
+      .gauge-track { height: 5px; margin-top: 3px; }
+      .timeline-track { height: 5px; margin: 3px 0 2px; }
+      #powerDisplay { min-width: 104px; padding: 4px 8px; border-radius: 9px; }
+      #batteryBody { height: 9px; margin: 3px 0 2px; }
+      #powerText { font-size: 11px; }
+      #top-controls { gap: 4px; }
+      .icon-btn { min-width: 30px; height: 30px; font-size: 12px; border-radius: 8px; }
+      /* banners clear of the compact top HUD, wrap instead of overflowing */
+      #stormBanner { top: 124px; font-size: 12px; letter-spacing: 1px; padding: 7px 12px; max-width: 96vw; white-space: normal; text-align: center; }
+      #powerTip { top: 116px; font-size: 11px; max-width: 94vw; white-space: normal; text-align: center; }
+      #yearCardTitle { font-size: clamp(34px, 11vw, 56px); }
+      #radarPanel { display: none; }
+      /* bottom stack: camera pills, status, then the two build rows */
+      #camPresets { top: auto; bottom: 152px; gap: 4px; max-width: 98vw; flex-wrap: wrap; justify-content: center; }
+      .cam-btn { padding: 4px 8px; font-size: 11px; }
+      #statusMsg { bottom: 120px; font-size: 11px; padding: 4px 10px; max-width: 96vw; }
+      #toolbar { bottom: 8px; max-width: 98vw; }
+      #toolbar-row { gap: 5px; }
+      #toolbar-grid { gap: 5px; }
+      .build-row { gap: 5px; }
+      .build-row-label { min-width: 22px; font-size: 9px; padding: 2px 1px; }
+      .build-btn {
+        width: min(68px, calc((98vw - 44px) / 4));
+        padding: 4px 1px 3px; border-radius: 9px; gap: 0;
+      }
+      .btn-icon { font-size: 16px; }
+      .btn-label { font-size: 10px; }
+      .btn-stats { font-size: 9px; gap: 4px; }
+      .btn-hotkey { top: 2px; right: 3px; font-size: 8px; padding: 0 3px; }
+      .cancel-btn { width: 52px; }
+      /* start card: fit portrait without burying the intro */
+      .card { padding: 18px 16px; max-height: 94dvh; overflow-y: auto; }
+      .controls-info { font-size: 12.5px; margin-bottom: 12px; }
+      .tagline { font-size: 13.5px; margin-bottom: 10px; }
+    }
+    @media (orientation: portrait) and (max-width: 560px) {
+      #hud-left { max-width: 56%; }
+      .hsi-box { min-width: 84px; }
+      .season-box { min-width: 76px; }
+      #powerDisplay { min-width: 92px; }
+      .icon-btn { min-width: 28px; height: 28px; }
+    }
   </style>
 </head>
 <body>
@@ -227,6 +292,11 @@
       <button id="helpCloseBtn" type="button">Close</button>
     </div>
   </div>
+
+  <!-- Capture status line (?capture=<scene> only; filled + styled by
+       src/systems/capture.js, empty/invisible in normal play). DOM, not
+       canvas, so it is screenshot-verifiable but never in the clip. -->
+  <div id="captureStatus" role="status" aria-live="polite"></div>
 
   <script type="importmap">
   {

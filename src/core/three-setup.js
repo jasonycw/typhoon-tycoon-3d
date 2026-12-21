@@ -83,8 +83,123 @@ window.__scene = scene;
 window.__camera = camera;
 window.__controls = controls;
 
+// ==================== CAPTURE VIEWPORT (fixed landscape) ====================
+// ?capture=<scene> must record 1920x1080 no matter what shape the
+// operator's window is — a portrait cloud-browser viewport (886x1920)
+// previously produced a portrait clip. While capture is active the
+// drawing buffer is pinned to exactly CAPTURE_WIDTH x CAPTURE_HEIGHT at
+// pixelRatio 1 and the camera aspect to 16:9; the canvas is only
+// LETTERBOXED via CSS to fit the window (CSS size never changes the
+// recorded bitmap, and the letterbox keeps the on-screen preview
+// undistorted). Window resizes during capture re-letterbox only.
+// exitCaptureViewport() restores the pre-capture pixel ratio, canvas
+// style and window-sized rendering. Normal play never calls either.
+export const CAPTURE_WIDTH = 1920;
+export const CAPTURE_HEIGHT = 1080;
+let captureViewport = null; // { width, height } while capturing
+let savedViewport = null;   // pre-capture pixelRatio + inline canvas style
+let currentQuality = 'high';
+
+function layoutCaptureCanvas() {
+  if (!captureViewport) return;
+  const canvas = renderer.domElement;
+  const scale = Math.min(
+    window.innerWidth / captureViewport.width,
+    window.innerHeight / captureViewport.height);
+  canvas.style.position = 'fixed';
+  canvas.style.left = '50%';
+  canvas.style.top = '50%';
+  canvas.style.transform = 'translate(-50%, -50%)';
+  canvas.style.width = `${Math.floor(captureViewport.width * scale)}px`;
+  canvas.style.height = `${Math.floor(captureViewport.height * scale)}px`;
+  canvas.style.zIndex = '0'; // HUD (z 10) and overlays stay above it
+}
+
+function captureViewportInfo() {
+  if (!captureViewport) return null;
+  const canvas = renderer.domElement;
+  return {
+    width: captureViewport.width,
+    height: captureViewport.height,
+    canvasWidth: canvas.width,
+    canvasHeight: canvas.height,
+    pixelRatio: renderer.getPixelRatio(),
+    aspect: camera.aspect,
+  };
+}
+
+/** Pin renderer + camera to a fixed landscape size for recording.
+ *  Returns the verified geometry ({width,height,canvasWidth,
+ *  canvasHeight,pixelRatio,aspect}); idempotent while active. */
+export function enterCaptureViewport(width = CAPTURE_WIDTH, height = CAPTURE_HEIGHT) {
+  const canvas = renderer.domElement;
+  if (!captureViewport) {
+    savedViewport = {
+      pixelRatio: renderer.getPixelRatio(),
+      style: {
+        position: canvas.style.position,
+        left: canvas.style.left,
+        top: canvas.style.top,
+        transform: canvas.style.transform,
+        width: canvas.style.width,
+        height: canvas.style.height,
+        zIndex: canvas.style.zIndex,
+      },
+    };
+  }
+  captureViewport = { width, height };
+  renderer.setPixelRatio(1);
+  // updateStyle=false: setSize must not stamp 1920x1080 CSS pixels onto a
+  // portrait window; layoutCaptureCanvas() owns the CSS box instead.
+  renderer.setSize(width, height, false);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  layoutCaptureCanvas();
+  return captureViewportInfo();
+}
+
+/** Restore window-sized rendering after capture (done, error or abort).
+ *  Safe to call when capture is not active. */
+export function exitCaptureViewport() {
+  if (!captureViewport) return false;
+  captureViewport = null;
+  const canvas = renderer.domElement;
+  const saved = savedViewport;
+  savedViewport = null;
+  // Quality formula (not the saved ratio) so a quality toggle made
+  // during capture takes effect on restore; with no toggle it equals
+  // the saved pre-capture ratio.
+  const qualityPr = currentQuality === 'low'
+    ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, qualityPr));
+  if (saved) {
+    for (const [prop, value] of Object.entries(saved.style)) {
+      canvas.style[prop] = value;
+    }
+  }
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  return true;
+}
+
+export function getCaptureViewport() {
+  return captureViewportInfo();
+}
+window.__captureViewport = getCaptureViewport;
+
 // ==================== RESIZE HANDLER ====================
 window.addEventListener('resize', () => {
+  if (captureViewport) {
+    // Recording geometry is fixed; a resize only re-letterboxes the
+    // preview. Re-assert size/aspect so nothing can drift mid-take.
+    renderer.setPixelRatio(1);
+    renderer.setSize(captureViewport.width, captureViewport.height, false);
+    camera.aspect = captureViewport.width / captureViewport.height;
+    camera.updateProjectionMatrix();
+    layoutCaptureCanvas();
+    return;
+  }
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -92,8 +207,19 @@ window.addEventListener('resize', () => {
 
 // ==================== QUALITY ====================
 export function applyQuality(quality) {
-  const pr = quality === 'low' ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, pr));
+  currentQuality = quality;
+  if (captureViewport) {
+    // Quality may toggle shadows mid-capture, but pixelRatio stays 1 and
+    // the buffer stays exactly capture-sized (a ratio bump would silently
+    // turn the recording into 3840x2160). The chosen quality's ratio is
+    // applied by exitCaptureViewport()/the next applyQuality call.
+    renderer.setPixelRatio(1);
+    renderer.setSize(captureViewport.width, captureViewport.height, false);
+    layoutCaptureCanvas();
+  } else {
+    const pr = quality === 'low' ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, pr));
+  }
   renderer.shadowMap.enabled = quality !== 'low';
   sunLight.castShadow = quality !== 'low';
   if (quality === 'low') {

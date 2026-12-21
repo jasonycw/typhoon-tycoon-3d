@@ -8,6 +8,7 @@ import { getTerrainMesh } from './world/map.js';
 import { setOceanDebug } from './world/sky.js';
 import { BUILD_HASH, BUILD_LABEL } from './core/version.js';
 import { CAPTURE_SCENES, initCaptureMode } from './systems/capture.js';
+import { enterCaptureViewport, exitCaptureViewport } from './core/three-setup.js';
 
 // Build marker: window.__BUILD for debugging, plus a small version string
 // on the start screen (index.html #buildVersion; the hardcoded text there
@@ -109,8 +110,12 @@ const testRepel = new URLSearchParams(location.search).get('test') === 'repel';
 // ?capture=cinematic|laser|repel|typhoon|daynight autostarts the game,
 // stages the named scene via game.js's window.__setupCaptureScene hook
 // (see systems/capture.js for the contract) and records the WebGL canvas
-// continuously at up to 60 fps for 8 s, auto-downloading
-// typhoon-<scene>.webm. This replaces the frame-burst slideshow clips.
+// continuously at up to 60 fps for 8 s at a FIXED 1920x1080 landscape
+// size (enter/exitCaptureViewport pin renderer+camera regardless of the
+// window shape — portrait windows letterbox the preview only), then
+// restores normal rendering and auto-downloads typhoon-<scene>.webm,
+// with a screenshot-verifiable DOM status line. This replaces the
+// frame-burst slideshow clips.
 // Takes precedence over ?shot=/?test= autostart (it starts the game
 // itself; repel also gets the testRepel grant). An unknown capture value
 // is ignored and the game boots normally, exactly as without the
@@ -118,7 +123,10 @@ const testRepel = new URLSearchParams(location.search).get('test') === 'repel';
 // scene staging, so the ocean mode is set before the first recorded frame.
 const captureScene = new URLSearchParams(location.search).get('capture');
 if (CAPTURE_SCENES.includes(captureScene)) {
-  initCaptureMode({ scene: captureScene, startGame, snapToPreset, testRepel });
+  initCaptureMode({
+    scene: captureScene, startGame, snapToPreset, testRepel,
+    enterCaptureViewport, exitCaptureViewport,
+  });
 } else if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' || shot === 'airport') {
   startGame({ testRepel });
   snapToPreset(shot);

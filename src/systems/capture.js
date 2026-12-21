@@ -9,11 +9,20 @@
 // main.js calls initCaptureMode() ONLY for a valid ?capture= value, so
 // normal play (and ?shot= / ?ocean= / ?test=repel) is unaffected.
 //
-// What gets recorded: canvas.captureStream(60) on the WebGL canvas only.
+// What gets recorded: canvas.captureStream(60) on the WebGL canvas only,
+// at a FIXED 1920x1080 landscape size regardless of the operator's
+// viewport (a portrait 886x1920 cloud-browser window previously produced
+// a portrait clip). main.js injects enter/exitCaptureViewport from
+// core/three-setup.js: renderer pinned to 1920x1080 at pixelRatio 1,
+// camera aspect 16:9, canvas CSS letterboxed to fit the window without
+// distorting the recorded bitmap; restored after done/error/abort.
 // The HUD, build buttons and overlays are DOM, not canvas, so they never
-// appear in the clip. There is deliberately NO recording overlay element:
-// status goes to console, document.title and window.__CAPTURE, so nothing
-// pollutes the frames.
+// appear in the clip. A DOM status line (#captureStatus, outside the
+// canvas, so also never recorded) mirrors scene / 1920x1080 / duration /
+// rafFrames / error / download filename so a plain screenshot verifies
+// the take; after 'done' the filename in it is a clickable download link
+// (fallback if the auto-download was missed). Status also goes to
+// console, document.title and window.__CAPTURE.
 //
 // Scene setup contract (coordinator implements this in systems/game.js):
 //   window.__setupCaptureScene = async (sceneName) => { ... }
@@ -30,7 +39,12 @@
 // Operator API:
 //   window.__CAPTURE = { scene, status, startedAt, endedAt, blobUrl,
 //                        filename, error, warning, hook, mimeType,
-//                        durationMs, size, rafFrames, focusLost }
+//                        durationMs, recordedMs, size, rafFrames,
+//                        focusLost, width, height, canvasWidth,
+//                        canvasHeight, pixelRatio, aspect,
+//                        trackWidth, trackHeight }
+//                        (width/height are the fixed 1920x1080 target;
+//                        canvas*/track* are what was actually recorded)
 //     status: 'starting' | 'waiting-hook' | 'recording' | 'done' | 'error'
 //   window.__CAPTURE_START()  (re)start: restarts game, re-runs the scene
 //                             hook, records again. No-op while recording.
@@ -47,6 +61,8 @@
 // clip; refocus and call window.__CAPTURE_START() to retry.
 
 export const CAPTURE_SCENES = ['cinematic', 'laser', 'repel', 'typhoon', 'daynight'];
+export const CAPTURE_WIDTH = 1920;
+export const CAPTURE_HEIGHT = 1080;
 
 const DEFAULT_SECONDS = 8;
 const MIN_SECONDS = 6;
@@ -89,7 +105,10 @@ function pickMimeType() {
   return null;
 }
 
-export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = false } = {}) {
+export function initCaptureMode({
+  scene, startGame, snapToPreset, testRepel = false,
+  enterCaptureViewport, exitCaptureViewport,
+} = {}) {
   if (!CAPTURE_SCENES.includes(scene)) return false;
 
   const params = new URLSearchParams(location.search);
@@ -109,10 +128,19 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
     warning: null,
     hook: 'pending',
     mimeType: null,
-    durationMs: seconds * 1000,
+    durationMs: seconds * 1000, // planned take length
+    recordedMs: null,           // actual recorder run time, set on finalise
     size: null,
     rafFrames: 0,
     focusLost: false,
+    width: CAPTURE_WIDTH,
+    height: CAPTURE_HEIGHT,
+    canvasWidth: null,
+    canvasHeight: null,
+    pixelRatio: null,
+    aspect: CAPTURE_WIDTH / CAPTURE_HEIGHT,
+    trackWidth: null,
+    trackHeight: null,
   };
   window.__CAPTURE = capture;
 
@@ -122,14 +150,113 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
   let rafId = null;
   let runToken = 0; // invalidates stale async runs when restarted
 
+  // ---- visible DOM status line (outside canvas: never recorded) ----
+  // Screenshot-verifiable proof of the take: an operator (or a browser
+  // task that cannot read window.__CAPTURE or find the download) can
+  // read scene, fixed size, duration, rAF frames, error and filename
+  // straight off the page. After 'done' the filename is a real download
+  // link to the blob, so the file is retrievable even if the
+  // auto-download was blocked or landed somewhere unexpected.
+  let statusEl = document.getElementById('captureStatus');
+  if (!statusEl) {
+    statusEl = document.createElement('div');
+    statusEl.id = 'captureStatus';
+    document.body.appendChild(statusEl);
+  }
+  statusEl.setAttribute('role', 'status');
+  // Inline styles: visibility must not depend on style.css/index.html.
+  statusEl.style.cssText = [
+    'position:fixed', 'top:8px', 'left:50%', 'transform:translateX(-50%)',
+    'z-index:9999', 'max-width:96vw', 'box-sizing:border-box',
+    'background:rgba(0,0,0,0.88)', 'color:#b9f6ca',
+    'border:1px solid rgba(105,240,174,0.7)', 'border-radius:8px',
+    'padding:6px 12px', 'font:600 13px/1.5 ui-monospace,Menlo,Consolas,monospace',
+    'text-align:center', 'white-space:normal', 'word-break:break-word',
+    'pointer-events:none',
+  ].join(';');
+
+  function renderStatusLine() {
+    const duration = capture.recordedMs != null
+      ? `${(capture.recordedMs / 1000).toFixed(2)}s`
+      : (capture.status === 'recording' && capture.startedAt
+        ? `${((Date.now() - capture.startedAt) / 1000).toFixed(2)}s/${seconds}s`
+        : `${seconds}s planned`);
+    const parts = [
+      `CAPTURE ${capture.status}`,
+      `scene=${scene}`,
+      `size=${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}`,
+      `duration=${duration}`,
+      `rafFrames=${capture.rafFrames}`,
+      `error=${capture.error || 'none'}`,
+    ];
+    statusEl.textContent = '';
+    statusEl.appendChild(document.createTextNode(`${parts.join(' ')} file=`));
+    if (capture.status === 'done' && capture.blobUrl) {
+      const link = document.createElement('a');
+      link.href = capture.blobUrl;
+      link.download = capture.filename;
+      link.textContent = capture.filename;
+      link.style.cssText = 'color:#8ff4ff;text-decoration:underline;pointer-events:auto';
+      statusEl.appendChild(link);
+      statusEl.appendChild(document.createTextNode(
+        ` bytes=${capture.size} (auto-downloaded to the browser download folder; ` +
+        'click filename to download again)'));
+    } else {
+      statusEl.appendChild(document.createTextNode(capture.filename));
+    }
+    if (capture.warning) {
+      statusEl.appendChild(document.createElement('br'));
+      statusEl.appendChild(document.createTextNode(`warning=${capture.warning}`));
+    }
+    statusEl.style.color = capture.status === 'error' ? '#ff8a80' : '#b9f6ca';
+    statusEl.style.borderColor = capture.status === 'error'
+      ? 'rgba(255,82,82,0.85)' : 'rgba(105,240,174,0.7)';
+  }
+
+  let statusTimer = null;
   function setStatus(status, detail = '') {
     capture.status = status;
     document.title = `[capture:${scene} ${status}] Typhoon Tycoon 3D`;
     console.info(`[capture] ${scene}: ${status}${detail ? ` — ${detail}` : ''}`);
+    renderStatusLine();
+    // Keep rafFrames/duration fresh on the status line while recording,
+    // so even a mid-take screenshot is accurate (2 Hz DOM text, cheap).
+    if (status === 'recording' && !statusTimer) {
+      statusTimer = setInterval(renderStatusLine, 500);
+    } else if (status !== 'recording' && statusTimer) {
+      clearInterval(statusTimer);
+      statusTimer = null;
+    }
+  }
+
+  // ---- fixed landscape viewport enter/exit ----
+  let viewportActive = false;
+  function enterViewport() {
+    if (typeof enterCaptureViewport !== 'function'
+        || typeof exitCaptureViewport !== 'function') {
+      // Refuse rather than silently record whatever shape the window is.
+      throw new Error(
+        'capture viewport hooks missing: main.js must pass ' +
+        'enterCaptureViewport/exitCaptureViewport from core/three-setup.js ' +
+        `so recording is fixed at ${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}.`);
+    }
+    const info = enterCaptureViewport(CAPTURE_WIDTH, CAPTURE_HEIGHT) || {};
+    viewportActive = true;
+    capture.canvasWidth = info.canvasWidth ?? null;
+    capture.canvasHeight = info.canvasHeight ?? null;
+    capture.pixelRatio = info.pixelRatio ?? null;
+    capture.aspect = info.aspect ?? (CAPTURE_WIDTH / CAPTURE_HEIGHT);
+    return info;
+  }
+  function exitViewport() {
+    if (!viewportActive) return;
+    viewportActive = false;
+    try { exitCaptureViewport?.(); } catch { /* restore is best-effort */ }
   }
 
   function fail(message) {
     capture.error = message;
+    exitViewport(); // never leave the game pinned at capture size
     setStatus('error', message);
     console.error(`[capture] ${scene}: ERROR — ${message}`);
   }
@@ -225,6 +352,7 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
     chunks = [];
     recorder = null;
     capture.endedAt = Date.now();
+    capture.recordedMs = capture.startedAt ? capture.endedAt - capture.startedAt : null;
     capture.size = blob.size;
     if (capture.blobUrl) URL.revokeObjectURL(capture.blobUrl);
     capture.blobUrl = URL.createObjectURL(blob);
@@ -232,8 +360,13 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
       fail('MediaRecorder produced an empty file (0 bytes).');
       return;
     }
+    // Blob is sealed: restore normal window-sized rendering BEFORE the
+    // status line/download, so the 'done' screenshot shows the game at
+    // its normal shape with the verifiable status line on top.
+    exitViewport();
     setStatus('done', `${capture.filename}, ${blob.size} bytes, ` +
-      `${capture.rafFrames} rAF frames in ${seconds}s`);
+      `${capture.rafFrames} rAF frames in ${seconds}s, ` +
+      `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}`);
     const a = document.createElement('a');
     a.href = capture.blobUrl;
     a.download = capture.filename;
@@ -256,7 +389,20 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
     capture.rafFrames = 0;
     capture.blobUrl = null;
     capture.size = null;
+    capture.recordedMs = null;
+    capture.trackWidth = null;
+    capture.trackHeight = null;
     setStatus('starting');
+
+    // Pin the fixed 1920x1080 landscape geometry BEFORE starting/staging
+    // so scene framing is composed for 16:9 and the very first frame is
+    // already the right shape, whatever the window shape is.
+    try {
+      enterViewport();
+    } catch (err) {
+      fail(err?.message || String(err));
+      return capture;
+    }
 
     // Same entry point as the Start button / ?shot=. The repel scene needs
     // the Repel prerequisites, so it composes with the round-14 test grant.
@@ -306,9 +452,34 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
     await sleep(WARMUP_MS); // settle: textures, first storm frames, no black head
     if (token !== runToken) return capture;
 
+    // Re-assert + verify the fixed geometry immediately before recording:
+    // staging/quality/resize must not have drifted it. A wrong-shaped
+    // take is an explicit error, never a silently portrait clip.
+    try {
+      enterViewport();
+    } catch (err) {
+      fail(err?.message || String(err));
+      return capture;
+    }
+    if (canvas.width !== CAPTURE_WIDTH || canvas.height !== CAPTURE_HEIGHT) {
+      fail(`canvas is ${canvas.width}×${canvas.height}, expected fixed ` +
+        `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}; refusing to record a wrong-shaped clip.`);
+      return capture;
+    }
+
     let stream;
     try {
       stream = canvas.captureStream(60);
+      const trackSettings = stream.getVideoTracks?.()[0]?.getSettings?.() || {};
+      capture.trackWidth = trackSettings.width ?? null;
+      capture.trackHeight = trackSettings.height ?? null;
+      if ((capture.trackWidth != null && capture.trackWidth !== CAPTURE_WIDTH)
+          || (capture.trackHeight != null && capture.trackHeight !== CAPTURE_HEIGHT)) {
+        stream.getTracks?.().forEach((t) => t.stop());
+        fail(`captureStream track is ${capture.trackWidth}×${capture.trackHeight}, ` +
+          `expected ${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}; refusing to record.`);
+        return capture;
+      }
       recorder = new MediaRecorder(stream, {
         ...(mimeType ? { mimeType } : {}),
         videoBitsPerSecond: 12_000_000,
@@ -320,7 +491,13 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
 
     chunks = [];
     recorder.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
-    recorder.onerror = (e) => fail(`MediaRecorder error: ${e.error?.message || e.error || e}`);
+    // discardTake (not bare fail): stops the recorder/timer and restores
+    // the viewport, so the scheduled stop cannot finalise over the error.
+    recorder.onerror = (e) => {
+      if (token === runToken) {
+        discardTake(`MediaRecorder error: ${e.error?.message || e.error || e}`);
+      }
+    };
     recorder.onstop = () => { if (token === runToken) finalise(); };
 
     capture.startedAt = Date.now();
@@ -330,7 +507,8 @@ export function initCaptureMode({ scene, startGame, snapToPreset, testRepel = fa
     };
     rafId = requestAnimationFrame(countRaf);
     recorder.start(250); // timeslice: chunks survive an early stop
-    setStatus('recording', `${seconds}s at up to 60 fps, ${capture.mimeType}, ` +
+    setStatus('recording', `${seconds}s at up to 60 fps, ` +
+      `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}, ${capture.mimeType}, ` +
       'canvas only (HUD is DOM and is not captured). Keep tab focused.');
     stopTimer = setTimeout(() => stop(), seconds * 1000);
     return capture;
