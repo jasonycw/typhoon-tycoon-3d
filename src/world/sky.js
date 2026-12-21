@@ -1162,13 +1162,16 @@ export function createSky(sceneRef) {
         // Round 25: band narrows back to 1.22 u at mix 0.62 — a
         // crisper shoreline line instead of a wide pale halo ring
         // around a dark island; map.js now carries the interior.
-        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.22, uNightF), dLand + foamWob * 0.35); // round 25 night band
+        // Round 26: islands still black live, so the water-side
+        // rim firms up a step (1.28 u, mix 0.70) with map.js's
+        // stronger land-side rim; moon column/spec untouched.
+        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.28, uNightF), dLand + foamWob * 0.35); // round 26 night band
         float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
         foamPulse = mix(foamPulse, 0.75, aaFoam);
         float foamAmt = foamBand * (0.55 + 0.35 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         // ?ocean=nofoam (round 7): no coast foam band.
-        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.62, uNightF)); // round 25 night mix
+        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.70, uNightF)); // round 26 night mix
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`

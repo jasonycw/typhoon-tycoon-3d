@@ -37,6 +37,9 @@ import { getStructConfig } from '../core/state.js';
 // Round 25: windows x6.4 and marker colour x2.0 at 0.75 opacity,
 // marker size held at 0.40 u and the ground pool held — stronger
 // points/windows, no bigger balls or discs.
+// Round 26: warm read still faint live — windows x8.0, marker
+// colour x2.5 at 0.85 opacity (size still 0.40 u), pool colour
+// x1.9 at 0.42 opacity (footprint still 0.85x). Day untouched.
 // The round-13 version used a 2.6 u sprite at 0.85 opacity and a
 // 4.0 u diameter pool — at the rebuilt 1.6-2.4 u structure scale that
 // is a glowing disc bigger than the building. Markers attach lazily,
@@ -76,7 +79,7 @@ export function initNightLights() {
   if (_glowTex) return;
   _glowTex = makeGlowTexture();
   _poolMat = new THREE.MeshBasicMaterial({
-    map: _glowTex, color: new THREE.Color(0xffb84d).multiplyScalar(1.45), transparent: true, opacity: 0, fog: false, // round 23: brighter, same footprint, no fog wash
+    map: _glowTex, color: new THREE.Color(0xffb84d).multiplyScalar(1.9), transparent: true, opacity: 0, fog: false, // round 26: warmer pool, same footprint, no fog wash
     depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
   });
 }
@@ -89,7 +92,7 @@ function ensureNightMarkers(s) {
   const radius = getStructConfig(s.type)?.radius ?? 0.9;
 
   const spriteMat = new THREE.SpriteMaterial({
-    map: _glowTex, color: new THREE.Color(color).multiplyScalar(2.0), transparent: true, opacity: 0, fog: false, // round 25: brighter point, same size
+    map: _glowTex, color: new THREE.Color(color).multiplyScalar(2.5), transparent: true, opacity: 0, fog: false, // round 26: brighter point, same size
     depthWrite: false, blending: THREE.AdditiveBlending
   });
   const sprite = new THREE.Sprite(spriteMat);
@@ -137,7 +140,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.75; // round 25: was 0.68
-  _poolMat.opacity = nightF * 0.34; // round 23: was 0.27
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 5.4); // round 25: windows x5.4 -> x6.4 at full night; x1 by day
+  for (const m of _markerMats) m.opacity = nightF * 0.85; // round 26: was 0.75
+  _poolMat.opacity = nightF * 0.42; // round 26: was 0.34
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 7.0); // round 26: windows x6.4 -> x8.0 at full night; x1 by day
 }

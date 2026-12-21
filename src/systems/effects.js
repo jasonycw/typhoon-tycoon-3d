@@ -139,6 +139,18 @@ const _start = new THREE.Vector3();
 const _end = new THREE.Vector3();
 
 export function spawnEffect(x, y, z, color, duration) {
+  // ROUND 26 — the green disc in the HK shot was this puff: placing
+  // the starter Power Plant (config colour 0x66bb6a) spawns it on
+  // the first playing frame, and frozen ?shot= mode runs dt = 0
+  // forever, so the 0.5 s sphere never aged or faded — a solid
+  // green disc hanging over the plant in every staged frame.
+  // Capture staging placements likewise left coloured puffs in the
+  // first 0.5 s of a take. Suppress the generic puff in staged
+  // views only; normal play keeps the subtle build cue unchanged.
+  if (typeof window !== 'undefined') {
+    const p = new URLSearchParams(window.location.search);
+    if (p.has('shot') || p.has('capture')) return;
+  }
   const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, depthWrite: false });
   const mesh = new THREE.Mesh(effectGeom, mat);
   mesh.scale.setScalar(0.08);

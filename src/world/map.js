@@ -1180,6 +1180,14 @@ export function createMap(scene) {
   // (0.60-1.50) and a gentle height lift separates interior from
   // coast, while the rim band narrows so low islands are not one
   // uniform rim. Still dark-texel gated; day bit-identical.
+  // ROUND 26 — still black discs live after round 25, so the
+  // increments stop being timid: floor/rim ~1.6x, darkness gate
+  // widened (0.06-0.24), hillshade deviation amplified x3.4
+  // (0.42-1.85) so slopes/crests shade hard against hollows, and
+  // the lift is weighted to LOW land (h < ~0.3: Po Toi/Lamma-class
+  // islands get ~1.4x, high mainland ~0.95x before its weaker
+  // darkness gate) instead of lifting the whole map toward day.
+  // Blue-dominant throughout; global lights/midpoint untouched.
   // ROUND 23 — round 22's floor was too timid: live night still read
   // the south islands as black discs (modelled (14,38,40) vs shallow
   // sea (13,55,88) — darker in every channel that carries the read).
@@ -1222,17 +1230,19 @@ export function createMap(scene) {
               nightAlbedo = texture2D(emissiveMap, vEmissiveMapUv).rgb;
             #endif
             float nightLum = dot(nightAlbedo, vec3(0.299, 0.587, 0.114));
-            float darkGate = 1.0 - smoothstep(0.05, 0.17, nightLum); // round 23: widened
+            float darkGate = 1.0 - smoothstep(0.06, 0.24, nightLum); // round 26: widened again
             float landGate = smoothstep(0.01, 0.09, vTerrainH); // round 23: low islands fully floored
             float rimGate = smoothstep(0.01, 0.045, vTerrainH)
-              * (1.0 - smoothstep(0.10, 0.24, vTerrainH)); // round 25: narrower rim, interior stays distinct
+              * (1.0 - smoothstep(0.10, 0.28, vTerrainH)); // round 26: rim reaches a little further inland
             float nightShade = 1.0;
             #ifdef USE_COLOR
-              nightShade = clamp(1.0 + (vColor.g - 0.95) * 2.4, 0.60, 1.50); // round 25: amplify hillshade deviation
+              nightShade = clamp(1.0 + (vColor.g - 0.95) * 3.4, 0.42, 1.85); // round 26: hard landform shading
             #endif
-            float heightLift = 0.82 + 0.36 * smoothstep(0.04, 0.85, vTerrainH); // round 25: interior > coast
-            vec3 nightFloor = vec3(0.019, 0.040, 0.060) * darkGate * landGate * heightLift; // round 25: stronger, bluer
-            vec3 nightRim = vec3(0.015, 0.030, 0.048) * rimGate * (0.35 + 0.65 * darkGate); // round 25
+            float lowLand = 1.0 - smoothstep(0.30, 1.15, vTerrainH); // round 26: south islands are low
+            float heightLift = 0.70 + 0.65 * lowLand
+              + 0.25 * smoothstep(0.04, 0.85, vTerrainH); // round 26: low islands ~1.4x, crests ~0.95x
+            vec3 nightFloor = vec3(0.030, 0.062, 0.092) * darkGate * landGate * heightLift; // round 26: ~1.6x, blue-dominant
+            vec3 nightRim = vec3(0.024, 0.048, 0.076) * rimGate * (0.35 + 0.65 * darkGate); // round 26: moonlit coast rim
             totalEmissiveRadiance += (nightFloor + nightRim) * nightShade * uTerrainNightF;
           }`
         )

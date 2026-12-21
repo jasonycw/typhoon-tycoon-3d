@@ -371,13 +371,17 @@ export function initSeasons(scene) {
   // moves, still far below the round-17 balls.
   // Round 25: core brighter and slightly SMALLER (x2.7, 0.36 u),
   // halo smaller (0.78 u) — strength in the point, not the ball.
+  // Round 26: warm city still faint live against the blue
+  // midpoint, so colour does the work again — core x3.8 at
+  // 0.38 u, halo x2.3 at 0.84 u (opacity below 0.30 -> 0.38).
+  // Still points/windows, far under the round-17 balls.
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: new THREE.Color(0xffc95e).multiplyScalar(2.7), size: 0.36, sizeAttenuation: true, map: sprite,
+    color: new THREE.Color(0xffc95e).multiplyScalar(3.8), size: 0.38, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01, fog: false,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: new THREE.Color(0xffa63d).multiplyScalar(1.8), size: 0.78, sizeAttenuation: true, map: sprite, // round 25: brighter, tighter halo
+    color: new THREE.Color(0xffa63d).multiplyScalar(2.3), size: 0.84, sizeAttenuation: true, map: sprite, // round 26: warmer skirt, still tight
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01, fog: false,
     blending: THREE.AdditiveBlending
   });
@@ -621,7 +625,7 @@ export function updateSeasons(dt) {
   // 0.48 u at 0.14, both warmer. Still points with a soft glow,
   // not the round-17 balls (0.45 / 1.6 u).
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 1.0;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.30; // round 25: halo opacity down, core carries the read
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.38; // round 26: halo back up, core still carries the read
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);
