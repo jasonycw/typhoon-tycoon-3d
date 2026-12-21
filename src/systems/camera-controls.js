@@ -52,6 +52,14 @@ export const DEFAULT_TARGET = new THREE.Vector3(0, 0.4, 0);
 // carry the rest of the round-23 perf budget.
 export const HARBOUR_POS = new THREE.Vector3(4.56, 1.75, -1.05);
 export const HARBOUR_TGT = new THREE.Vector3(-1.65, 0.28, 0.78);
+// ROUND 24 EMERGENCY: ?shot=hk / Low use a pulled-back safe pose
+// on the SAME sightline (offset x1.33, dist 6.6 -> 8.8, polar
+// unchanged). Round 23 still hung live at 6.6; tower screen area
+// falls to ~56% of round 23 while ICC/IFC/both shores stay
+// dominant. HARBOUR_POS itself is unchanged so the intro spline
+// and capture cinematic framing do not regress; only the
+// interactive/verification close pose moves.
+export const HARBOUR_SAFE_POS = new THREE.Vector3(6.61, 2.24, -1.65);
 // True top-down pose: camera directly above HK centre, polar angle 0,
 // distance 39.6 (target y 0.4). See goPreset('top').
 export const TOP_POS = new THREE.Vector3(0, 40, 0);
@@ -392,7 +400,7 @@ export function goPreset(name) {
     // end. Round 22 moved it much closer and diagonal (HARBOUR_POS
     // above: dist 5.7, polar 1.35 rad inside the 1.45 clamp) after
     // the round-21 ?shot=hk still read as tiny boxes.
-    const p = framedPose('hk', HARBOUR_POS, HARBOUR_TGT);
+    const p = framedPose('hk', HARBOUR_SAFE_POS, HARBOUR_TGT); // round 24 safe pose
     flyTo(p.pos, p.tgt, 1.8);
   } else if (name === 'region') {
     // Whole-region overview (see REGION_CAM_POS framing math above;
@@ -434,7 +442,7 @@ export function snapToPreset(name) {
   } else if (name === 'top') {
     kind = 'top'; pos = TOP_POS; tgt = TOP_TGT;
   } else if (name === 'hk') {
-    kind = 'hk'; pos = HARBOUR_POS; tgt = HARBOUR_TGT;
+    kind = 'hk'; pos = HARBOUR_SAFE_POS; tgt = HARBOUR_TGT; // round 24 safe pose
   } else if (name === 'airport') {
     kind = 'airport'; pos = AIRPORT_POS; tgt = AIRPORT_TGT;
   } else if (name === 'port') {

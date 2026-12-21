@@ -7,7 +7,7 @@ export const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreferen
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, PRESENTATION.maxPixelRatioHigh));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap; // round 24: PCF, not PCFSoft (close-view fill budget)
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15; // golden-hour warmth (was 1.05)
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -54,7 +54,7 @@ controls.screenSpacePanning = true; // drag-the-map panning (screen-space, not w
 export const sunLight = new THREE.DirectionalLight(0xffd9a8, 2.4);
 sunLight.position.set(26, 14, 12);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.mapSize.set(1024, 1024); // round 24: 1M texels, was 4M
 sunLight.shadow.camera.near = 1;
 sunLight.shadow.camera.far = 80;
 sunLight.shadow.camera.left = -22;
@@ -99,7 +99,14 @@ export const CAPTURE_HEIGHT = 1080;
 let captureViewport = null; // { width, height } while capturing
 let savedViewport = null;   // pre-capture pixelRatio + inline canvas style
 let currentQuality = 'high';
-let closeRangePixelCap = false; // round 23, see applyCloseRangePixelCap
+let closeRangePixelCap = false; // round 23/24, see applyCloseRangePixelCap
+// Round 24 diagnostics: ?hkperf=off|pixel|shadow|full (default full).
+// off/pixel/shadow exist only to bisect the ?shot=hk hang live;
+// normal play and ?shot=hk use full safe mode.
+export const HK_PERF_MODE = (() => {
+  const m = new URLSearchParams(window.location.search).get('hkperf');
+  return ['off', 'pixel', 'shadow', 'full'].includes(m) ? m : 'full';
+})();
 
 function layoutCaptureCanvas() {
   if (!captureViewport) return;
@@ -183,33 +190,63 @@ export function exitCaptureViewport() {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  applyCloseRangeShadows();
   return true;
 }
 
-// ==================== CLOSE-RANGE PIXEL CAP (round 23) ====================
-// The harbour close-up (?shot=hk, intro hold, Low preset; also
-// port/airport) stacks many tower layers over most of the frame
-// at a grazing angle — fill-bound, and it hung the live check
-// twice while wider shots loaded. At pixelRatio 2 that is 4x the
-// fragments of ratio 1 for the same skyline. Cap the ratio at
-// 1.25 while the camera is close (scenery.js drives this from
-// camera distance with hysteresis; camera-controls.js applies it
-// immediately on snap/preset so the first frozen frame is already
-// capped), restore the quality ratio for Default/Region. Capture
-// viewport (fixed 1920x1080 at ratio 1) is never touched.
-const CLOSE_RANGE_MAX_PIXEL_RATIO = 1.25;
+// ==================== CLOSE-RANGE SAFE MODE (rounds 23-24) ====================
+// The harbour close-up (?shot=hk, Low preset; also port/airport)
+// stacks many tower layers over most of the frame at a grazing
+// angle. Round 23 capped pixelRatio at 1.25 and the live shot
+// STILL hung (cloud viewport is likely DPR 1, so that cap was a
+// no-op there). Round 24 strong budget: pixelRatio 1.0 close,
+// shadows fully off close (no shadow-map pass, no shadow
+// sampling in any receiving material), PCF + 1024 shadow map
+// when shadows return at Default/Region. scenery.js drives this
+// from camera distance with hysteresis and hides transparent
+// drapes/detail layers close; camera-controls.js applies it
+// immediately on snap/preset so the first frozen frame is safe.
+// Capture viewport (fixed 1920x1080 at ratio 1) is never resized
+// and capture shadow state is not toggled mid-take; the close
+// state is re-applied on exitCaptureViewport().
+const CLOSE_RANGE_MAX_PIXEL_RATIO = 1.0;
+function closeShadowsOff() {
+  return closeRangePixelCap && (HK_PERF_MODE === 'shadow' || HK_PERF_MODE === 'full');
+}
+function applyCloseRangeShadows() {
+  if (captureViewport) return;
+  const enabled = currentQuality !== 'low' && !closeShadowsOff();
+  if (renderer.shadowMap.enabled === enabled && sunLight.castShadow === enabled) return;
+  renderer.shadowMap.enabled = enabled;
+  sunLight.castShadow = enabled;
+  // Shadow sampling is compiled into receiving materials; flag
+  // them once per hysteresis transition (not per frame).
+  scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; });
+}
 export function applyCloseRangePixelCap(close) {
-  if (closeRangePixelCap === close) return;
+  if (HK_PERF_MODE === 'off') close = false;
+  if (closeRangePixelCap === close) { applyCloseRangeShadows(); return; }
   closeRangePixelCap = close;
-  if (captureViewport) return; // exitCaptureViewport re-applies via quality formula below
+  if (captureViewport) return; // exitCaptureViewport re-applies pixel + shadows
   const qualityPr = currentQuality === 'low'
     ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
   const cap = close ? Math.min(qualityPr, CLOSE_RANGE_MAX_PIXEL_RATIO) : qualityPr;
   const pr = Math.min(window.devicePixelRatio, cap);
-  if (Math.abs(renderer.getPixelRatio() - pr) < 0.001) return;
-  renderer.setPixelRatio(pr);
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  if (Math.abs(renderer.getPixelRatio() - pr) >= 0.001) {
+    renderer.setPixelRatio(pr);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+  applyCloseRangeShadows();
 }
+window.__HKPERF = () => ({
+  mode: HK_PERF_MODE,
+  close: closeRangePixelCap,
+  pixelRatio: renderer.getPixelRatio(),
+  shadowMapEnabled: renderer.shadowMap.enabled,
+  sunCastShadow: sunLight.castShadow,
+  shadowMapSize: sunLight.shadow.mapSize.x,
+  capture: !!captureViewport,
+});
 
 export function getCaptureViewport() {
   return captureViewportInfo();
@@ -250,9 +287,10 @@ export function applyQuality(quality) {
       ? Math.min(qualityPr, CLOSE_RANGE_MAX_PIXEL_RATIO) : qualityPr;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, pr));
   }
-  renderer.shadowMap.enabled = quality !== 'low';
-  sunLight.castShadow = quality !== 'low';
-  if (quality === 'low') {
+  const shadows = quality !== 'low' && (captureViewport || !closeShadowsOff());
+  if (renderer.shadowMap.enabled !== shadows || sunLight.castShadow !== shadows) {
+    renderer.shadowMap.enabled = shadows;
+    sunLight.castShadow = shadows;
     scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; });
   }
 }
