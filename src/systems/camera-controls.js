@@ -31,68 +31,21 @@ export const HARBOUR_TGT = new THREE.Vector3(-5, 1.6, 1);
 // distance 39.6 (target y 0.4). See goPreset('top').
 export const TOP_POS = new THREE.Vector3(0, 40, 0);
 export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
-// Airport close-up pose (round 6, ?shot=airport): above Chek Lap Kok
-// (-9.6, -2.5), looking due north at the island — the runway axis
-// (ENE-WSW) is side-on, no foreshortening. Distance 20.3 (limits
-// 10-600), polar 31.1 deg (limit 83 deg), min terrain clearance 0.89,
-// nothing occludes (verified in /tmp/r6-airport/check.mjs). Strips
-// read ~225x55 px with ~112 px separation at 1920x1080.
-// ROUND 10 — pose nudged so the bridge approach is fully in frame: the
-// round-9 live check found the approach cut by a bridge tower in the
-// lower-left corner. Verified numerically (/tmp/r10-workerc): at the
-// round-6/9 pose the first cable-stayed pylon's top sat at NDC x -0.85
-// (15% from the left edge, 1.14 — OFF frame — at 4:3) and the main deck
-// dived out the lower-left corner (deck centreline to NDC (-0.64,-0.66)
-// at t=0.4). The new pose pans the target 1.65 u west and pulls the
-// camera 1.4 u back/up: distance 21.5, polar 30.9 deg. Framing at 16:9 —
-// runways max|NDC| 0.25, east approach (stub deck + HKBCF + portals)
-// 0.44, west approach (western island + deck to t=0.4 + pylon 1) 0.65,
-// pylon-1 top at NDC (-0.61, 0.25), deck centreline to (-0.50,-0.56);
-// at 4:3 the west approach is 0.81, still in frame. The flying plane's
-// round-9 orbit (centre (-12,-11), rx 9 / rz 6, alt 12±2) is still 0/1440
-// in frame, and the parked plane still has 0/2116 samples on either
-// strip. The runways, bridge and plane orbit are untouched — camera only.
-// ROUND 11 — the round-10 framing was scoped wrong, not just short: it
-// verified only pylon-1 and the deck to t=0.4. Re-derived from the REAL
-// geometry (/tmp/r11-workerb/check.mjs, FOV 45, extremal points — pylon
-// column tops AND bases, runway corners, deck edges every t=0.02):
-// pylon-1 IS in frame at every aspect (cap top NDC (-0.59..-0.29, 0.25)
-// at 1920x959) — it was never the cropped tower. The cropped tower is
-// PYLON-2 (t=0.55): its top sits at NDC x -1.02..-1.06, OFF the left edge
-// at ALL three aspects (2.002, 16:9, 4:3), its base at (-0.56,-0.93)
-// hard against the bottom edge, and the deck dives out the lower-left
-// corner at t≈0.60 (edge NDC (-0.68,-1.01)); pylon-3 (t=0.8) is at
-// x -1.84..-0.89, y -1.45..-1.07 and the terminus island at
-// (-1.57..-1.14, -2.18..-1.52) — entirely out of frame. The wider
-// 1920x959 viewport (aspect 2.0) could not save pylon-2: it is a full
-// frame-width outside the horizontal FOV, not a marginal crop.
-// The fix is a NEW pose, not a nudge: a full-azimuth grid search
-// (/tmp/r11-workerb/search2.mjs + refine.mjs, target/phi/polar/distance,
-// required = ALL pylon extremals + both runway corners + portals +
-// islands + terminus + whole deck t=0..1 inside |NDC|<=0.85 at 4:3,
-// the binding aspect) proves no pose within 8 u of the round-10 camera
-// fits with margin (best max|NDC| 0.928, i.e. on the frame edge). The
-// feasible family is steep (polar 25-30 deg) and south of the bridge
-// centroid at D≈28-33. Chosen pose — due south, target on the ground at
-// the bridge centroid (-17, 0, 6), D=31, polar 25 deg (limits 10-600 /
-// 0-83 deg — no clamping; snapToPreset lands exactly here):
-// framing at 4:3 (worst aspect; NDC y is aspect-independent) — pylon-1
-// cap top (0.01..0.12, 0.78), pylon-2 (x -0.27..-0.13, y 0.00..0.50),
-// pylon-3 (x -0.59..-0.36, y -0.25..0.19), runways x 0.27..0.52,
-// y 0.45..0.68, terminus x -0.73..-0.49, y -0.52..-0.27, whole deck
-// x -0.64..0.32, y -0.44..0.63 — max|NDC| 0.78, everything in frame with
-// margin at 2.002 / 16:9 / 4:3 (full tables in /tmp/r11-workerb/
-// verify.mjs). Flying plane still OUT of frame: min NDC y 1.582 over
-// 1440 orbit samples x 18 extremal points (exact YXZ rotation), parked
-// plane 0 samples on either strip, at all three aspects. TRADE-OFF,
-// stated plainly: this is now a WIDE establishing shot (airport +
-// whole bridge), not the round-6/10 close-up — the runways read
-// 118x35 px at 1920x959 (was 196x58). That is the price of fitting a
-// 20 u bridge at 4:3; the close-up framing and the all-pylons framing
-// cannot both hold. The runways, bridge and plane orbit are untouched —
-// camera only.
-export const AIRPORT_POS = new THREE.Vector3(-7.05, 8.95, 3.29);
-export const AIRPORT_TGT = new THREE.Vector3(-7.05, 0, -3.1);
+// Airport pose (round 17): whole Chek Lap Kok island (5.0x2.6, centre
+// (-8.3,-4.25), runway axis 071 deg) framed from due south, polar
+// 38 deg, distance 7.0, target on the island centre (-8.2,0,-3.97).
+// The round-16 pose (distance 11.2) left the terminal/jet bridges/
+// parked planes a few px and cropped the island ends in portrait.
+// Verified numerically (projection of island outline points, FOV 45):
+// landscape 16:9 island max|NDC| = (0.50, 0.52), 4:3 = (0.66, 0.52) —
+// whole island with margin, parked plane ~11 px long at 1080p.
+// Portrait uses framedPose('airport') below (wider FOV + pulled-back
+// distance) so the whole island still fits: phone aspect 0.462 gives
+// max|NDC x| ~0.88. controls.minDistance is lowered to 2.5 in
+// initCameraControls so OrbitControls does not clamp this 7.0 pose
+// back out to the old 10 minimum.
+export const AIRPORT_POS = new THREE.Vector3(-8.2, 5.52, 0.34);
+export const AIRPORT_TGT = new THREE.Vector3(-8.2, 0, -3.97);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the
@@ -104,6 +57,64 @@ export const AIRPORT_TGT = new THREE.Vector3(-7.05, 0, -3.1);
 // corners sat on the frame edge). The whole region fits with margin.
 export const REGION_TARGET = new THREE.Vector3(MAP_OFFSET_X, 0, MAP_OFFSET_Z);
 export const REGION_CAM_POS = new THREE.Vector3(MAP_OFFSET_X, 448, MAP_OFFSET_Z + 319.3);
+
+// ==================== ASPECT-AWARE FRAMING (round 17) ====================
+// Portrait phones cropped the airport island ends, the HK gameplay
+// width and most of the region: at aspect 0.462 the horizontal FOV is
+// only ~26% of the 16:9 value. Fix, landscape untouched: for aspect
+// < 1.2 the vertical FOV ramps 45 -> ~66 deg (phone 0.462) and each
+// preset's distance scales so its horizontal fit matches the design
+// framing (fit = clamp(k/aspect, 1, cap), split between the FOV ramp
+// and distance). Aspect >= 1.2 (16:9, 4:3, 5:4 desktop) is exactly
+// the old behaviour: FOV 45, scale 1, poses unchanged.
+// Projected max|NDC x| at phone aspect 0.462 after framing: airport
+// island 0.86, default HK+bridge-terminus extent 0.92, top HK extent
+// 0.90, region corners 0.83 (distance also capped so the camera
+// stays inside the 1000-radius sky dome). Harbour/cinematic poses
+// never move closer than their landscape distance (skyline clearance).
+const BASE_FOV = 45;
+const FIT = { // [k, fit cap, min distance scale]
+  default: [0.62, 1.45, 0],
+  top: [0.95, 2.1, 0],
+  hk: [0.8, 1.8, 1],
+  airport: [1.0, 2.3, 0],
+  region: [1.25, 2.7, 0],
+  cinematic: [0.85, 1.9, 0.95]
+};
+function fovForAspect(aspect) {
+  return aspect >= 1.2 ? BASE_FOV : Math.min(66, BASE_FOV + (1.2 - aspect) * 28);
+}
+export function applyAspectFov() {
+  const aspect = camera.aspect || window.innerWidth / window.innerHeight;
+  const fov = fovForAspect(aspect);
+  if (Math.abs(camera.fov - fov) > 0.01) {
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+  }
+  // Airport pose sits 7.0 out; portrait region ~910 out. The old
+  // 10..600 orbit limits would clamp both on the next controls.update.
+  controls.minDistance = Math.min(controls.minDistance, 2.5);
+  controls.maxDistance = Math.max(controls.maxDistance, 1000);
+  return aspect;
+}
+function fitScale(kind) {
+  const aspect = applyAspectFov();
+  const [k, cap, minScale] = FIT[kind] || FIT.default;
+  const fit = Math.min(cap, Math.max(1, k / aspect));
+  const fovFactor = Math.tan(THREE.MathUtils.degToRad(fovForAspect(aspect) / 2))
+    / Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2));
+  return Math.max(minScale, fit / fovFactor);
+}
+/** Landscape pose -> pose framed for the current aspect. */
+function framedPose(kind, pos, tgt) {
+  const scale = fitScale(kind);
+  const p = tgt.clone().add(pos.clone().sub(tgt).multiplyScalar(scale));
+  if (kind === 'region' && p.length() > 970) {
+    // Stay inside the sky dome (radius 1000, centred on origin).
+    p.sub(tgt).multiplyScalar(970 / p.length()).add(tgt);
+  }
+  return { pos: p, tgt: tgt.clone(), scale };
+}
 
 // ROUND 13 — CINEMATIC ORBIT (replaces the old static low-angle preset).
 // A slow 90-second orbit around Hong Kong: radius 36, height 15, target
@@ -149,11 +160,14 @@ let cinematic = null; // { startMs, angle0, r0, h0, tgt0 } while the orbit runs
 
 function startCinematicOrbit() {
   const off = camera.position.clone().sub(CINEMATIC_TARGET);
+  const scale = fitScale('cinematic'); // portrait: wider orbit, same fit
   cinematic = {
     startMs: performance.now(),
     angle0: Math.atan2(off.z, off.x),
     r0: Math.hypot(off.x, off.z),
     h0: camera.position.y,
+    r1: CINEMATIC_RADIUS * scale,
+    h1: CINEMATIC_TARGET.y + (CINEMATIC_HEIGHT - CINEMATIC_TARGET.y) * scale,
     tgt0: controls.target.clone()
   };
   // Same damping-off discipline as startTween: no residual may shove the
@@ -265,7 +279,8 @@ export function goPreset(name) {
   // before it.)
   if (name === 'cinematic' && cinematic) {
     endIntro(); // also stops the orbit, via cancelTween
-    flyTo(DEFAULT_CAM_POS, DEFAULT_TARGET, 1.8);
+    const d = framedPose('default', DEFAULT_CAM_POS, DEFAULT_TARGET);
+    flyTo(d.pos, d.tgt, 1.8);
     return;
   }
   endIntro(); // a preset click ends the intro, not just its tween (see endIntro)
@@ -288,7 +303,8 @@ export function goPreset(name) {
     // offset (0, 39.6, 0) => polar 0.00 deg, distance 39.6, and the
     // wall-clock driver + damping-off flight below lands on it in 1.8 s
     // at any frame rate (verified numerically, /tmp/camcheck5/check.mjs).
-    flyTo(TOP_POS, TOP_TGT, 1.8);
+    const p = framedPose('top', TOP_POS, TOP_TGT);
+    flyTo(p.pos, p.tgt, 1.8);
   } else if (name === 'low') {
     // ROUND 13 — LOW is now the harbour close-up, not a generic low
     // oblique: the intro's verified opening shot, low over the harbour's
@@ -300,16 +316,23 @@ export function goPreset(name) {
     // min, polar 1.402 rad inside the 1.45 clamp, distance 17.2 inside
     // 10-600 (intro spline check, /tmp/introcheck/check.mjs; re-verified
     // in /tmp/camcheck/check.mjs).
-    flyTo(HARBOUR_POS, HARBOUR_TGT, 1.8);
+    const p = framedPose('hk', HARBOUR_POS, HARBOUR_TGT);
+    flyTo(p.pos, p.tgt, 1.8);
   } else if (name === 'region') {
-    // Whole-region overview (see REGION_CAM_POS framing math above)
-    flyTo(REGION_CAM_POS, REGION_TARGET, 2.2);
+    // Whole-region overview (see REGION_CAM_POS framing math above;
+    // portrait pulls back + widens FOV via framedPose)
+    const p = framedPose('region', REGION_CAM_POS, REGION_TARGET);
+    flyTo(p.pos, p.tgt, 2.2);
+  } else if (name === 'airport') {
+    const p = framedPose('airport', AIRPORT_POS, AIRPORT_TGT);
+    flyTo(p.pos, p.tgt, 1.8);
   } else {
     // Default play view (round 5: the live "Reset doesn't return" was the
     // same slow-motion flight + damping residual as Top — this endpoint
     // is exact: offset (0, 74.6, 95) => distance 120.8, polar 51.86 deg,
     // verified numerically, /tmp/camcheck5/check.mjs).
-    flyTo(DEFAULT_CAM_POS, DEFAULT_TARGET, 1.8); // default play view
+    const p = framedPose('default', DEFAULT_CAM_POS, DEFAULT_TARGET);
+    flyTo(p.pos, p.tgt, 1.8); // default play view
   }
 }
 
@@ -321,23 +344,21 @@ export function goPreset(name) {
  *  harbour pose (HARBOUR_POS looking down the channel). */
 export function snapToPreset(name) {
   endIntro();
+  let kind = 'default';
   let pos = DEFAULT_CAM_POS;
   let tgt = DEFAULT_TARGET;
   if (name === 'region') {
-    pos = REGION_CAM_POS;
-    tgt = REGION_TARGET;
+    kind = 'region'; pos = REGION_CAM_POS; tgt = REGION_TARGET;
   } else if (name === 'top') {
-    pos = TOP_POS;
-    tgt = TOP_TGT;
+    kind = 'top'; pos = TOP_POS; tgt = TOP_TGT;
   } else if (name === 'hk') {
-    pos = HARBOUR_POS;
-    tgt = HARBOUR_TGT;
+    kind = 'hk'; pos = HARBOUR_POS; tgt = HARBOUR_TGT;
   } else if (name === 'airport') {
-    pos = AIRPORT_POS;
-    tgt = AIRPORT_TGT;
+    kind = 'airport'; pos = AIRPORT_POS; tgt = AIRPORT_TGT;
   }
-  camera.position.copy(pos);
-  controls.target.copy(tgt);
+  const framed = framedPose(kind, pos, tgt);
+  camera.position.copy(framed.pos);
+  controls.target.copy(framed.tgt);
   camera.lookAt(controls.target);
 }
 
@@ -486,8 +507,9 @@ export function endIntro() {
 export function skipIntro() {
   if (!introSkipHandlers && introDone) return;
   endIntro();
-  camera.position.copy(DEFAULT_CAM_POS);
-  controls.target.copy(DEFAULT_TARGET);
+  const d = framedPose('default', DEFAULT_CAM_POS, DEFAULT_TARGET);
+  camera.position.copy(d.pos);
+  controls.target.copy(d.tgt);
   camera.lookAt(controls.target);
 }
 
@@ -498,8 +520,9 @@ export function playIntro() {
   // Held for INTRO_HOLD_MS (1.5 s) before the spline flight starts —
   // the hold is part of the tween (leadMs), so the shot is static and
   // readable, not a blur past the harbour.
-  camera.position.copy(HARBOUR_POS);
-  controls.target.copy(HARBOUR_TGT);
+  const harbour = framedPose('hk', HARBOUR_POS, HARBOUR_TGT);
+  camera.position.copy(harbour.pos);
+  controls.target.copy(harbour.tgt);
   camera.lookAt(controls.target);
   // Click / keypress skips straight to the default view.
   introSkipHandlers = {
@@ -508,7 +531,23 @@ export function playIntro() {
   };
   document.addEventListener('pointerdown', introSkipHandlers.onPointer);
   document.addEventListener('keydown', introSkipHandlers.onKey);
-  const posCurve = new THREE.CatmullRomCurve3(INTRO_POS_POINTS, false, 'centripetal');
+  // Spline endpoints are the aspect-framed harbour / region / default
+  // poses (identical to the constants in landscape); intermediate
+  // points scale with the geometric mean so the portrait pull-back
+  // stays one continuous sweep: harbour close -> region -> default.
+  const region = framedPose('region', REGION_CAM_POS, REGION_TARGET);
+  const def = framedPose('default', DEFAULT_CAM_POS, DEFAULT_TARGET);
+  const midScale = Math.sqrt(Math.max(0.2, def.scale * region.scale));
+  const scaled = (pos, tgt, k) =>
+    tgt.clone().add(pos.clone().sub(tgt).multiplyScalar(k));
+  const posPoints = [
+    harbour.pos,
+    scaled(INTRO_POS_POINTS[1], INTRO_TGT_POINTS[1], harbour.scale),
+    scaled(INTRO_POS_POINTS[2], INTRO_TGT_POINTS[2], midScale),
+    region.pos,
+    def.pos
+  ];
+  const posCurve = new THREE.CatmullRomCurve3(posPoints, false, 'centripetal');
   const tgtCurve = new THREE.CatmullRomCurve3(INTRO_TGT_POINTS, false, 'centripetal');
   flySpline(posCurve, tgtCurve, INTRO_DURATION, removeIntroSkipListeners, INTRO_HOLD_MS);
 }
@@ -544,8 +583,8 @@ export function updateCameraTween(_dt) {
     const t = (now - cinematic.startMs) / 1000;
     const k = Math.min(1, t / CINEMATIC_BLEND_S);
     const s = k * k * (3 - 2 * k);
-    const radius = cinematic.r0 + (CINEMATIC_RADIUS - cinematic.r0) * s;
-    const height = cinematic.h0 + (CINEMATIC_HEIGHT - cinematic.h0) * s;
+    const radius = cinematic.r0 + (cinematic.r1 - cinematic.r0) * s;
+    const height = cinematic.h0 + (cinematic.h1 - cinematic.h0) * s;
     const angle = cinematic.angle0 + t * (Math.PI * 2 / CINEMATIC_PERIOD_S);
     camera.position.set(
       CINEMATIC_TARGET.x + Math.cos(angle) * radius,
@@ -608,6 +647,10 @@ export function addShake(amount) {
 }
 
 export function initCameraControls() {
+  applyAspectFov();
+  // Orientation/resize: keep the portrait FOV ramp in sync. Does not
+  // move the camera — presets/intro reframe on demand.
+  window.addEventListener('resize', applyAspectFov);
   const canvas = renderer.domElement;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   // A manual DRAG cancels the intro / preset tween so the user is in
