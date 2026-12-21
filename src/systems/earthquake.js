@@ -67,18 +67,18 @@ function randomQuakePosition() {
   return { x: Math.cos(a) * r, z: Math.sin(a) * r };
 }
 
-// ROUND 16 warning zone (audit §9): the blast radius (20-25 u) is
-// gameplay information, so the ring's outer edge is EXACTLY that
-// radius and never pulses beyond it — urgency is shown by opacity,
-// not by growing the circle past the area it will actually destroy.
-// Thin ring (band 0.18 u) + translucent fill (opacity 0.08-0.16), no
+// Warning zone: the blast radius (20-25 u) is gameplay information,
+// so the ring's outer edge is EXACTLY that radius and never pulses
+// beyond it — urgency is shown by opacity, not by growing the circle
+// past the area it will actually destroy.
+// Thin ring (band 0.14 u) + translucent fill (opacity 0.07-0.13), no
 // additive blending (it washed out to a solid disc over bright land).
 // depthTest off: this is a UI warning overlay, and a flat circle at
 // y=0.1 would otherwise be buried by any hillside inside the zone.
 function createQuakeCircle(x, z, radius) {
   const fillGeom = new THREE.CircleGeometry(radius, 64);
   const fillMat = new THREE.MeshBasicMaterial({
-    color: 0xff1744, transparent: true, opacity: 0.10,
+    color: 0xff1744, transparent: true, opacity: 0.08,
     side: THREE.DoubleSide, depthWrite: false, depthTest: false
   });
   const fill = new THREE.Mesh(fillGeom, fillMat);
@@ -87,7 +87,7 @@ function createQuakeCircle(x, z, radius) {
   fill.renderOrder = 24;
   scene.add(fill);
 
-  const ringGeom = new THREE.RingGeometry(radius - 0.18, radius, 96);
+  const ringGeom = new THREE.RingGeometry(radius - 0.14, radius, 96);
   const ringMat = new THREE.MeshBasicMaterial({
     color: 0xff5252, transparent: true, opacity: 0.65,
     side: THREE.DoubleSide, depthWrite: false, depthTest: false
@@ -123,7 +123,7 @@ function showCountdownLabel(el, x, z, text) {
     el.classList.add('hidden');
     return;
   }
-  const screen = worldToScreen(x, 1.0, z);
+  const screen = worldToScreen(x, 0.8, z);
   el.textContent = text;
   el.style.left = screen.x + 'px';
   el.style.top = (screen.y - 10) + 'px';
@@ -146,24 +146,24 @@ function getQuakeSpawnCooldown(year) {
   return 8 + Math.random() * 15;
 }
 
-const _debrisGeom = new THREE.BoxGeometry(0.05, 0.05, 0.05);
+const _debrisGeom = new THREE.BoxGeometry(0.04, 0.04, 0.04);
 function destroyBuilding(building) {
   const { wx, wz, type, mesh } = building;
-  spawnBurst(wx, 0.5, wz, 0xff6d00, 12, 1.5);
-  spawnBurst(wx, 0.5, wz, 0xff1744, 7, 1.3);
-  spawnEffect(wx, 0.7, wz, 0xffab00, 0.6);
+  spawnBurst(wx, 0.35, wz, 0xff6d00, 11, 1.25);
+  spawnBurst(wx, 0.35, wz, 0xff1744, 6, 1.1);
+  spawnEffect(wx, 0.5, wz, 0xffab00, 0.6);
   for (let i = 0; i < 8; i++) {
     const a = Math.random() * Math.PI * 2;
-    const spd = 0.8 + Math.random() * 1.4;
+    const spd = 0.65 + Math.random() * 1.1;
     const mat = new THREE.MeshBasicMaterial({ color: 0xff6d00, transparent: true, opacity: 1 });
     const debris = new THREE.Mesh(_debrisGeom, mat);
-    debris.position.set(wx, 0.5, wz);
+    debris.position.set(wx, 0.35, wz);
     scene.add(debris);
     effects.push({
       mesh: debris, mat, life: 0.8, maxLife: 0.8, geom: null,
       _baseScale: 1,
       _vx: Math.cos(a) * spd, _vz: Math.sin(a) * spd,
-      _vy: 1.0 + Math.random() * 1.6, _burst: true
+      _vy: 0.8 + Math.random() * 1.3, _burst: true
     });
   }
   scene.remove(mesh);
@@ -230,7 +230,7 @@ export function updateEarthquakes(dt) {
       const displayText = Math.ceil(q.countdown).toString();
       // Opacity pulse only — the ring stays at exactly the blast radius.
       const urgency = 1 - Math.min(1, q.countdown / q.maxCountdown);
-      q.meshes.innerMat.opacity = 0.08 + urgency * 0.08;
+      q.meshes.innerMat.opacity = 0.07 + urgency * 0.06;
       q.meshes.outerMat.opacity = 0.55 + urgency * 0.35;
       if (q.countdown < 2) {
         const blink = 0.6 + Math.sin(q.elapsed * 20) * 0.4;

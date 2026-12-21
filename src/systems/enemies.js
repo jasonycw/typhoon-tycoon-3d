@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { scene, camera } from '../core/three-setup.js';
+import { scene, camera, renderer } from '../core/three-setup.js';
 import { CONFIG, PRESENTATION } from '../core/config.js';
 import { state } from '../core/state.js';
 import { spawnBurst, spawnExplosion } from './effects.js';
@@ -173,18 +173,30 @@ export function segCircleTimeIn(x1, z1, x2, z2, R) {
   return { frac: u1 - u0, meanProx: sum / N };
 }
 
-// ==================== ROUND 16 TYPHOON VISUAL ====================
-// Satellite-like spiral cloud system (audit sections 10-13), replacing
-// the round 3-15 stack of ring decks, satellite planes, open cylinder
-// walls, funnel tubes and torus bands that read as a brown transparent
-// tower/disc ~20 u tall.
+// ==================== TYPHOON VISUAL (rebuilt) ====================
+// Soft satellite spiral cloud system. The previous build failed live
+// as huge flat grey oval puffs/discs with hard ellipse edges and
+// moire: its opaque instanced flattened spheres (2-5 u wide, ~0.25 u
+// tall, depthWrite on) read as solid ellipses, the radial-gradient
+// puff texture compounded the blob look, DoubleSide transparent
+// decks double-blended to grey, and the storm was oversized
+// (diameter 14-34 u, cloud top 1.2-2.4 u, eye 1.96-3.74 u).
+// This rebuild removes every solid puff/disc primitive: the cloud is
+// three feathered alpha layers (outer rainbands / mid bands / core
+// with eyewall + clear eye) whose textures are generated per-pixel
+// from value-noise fbm modulated by logarithmic spiral bands, so
+// alpha dissolves gradually at the rim, in the band gaps and at the
+// eyewall inner edge — there is no hard silhouette anywhere.
 //
 // SCALE CONTRACT (visual only — no gameplay number changes):
 //   strength t = (hp / baseHpAtSpawn - 0.4) / 1.2, in [0,1] over the
 //     existing 0.4x..1.6x spawn-HP variety.
-//   Full-HP visual diameter  D0 = 14 + 20t        (14..34 u)
-//   Full-HP cloud-top height H0 = 1.2 + 1.2t      (1.2..2.4 u above sea)
-//   Full-HP eye diameter     E0 = D0 * (0.14 - 0.03t)  (1.96..3.74 u)
+//   Full-HP visual diameter  D0 = 10 + 14t        (10..24 u)
+//   Full-HP cloud-top height H0 = 0.7 + 0.7t      (0.7..1.4 u above sea)
+//   Full-HP eye diameter     E0 = 1.4 + 1.2t      (1.4..2.6 u,
+//     i.e. eye/diameter 0.140 for the weakest storm, 0.108 for the
+//     strongest — satellite-plausible, larger storms have relatively
+//     smaller eyes)
 //   As HP falls the diameter uses the SAME shrink factor as the old
 //   visual/hit radius, f = 0.6 + 0.4*hpRatio, so D = D0*f; height
 //   eases less, H = H0*(0.8 + 0.2*hpRatio); the eye collapses a
@@ -194,47 +206,61 @@ export function segCircleTimeIn(x1, z1, x2, z2, R) {
 // hitRadius = rootScale * 1.8 (5.94..15.66 u at full HP), so the HSI
 // cover-drain zone (CONFIG.islandRadius + hitRadius), scenery
 // destruction, storm mood and laser segment acquisition are bit-for-bit
-// what they were. For reference D is 1.09x..1.18x the hit diameter
-// (2*hitRadius) at full HP, and the 45 u proximity-drain effect radius
-// (CONFIG.hsiTyphoonEffectRadius) is unchanged and much larger than
-// either. The visual child group counter-scales the root transform so
-// the cloud system itself is built in normalised space: local radius
-// 1 = D/2, local y 0..1 = sea level..cloud top. Root y stays 2.3 (the
-// old group origin); the visual child offsets by -2.3/rootScale so
-// local y=0 sits on the sea.
+// what they were. D is now 0.77x..0.84x the hit diameter
+// (2*hitRadius) at full HP — the feathered cirrus rim, rain curtain
+// and shadow reach toward the gameplay edge while the dense cloud
+// reads at satellite scale. The 45 u proximity-drain effect radius
+// (CONFIG.hsiTyphoonEffectRadius) is unchanged. The visual child
+// group counter-scales the root transform so the cloud system itself
+// is built in normalised space: local radius 1 = D/2, local y 0..1 =
+// sea level..cloud top. Root y stays 2.3 (the old group origin); the
+// visual child offsets by -2.3/rootScale so local y=0 sits on the sea.
+// The core layer is scaled per-frame (applyVisualScale) so its
+// texture eye hole (radius EYE_HOLE_R of the core radius) lands
+// exactly on E at every strength/HP, instead of a fixed-ratio eye.
 //
-// FORM: one displaced spiral cloud shield (polar-grid disc, alpha-
-// shaped spiral bands with real gaps, bright eyewall, dark eye hole
-// in the texture), a lower greyer rainband layer turning more slowly,
-// flattened cloud puffs instanced along the spiral arms in two
-// differentially-rotating layers (inner faster than outer) plus an
-// eyewall puff ring, a dark eye-well disc below the eyewall, a points
-// rain curtain under the shield, and a soft shadow disc on the sea.
-// No cylinder wall, no funnel, no stacked hard rings/discs.
-// Rotation rates are 0.065..0.20 rad/s by layer (periods 31..97 s):
-// in an 8 s clip the shield turns ~46 degrees and the layers visibly
-// shear past each other, without Catherine-wheel spin (the old group
-// alone spun at 0.6 rad/s on top of deck spins up to 1.6 rad/s).
+// FORM: outer rainband deck (full diameter, lowest, slowest), mid
+// band deck (0.80x, counter-phased texture), core deck (central
+// overcast + bright eyewall + punched eye, fastest), a dark eye-well
+// disc below the eyewall, a points rain curtain under the decks and
+// a very soft shadow on the sea. Each deck is a polar-grid disc
+// displaced by a cloud-top profile (eye depression, eyewall peak,
+// dome falling to the rim) plus smoothed value-noise undulation, so
+// the silhouette has real relief from oblique cameras without any
+// cylinder wall, funnel, torus or solid puff. Differential rotation:
+// outer 0.050, mid 0.090, core 0.150 rad/s (counterclockwise, +y) —
+// in 8 s the core laps the outer bands by ~46 degrees and the layers
+// visibly shear; rain swirl is likewise differential (inner laps
+// outer). Each deck also bobs vertically by <=0.012 normalised units
+// on its own phase (subtle undulation, no allocation per frame).
 //
-// LIGHTING (audit section 11): every cloud part is a lit material
-// (Lambert shield/lower/eye/shadow, Standard puffs) so sun and
-// moonlight shade it like the terrain; the texture albedo carries the
-// white/grey banding and darker blue-grey gap shading, and the
-// displaced shield normals give the moon-side/shaded-side split at
-// night. Emissive is only a small daytime lift (0.10..0.22) scaled by
-// (1 - nightF) in updateEnemies, reaching zero at full night
-// (window.__typhoonNightF behaviour preserved via setTyphoonNightF).
-// The rain PointsMaterial has no lit equivalent, so its colour is
-// dimmed to 25% at full night, as before. HP bars stay unlit UI.
+// LIGHTING: every cloud part is MeshLambertMaterial (map + bumpMap
+// from the same texture, so sun/moon direction shades the band
+// relief per-pixel) — at night the storm is moonlit grey with a
+// directional light/shade split, exactly like the terrain, with no
+// colour scaling. Emissive is only a small daytime lift
+// (0.05..0.08) scaled by (1 - nightF) in updateEnemies, reaching
+// zero at full night (window.__typhoonNightF / setTyphoonNightF API
+// preserved). The rain PointsMaterial has no lit equivalent, so its
+// colour is dimmed to 25% at full night, as before. Freeze tint
+// (armMats colour swap) and the over-HK clarity fade are preserved.
+// HP bars stay unlit UI, narrower/thinner than before so they read
+// without dominating the smaller storm.
+//
+// TRANSPARENCY / MOIRE: FrontSide only (no back-face double-blend),
+// depthWrite off on every storm part, fixed renderOrder
+// shadow<outer<eye<rain<mid<core<HP bar, alphaTest 0.008 to discard
+// the fully-feathered fringe instead of sorting it. Textures are
+// power-of-two-friendly canvas textures with mipmaps,
+// LinearMipmapLinear minification and anisotropy up to 8 (renderer
+// max), and the fbm has no periodic high-frequency pattern to alias
+// at region zoom.
 //
 // PERFORMANCE: shared geometries/textures/material templates; per
-// storm only material clones (for the over-HK clarity fade) and one
-// rain BufferGeometry are created. Puffs are 3 InstancedMeshes.
-// Draw calls per storm: 8 cloud/rain/shadow + 2 HP bar = 10, down
-// from ~52 at high quality (5 decks + 3 faces + 26 puffs + funnel +
-// inner funnel + 3 bands + eye + eyewall torus + eyewall wall + eye
-// well + cloud wall + shadow + 4 arm tubes + rain + 2 HP bar).
-// No per-frame allocation in the animation path.
+// storm only material clones (clarity fade / freeze tint) and one
+// rain BufferGeometry are created, all disposed in removeEnemy via
+// the shared sets below. Draw calls per storm: 6 cloud/rain/shadow
+// + 2 HP bar = 8 at any quality (rain point count still scales).
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -247,53 +273,100 @@ function mulberry32(seed) {
   };
 }
 
-// Spiral arm phases (map-polar angle, atan2(z,x), clockwise-positive
-// seen from above with x east / z south). Arms wind outward with
-// phi = phase + theta, r = ARM_R0 * exp(ARM_B * theta): the outer end
-// lags clockwise behind the inner end, trailing the counterclockwise
-// rotation (positive rotation.y) like a northern-hemisphere cyclone.
-const ARM_PHASES = [0.2, 1.55, 2.9, 4.15, 5.45];
-const ARM_R0 = 0.14;
-const ARM_B = 0.32;
-
-// Cloud-top profile in normalised units (local y, 1 = cloud top):
-// dark eye depression, eyewall peak at r~0.17, central-overcast dome
-// falling to the rainband rim.
-function cloudProfile(r) {
-  const dome = 0.89 - 0.44 * smoothstep(0.18, 1.0, r);
-  const eyewall = 0.10 * Math.exp(-Math.pow((r - 0.17) / 0.06, 2));
-  const eyeDip = 0.36 * Math.exp(-Math.pow(r / 0.09, 2));
-  return dome + eyewall - eyeDip;
+function clamp01(x) {
+  return Math.min(1, Math.max(0, x));
 }
 function smoothstep(a, b, x) {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  const t = clamp01((x - a) / (b - a));
   return t * t * (3 - 2 * t);
 }
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
 
-// Polar-grid disc in the XZ plane (radius 1), displaced by the cloud
-// profile plus a spiral ridge and gentle noise, with planar UVs for
-// the spiral texture. Rings concentrate toward the eye.
-function createCloudDiscGeometry(rings, sectors, heightScale, ridgeAmp) {
+// Seeded value noise + fbm, shared by the texture generator and the
+// deck displacement. No periodic lattice pattern at texture scale:
+// frequencies are low (2-5 cycles across the storm) with one fine
+// octave only as low-amplitude grain.
+function makeValueNoise(seed) {
+  const rng = mulberry32(seed);
+  const p = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) p[i] = i;
+  for (let i = 255; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = p[i]; p[i] = p[j]; p[j] = tmp;
+  }
+  const perm = new Uint8Array(512);
+  for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+  function noise2(x, y) {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const xf = x - xi;
+    const yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf);
+    const v = yf * yf * (3 - 2 * yf);
+    const h = (X, Y) => perm[(perm[X & 255] + Y) & 255] / 255;
+    return lerp(lerp(h(xi, yi), h(xi + 1, yi), u),
+      lerp(h(xi, yi + 1), h(xi + 1, yi + 1), u), v);
+  }
+  function fbm(x, y, octaves) {
+    let sum = 0;
+    let amp = 0.5;
+    let freq = 1;
+    let norm = 0;
+    for (let i = 0; i < octaves; i++) {
+      sum += amp * noise2(x * freq, y * freq);
+      norm += amp;
+      amp *= 0.5;
+      freq *= 2.03;
+    }
+    return sum / norm;
+  }
+  return { noise2, fbm };
+}
+
+// Core texture eye-hole radius as a fraction of the core deck radius.
+// applyVisualScale scales the core deck so this hole is exactly the
+// contract eye diameter E.
+const EYE_HOLE_R = 0.20;
+
+// Cloud-top profiles in normalised units (local y, 1 = cloud top).
+// Core: eye depression, eyewall peak at r~0.27 (just outside the
+// eye hole), central-overcast dome falling to a soft rim; mesh y
+// offset/scale in spawnEnemy place the peak at y=1. Band decks:
+// a low dome only — they sit under the core.
+function coreProfile(r) {
+  const dome = 0.86 - 0.36 * smoothstep(0.30, 1.0, r);
+  const eyewall = 0.12 * Math.exp(-Math.pow((r - 0.27) / 0.07, 2));
+  const eyeDip = 0.42 * Math.exp(-Math.pow(r / 0.13, 2));
+  return dome + eyewall - eyeDip;
+}
+function bandProfile(r) {
+  return 0.52 - 0.24 * smoothstep(0.15, 1.0, r);
+}
+
+// Polar-grid disc in the XZ plane (radius 1), displaced by the given
+// profile plus smoothed noise undulation, planar UVs for the spiral
+// texture. Rings concentrate toward the eye. The rim vertices sit
+// where texture alpha is already ~0, so the geometry edge is never
+// visible as a silhouette.
+const deckNoise = makeValueNoise(1710);
+function createCloudDiscGeometry(rings, sectors, profile, noiseAmp, noiseFreq) {
   const positions = [];
   const uvs = [];
   const indices = [];
-  // Centre vertex.
-  positions.push(0, cloudProfile(0) * heightScale, 0);
+  positions.push(0, profile(0), 0);
   uvs.push(0.5, 0.5);
   for (let i = 1; i <= rings; i++) {
-    const r = Math.pow(i / rings, 1.3);
+    const r = Math.pow(i / rings, 1.25);
     for (let j = 0; j < sectors; j++) {
       const phi = (j / sectors) * Math.PI * 2;
       const x = Math.cos(phi) * r;
       const z = Math.sin(phi) * r;
-      let y = cloudProfile(r);
-      // Spiral ridge aligned with the texture/puff arms (phase of the
-      // 5-arm pattern), fading in outside the central overcast.
-      const ridgePhase = 5 * (phi - Math.log(Math.max(r, ARM_R0) / ARM_R0) / ARM_B);
-      y += ridgeAmp * Math.sin(ridgePhase) *
-        smoothstep(0.16, 0.45, r) * (1 - 0.5 * smoothstep(0.85, 1.0, r));
-      y += 0.012 * Math.sin(11 * x + 7 * z) * Math.sin(9 * z - 13 * x);
-      positions.push(x, y * heightScale, z);
+      let y = profile(r);
+      y += noiseAmp * (deckNoise.fbm(x * noiseFreq + 5, z * noiseFreq - 5, 3) - 0.5) *
+        smoothstep(0.05, 0.35, r);
+      positions.push(x, y, z);
       uvs.push(0.5 + x / 2, 0.5 + z / 2);
     }
   }
@@ -318,170 +391,94 @@ function createCloudDiscGeometry(rings, sectors, heightScale, ridgeAmp) {
   return geom;
 }
 
-// Procedural satellite spiral texture. Canvas angle is the mirror of
-// map-polar angle (flipY + planar UV, see createCloudDiscGeometry),
-// so arms are drawn at angle = -(phase + theta) to land on the same
-// world spiral as the puff instances. Albedo only: white/grey bands,
-// blue-grey shaded gaps, transparent gaps between bands; scene
-// lighting does the sun/moon shading.
-function createSpiralTexture(size, opts) {
+// Procedural satellite spiral texture, generated per-pixel (no drawn
+// puff circles — those were the hard-ellipse source). Map-polar
+// angle phi = atan2(z, x) with x east / z south; canvas row maps to
+// -z under flipY + planar UV, handled by z = -cy below. Spiral bands
+// follow u = phi - twist*ln(r/0.14): constant-u curves are
+// logarithmic spirals whose outer ends lag clockwise (increasing
+// phi) behind the counterclockwise rotation, like a northern-
+// hemisphere cyclone. Domain-warped fbm breaks the bands into
+// irregular cloud streets with genuinely transparent gaps; alpha
+// envelopes feather the rim, the band gaps and (core) the eyewall
+// inner edge. Albedo only: blue-grey shaded gaps to near-white
+// crests; scene lighting + bumpMap do the sun/moon shading.
+function createSpiralTexture(size, kind, seed) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  const c = size / 2;
-  const rng = mulberry32(opts.seed);
-  ctx.clearRect(0, 0, size, size);
-
-  const puff = (x, y, rad, rgb, alpha) => {
-    const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
-    g.addColorStop(0, `rgba(${rgb},${alpha})`);
-    g.addColorStop(0.65, `rgba(${rgb},${alpha * 0.55})`);
-    g.addColorStop(1, `rgba(${rgb},0)`);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, rad, 0, Math.PI * 2);
-    ctx.fill();
-  };
-
-  // Faint cirrus wash so gaps are veiled, not hard cut-outs.
-  const wash = ctx.createRadialGradient(c, c, size * 0.05, c, c, c);
-  wash.addColorStop(0, `rgba(232,238,244,${opts.wash})`);
-  wash.addColorStop(0.7, `rgba(222,230,238,${opts.wash * 0.5})`);
-  wash.addColorStop(1, 'rgba(222,230,238,0)');
-  ctx.fillStyle = wash;
-  ctx.fillRect(0, 0, size, size);
-
-  // Shaded gap spirals between the bands (blue-grey, under everything).
-  if (opts.gaps) {
-    ctx.lineCap = 'round';
-    for (let a = 0; a < ARM_PHASES.length; a++) {
-      const phase = ARM_PHASES[a] + Math.PI / ARM_PHASES.length;
-      for (let s = 0; s < 56; s++) {
-        const theta = (s / 56) * 5.6;
-        const r = ARM_R0 * Math.exp(ARM_B * theta);
-        if (r > 0.92) break;
-        const ang = -(phase + theta);
-        const x = c + Math.cos(ang) * r * c;
-        const y = c + Math.sin(ang) * r * c;
-        const fade = (1 - smoothstep(0.55, 0.92, r)) * smoothstep(0.16, 0.3, r);
-        puff(x, y, size * (0.035 + 0.05 * r), '86,104,128', 0.16 * fade);
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  const noise = makeValueNoise(seed);
+  const arms = kind === 'mid' ? 2 : 3;
+  const twist = kind === 'core' ? 2.2 : 2.6;
+  const phase = kind === 'mid' ? 1.7 : kind === 'core' ? 0.6 : 0.0;
+  for (let py = 0; py < size; py++) {
+    const cy = ((py + 0.5) / size) * 2 - 1;
+    for (let px = 0; px < size; px++) {
+      const cx = ((px + 0.5) / size) * 2 - 1;
+      const x = cx;
+      const z = -cy;
+      const r = Math.hypot(x, z);
+      const idx = (py * size + px) * 4;
+      if (r > 1) continue; // alpha 0 outside the disc
+      const phi = Math.atan2(z, x);
+      const warp = noise.fbm(x * 2.2 + seed * 0.01, z * 2.2 - seed * 0.01, 2) - 0.5;
+      const detail = noise.fbm(x * 4.5 + 10, z * 4.5 - 7, 4);
+      const fine = noise.noise2(x * 22 + 3, z * 22 - 3);
+      const u = phi - twist * Math.log(Math.max(r, 0.06) / 0.14) + phase + warp * 1.6;
+      const band = Math.pow(0.5 + 0.5 * Math.cos(arms * u), 1.5);
+      const band2 = Math.pow(0.5 + 0.5 * Math.cos(5 * u + 1.3), 2.0);
+      let alpha;
+      let shade;
+      if (kind === 'core') {
+        const inner = smoothstep(EYE_HOLE_R - 0.015, EYE_HOLE_R + 0.055, r);
+        const outerEnv = 1 - smoothstep(0.58, 1.0, r);
+        const ring = Math.exp(-Math.pow((r - 0.27) / 0.075, 2));
+        let cov = 0.62 + 0.38 * band + 0.18 * band2 + (detail - 0.5) * 0.55 +
+          (1 - smoothstep(0.20, 0.55, r)) * 0.38;
+        cov = Math.min(1.15, Math.max(0, cov));
+        alpha = inner * outerEnv * smoothstep(0.18, 0.85, cov) * 0.98;
+        // Uniform bright eyewall ring around the clear eye.
+        alpha = Math.max(alpha, inner * ring * 0.97 * (0.8 + 0.2 * detail));
+        shade = Math.min(1.12, Math.max(0,
+          0.62 + 0.34 * cov + 0.30 * ring + (fine - 0.5) * 0.06));
+      } else {
+        // Inner envelope clears the eye region so band decks never
+        // show through the core's eye hole.
+        const inner = kind === 'mid' ? smoothstep(0.15, 0.36, r) : smoothstep(0.12, 0.36, r);
+        const outerEnv = 1 - smoothstep(kind === 'mid' ? 0.64 : 0.60, 1.0, r);
+        const cov = band * 0.85 + band2 * 0.25 + (detail - 0.5) * 0.75;
+        alpha = inner * Math.pow(outerEnv, 0.75) * smoothstep(0.16, 0.88, cov) * 0.95;
+        // Faint cirrus veil in the gaps, never a solid disc.
+        alpha += inner * outerEnv * smoothstep(0.55, 0.95, detail) * 0.10;
+        shade = Math.min(1.1, Math.max(0, 0.60 + 0.42 * cov + (fine - 0.5) * 0.06));
       }
+      const t = clamp01(shade);
+      data[idx] = 255 * lerp(0.40, 0.93, t);
+      data[idx + 1] = 255 * lerp(0.48, 0.95, t);
+      data[idx + 2] = 255 * lerp(0.62, 0.98, Math.min(1, t * 1.02));
+      data[idx + 3] = 255 * clamp01(alpha);
     }
   }
-
-  // Central dense overcast (main shield only): mottled puffs out to
-  // r~0.42, leaving the eye to be punched below.
-  if (opts.central > 0) {
-    const n = Math.round(300 * opts.central);
-    for (let i = 0; i < n; i++) {
-      const r = 0.10 + 0.34 * Math.sqrt(rng());
-      const ang = rng() * Math.PI * 2;
-      const x = c + Math.cos(ang) * r * c;
-      const y = c + Math.sin(ang) * r * c;
-      const rad = size * (0.022 + rng() * 0.038);
-      const shade = rng();
-      const rgb = shade < 0.55 ? '255,255,255' : shade < 0.85 ? '238,243,247' : '205,216,228';
-      puff(x, y, rad, rgb, 0.16 + rng() * 0.16);
-    }
-  }
-
-  // Spiral rainbands: soft puffs along each arm, with breaks so the
-  // bands read as separated cloud streets, not solid spokes. A slate
-  // shadow copy offset down-sun gives each band a shaded edge.
-  for (let a = 0; a < ARM_PHASES.length; a++) {
-    const phase = ARM_PHASES[a] + opts.phaseShift;
-    const strength = opts.armStrength[a % opts.armStrength.length];
-    for (let s = 0; s <= 90; s++) {
-      const theta = (s / 90) * 6.0;
-      const r = ARM_R0 * Math.exp(ARM_B * theta);
-      if (r > 0.99) break;
-      // Band breaks: periodic + random skips, more frequent outside.
-      if (Math.sin(theta * 2.3 + a * 2.1) > 0.86) continue;
-      if (rng() < 0.10 + 0.18 * r) continue;
-      const ang = -(phase + theta) + (rng() - 0.5) * 0.10;
-      const rr = r * (0.94 + rng() * 0.12);
-      const x = c + Math.cos(ang) * rr * c;
-      const y = c + Math.sin(ang) * rr * c;
-      const rad = size * (0.020 + 0.052 * r) * (0.75 + rng() * 0.6);
-      const envelope = Math.sin(Math.PI * Math.min(1, 0.12 + theta / 6.4));
-      const alpha = opts.bandAlpha * strength * (0.35 + 0.65 * envelope);
-      puff(x + size * 0.008, y + size * 0.011, rad * 1.05, '110,128,150', alpha * 0.35);
-      const shade = rng();
-      const rgb = shade < 0.5 ? opts.bright : shade < 0.85 ? opts.mid : opts.grey;
-      puff(x, y, rad, rgb, alpha * (0.55 + rng() * 0.45));
-    }
-  }
-
-  if (opts.eyewall) {
-    // Bright eyewall ring around the eye hole.
-    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-    ctx.lineWidth = size * 0.045;
-    ctx.beginPath();
-    ctx.arc(c, c, size * 0.086, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-    ctx.lineWidth = size * 0.026;
-    ctx.beginPath();
-    ctx.arc(c, c, size * 0.082, 0, Math.PI * 2);
-    ctx.stroke();
-    // Mottled eyewall puffs so the ring is cloud, not a drawn circle.
-    for (let i = 0; i < 90; i++) {
-      const ang = rng() * Math.PI * 2;
-      const r = 0.082 + (rng() - 0.5) * 0.035;
-      puff(c + Math.cos(ang) * r * size, c + Math.sin(ang) * r * size,
-        size * (0.016 + rng() * 0.02), '255,255,255', 0.35 + rng() * 0.4);
-    }
-  }
-
-  // Punch the eye hole (radius ~0.145 local, a touch wider than the
-  // largest eye so the eye-well disc + eyewall puffs define the eye),
-  // then veil it with a dark interior so the hole is never sea-bright
-  // if the well disc is edge-on.
-  ctx.globalCompositeOperation = 'destination-out';
-  const hole = ctx.createRadialGradient(c, c, 0, c, c, size * 0.078);
-  hole.addColorStop(0, 'rgba(0,0,0,1)');
-  hole.addColorStop(0.82, 'rgba(0,0,0,1)');
-  hole.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = hole;
-  ctx.fillRect(0, 0, size, size);
-  // Outer rim fade: bands dissolve into cirrus at the shield edge.
-  const rim = ctx.createRadialGradient(c, c, size * 0.40, c, c, c);
-  rim.addColorStop(0, 'rgba(0,0,0,0)');
-  rim.addColorStop(0.82, 'rgba(0,0,0,0.25)');
-  rim.addColorStop(1, 'rgba(0,0,0,1)');
-  ctx.fillStyle = rim;
-  ctx.fillRect(0, 0, size, size);
-  ctx.globalCompositeOperation = 'source-over';
-  if (opts.eyewall) {
-    const eyeIn = ctx.createRadialGradient(c, c, 0, c, c, size * 0.072);
-    eyeIn.addColorStop(0, 'rgba(10,22,38,0.88)');
-    eyeIn.addColorStop(0.75, 'rgba(16,34,54,0.72)');
-    eyeIn.addColorStop(1, 'rgba(24,44,68,0)');
-    ctx.fillStyle = eyeIn;
-    ctx.fillRect(0, 0, size, size);
-  }
-
+  ctx.putImageData(image, 0, 0);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   return tex;
 }
 
-const shieldTexture = createSpiralTexture(1024, {
-  seed: 1601, wash: 0.20, gaps: true, central: 1, phaseShift: 0,
-  armStrength: [1, 0.75, 0.95, 0.65, 0.85], bandAlpha: 0.62,
-  bright: '255,255,255', mid: '240,245,249', grey: '208,219,230',
-  eyewall: true
-});
-const lowerTexture = createSpiralTexture(512, {
-  seed: 1602, wash: 0.10, gaps: false, central: 0, phaseShift: 0.55,
-  armStrength: [0.8, 1, 0.7, 0.9, 0.65], bandAlpha: 0.5,
-  bright: '226,233,240', mid: '205,216,228', grey: '172,188,205',
-  eyewall: false
-});
+const outerTexture = createSpiralTexture(640, 'outer', 1701);
+const midTexture = createSpiralTexture(448, 'mid', 1702);
+const coreTexture = createSpiralTexture(640, 'core', 1703);
 
 // Dark eye well: radial gradient disc sitting below the eyewall.
+// Centre is deep blue-grey, not black, and the rim feathers out
+// under the eyewall so the eye edge is cloud-defined, not drawn.
 function createEyeTexture() {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -490,20 +487,21 @@ function createEyeTexture() {
   const ctx = canvas.getContext('2d');
   const c = size / 2;
   const g = ctx.createRadialGradient(c, c, 0, c, c, c);
-  g.addColorStop(0, 'rgba(5,12,24,1)');
-  g.addColorStop(0.62, 'rgba(10,24,42,1)');
-  g.addColorStop(0.88, 'rgba(28,48,72,0.95)');
-  g.addColorStop(1, 'rgba(44,66,92,0)');
+  g.addColorStop(0, 'rgba(18,34,52,1)');
+  g.addColorStop(0.62, 'rgba(24,44,66,1)');
+  g.addColorStop(0.88, 'rgba(40,62,88,0.92)');
+  g.addColorStop(1, 'rgba(56,80,106,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   return tex;
 }
 const eyeTexture = createEyeTexture();
 
-// Soft round sprite for rain points (the old square points read as
-// confetti at the default camera).
+// Soft round sprite for rain points (square points read as confetti
+// at the default camera).
 function createRainSprite() {
   const size = 64;
   const canvas = document.createElement('canvas');
@@ -520,7 +518,9 @@ function createRainSprite() {
 }
 const rainSprite = createRainSprite();
 
-// Soft storm shadow on the sea under the shield.
+// Very soft storm shadow on the sea under the decks. Low opacity and
+// a long feather: it grounds the storm without reading as a grey
+// disc of its own.
 function createStormShadowTexture() {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -529,120 +529,66 @@ function createStormShadowTexture() {
   const ctx = canvas.getContext('2d');
   const c = size / 2;
   const g = ctx.createRadialGradient(c, c, 2, c, c, c);
-  g.addColorStop(0, 'rgba(8,18,30,0.80)');
-  g.addColorStop(0.55, 'rgba(8,18,30,0.48)');
-  g.addColorStop(0.85, 'rgba(8,18,30,0.16)');
+  g.addColorStop(0, 'rgba(8,18,30,0.62)');
+  g.addColorStop(0.45, 'rgba(8,18,30,0.38)');
+  g.addColorStop(0.78, 'rgba(8,18,30,0.14)');
   g.addColorStop(1, 'rgba(8,18,30,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   return tex;
 }
 const stormShadowTexture = createStormShadowTexture();
 
 // Shared geometries (normalised space, see scale contract above).
-const shieldGeom = createCloudDiscGeometry(30, 96, 1.0, 0.045);
-const lowerGeom = createCloudDiscGeometry(20, 72, 0.52, 0.06);
-const puffGeom = new THREE.SphereGeometry(1, 11, 8);
-const eyeGeom = new THREE.CircleGeometry(1, 40);
-const stormShadowGeom = new THREE.CircleGeometry(1, 48);
-const hpBarBgGeom = new THREE.BoxGeometry(0.8, 0.05, 0.06);
-const hpBarFillGeom = new THREE.BoxGeometry(0.76, 0.05, 0.05);
+const bandGeom = createCloudDiscGeometry(30, 110, bandProfile, 0.05, 3.2);
+const coreGeom = createCloudDiscGeometry(36, 128, coreProfile, 0.035, 4.0);
+const eyeGeom = new THREE.CircleGeometry(1, 48);
+const stormShadowGeom = new THREE.CircleGeometry(1, 56);
+const hpBarBgGeom = new THREE.BoxGeometry(0.8, 0.035, 0.04);
+const hpBarFillGeom = new THREE.BoxGeometry(0.76, 0.035, 0.035);
 
-// Shared material templates; per-storm clones fade with clarity.
-const shieldMatShared = new THREE.MeshLambertMaterial({
-  map: shieldTexture, transparent: true, opacity: 0.97,
-  side: THREE.DoubleSide, depthWrite: false,
-  emissive: 0xdfe8f2, emissiveIntensity: 0.16
-});
-const lowerMatShared = new THREE.MeshLambertMaterial({
-  map: lowerTexture, color: 0xd7e0ea, transparent: true, opacity: 0.58,
-  side: THREE.DoubleSide, depthWrite: false,
-  emissive: 0xdfe8f2, emissiveIntensity: 0.10
-});
-const puffMatShared = new THREE.MeshStandardMaterial({
-  color: 0xffffff, roughness: 1, metalness: 0,
-  emissive: 0xdfe8f2, emissiveIntensity: 0.22,
-  transparent: true, depthWrite: true
-});
+// Shared material templates; per-storm clones fade with clarity and
+// take the freeze tint. FrontSide + depthWrite off + alphaTest on
+// every cloud deck (see transparency note above). bumpMap reuses the
+// albedo texture so band crests catch sun/moon directionally.
+function cloudMaterial(map, color, emissiveIntensity, bumpScale) {
+  return new THREE.MeshLambertMaterial({
+    map, bumpMap: map, bumpScale, color,
+    transparent: true, opacity: 1, alphaTest: 0.008,
+    side: THREE.FrontSide, depthWrite: false,
+    emissive: 0xe8eef5, emissiveIntensity
+  });
+}
+const outerMatShared = cloudMaterial(outerTexture, 0xdfe7ef, 0.05, 0.7);
+const midMatShared = cloudMaterial(midTexture, 0xe9eff5, 0.06, 0.8);
+const coreMatShared = cloudMaterial(coreTexture, 0xffffff, 0.08, 0.9);
 const eyeMatShared = new THREE.MeshLambertMaterial({
-  map: eyeTexture, transparent: true, opacity: 0.98,
-  side: THREE.DoubleSide, depthWrite: true
+  map: eyeTexture, transparent: true, opacity: 0.96,
+  side: THREE.FrontSide, depthWrite: false
 });
 const stormShadowMat = new THREE.MeshLambertMaterial({
-  map: stormShadowTexture, transparent: true, opacity: 0.42,
-  depthWrite: false, side: THREE.DoubleSide
+  map: stormShadowTexture, transparent: true, opacity: 0.24,
+  depthWrite: false, side: THREE.FrontSide
 });
-const hpBarBgMat = new THREE.MeshBasicMaterial({ color: 0x222222, depthTest: false, depthWrite: false });
+const hpBarBgMat = new THREE.MeshBasicMaterial({
+  color: 0x1c2126, transparent: true, opacity: 0.82,
+  depthTest: false, depthWrite: false
+});
 
-export const sharedEnemyGeoms = new Set([shieldGeom, lowerGeom, puffGeom, eyeGeom, stormShadowGeom, hpBarBgGeom, hpBarFillGeom]);
-export const sharedEnemyMats = new Set([shieldMatShared, lowerMatShared, puffMatShared, eyeMatShared, stormShadowMat, hpBarBgMat]);
-
-// Flattened puff instances merged into the spiral bands / eyewall.
-// Local puff y-radius is ~1.3x its x-radius because the visual group
-// scales y by cloud-top height (1.2..2.4) but x/z by storm radius
-// (7..17): in world units the puffs come out flattened stratiform
-// lumps (height ~0.2x width), not spheres.
-function buildPuffLayer(count, kind, mat, rng) {
-  const mesh = new THREE.InstancedMesh(puffGeom, mat, count);
-  mesh.frustumCulled = false;
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const eul = new THREE.Euler();
-  const pos = new THREE.Vector3();
-  const scl = new THREE.Vector3();
-  const col = new THREE.Color();
-  for (let i = 0; i < count; i++) {
-    let r, phi, a, y;
-    if (kind === 'eyewall') {
-      phi = (i / count) * Math.PI * 2 + (rng() - 0.5) * 0.12;
-      r = 0.165 + (rng() - 0.5) * 0.016;
-      a = 0.042 + rng() * 0.014;
-      y = 0.895 + (rng() - 0.5) * 0.035;
-    } else {
-      const arm = Math.floor(rng() * ARM_PHASES.length);
-      const theta = kind === 'inner'
-        ? 0.25 + rng() * 4.2
-        : 3.7 + rng() * 2.3;
-      r = ARM_R0 * Math.exp(ARM_B * theta) * (0.93 + rng() * 0.14);
-      phi = ARM_PHASES[arm] + theta + (rng() - 0.5) * 0.22;
-      a = kind === 'inner'
-        ? 0.030 + 0.045 * r + rng() * 0.018
-        : 0.045 + 0.038 * r + rng() * 0.020;
-      a = Math.min(a, 0.088);
-      r = Math.min(r, 0.99 - a);
-      y = cloudProfile(r) - a * 0.55;
-    }
-    const b = a * (1.15 + rng() * 0.35);
-    const elong = 1.35 + rng() * 0.5;
-    // Elongate along the spiral tangent (radial + ~68 degrees for
-    // ARM_B=0.32); eyewall puffs elongate tangentially around the eye.
-    const tangent = phi + (kind === 'eyewall' ? Math.PI / 2 : 1.20);
-    eul.set(0, -tangent, 0);
-    q.setFromEuler(eul);
-    pos.set(Math.cos(phi) * r, y, Math.sin(phi) * r);
-    scl.set(a * elong, b, a);
-    m.compose(pos, q, scl);
-    mesh.setMatrixAt(i, m);
-    const shade = 0.88 + rng() * 0.12;
-    col.setRGB(shade, shade * (0.985 + rng() * 0.015), Math.min(1, shade * 1.02));
-    mesh.setColorAt(i, col);
-  }
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  return mesh;
-}
+export const sharedEnemyGeoms = new Set([bandGeom, coreGeom, eyeGeom, stormShadowGeom, hpBarBgGeom, hpBarFillGeom]);
+export const sharedEnemyMats = new Set([outerMatShared, midMatShared, coreMatShared, eyeMatShared, stormShadowMat, hpBarBgMat]);
 
 // Apply the visual scale contract for the storm's current HP. Writes
 // userData.visualDiameter / cloudTopHeight / eyeDiameter (world
 // units) for the runtime bounds audit, and mirrors them on the enemy.
 function applyVisualScale(e, hpRatio) {
   const t = e.strengthT;
-  const d0 = 14 + 20 * t;
-  const diameter = d0 * (0.6 + 0.4 * hpRatio);
-  const cloudTop = (1.2 + 1.2 * t) * (0.8 + 0.2 * hpRatio);
-  const eye = d0 * (0.14 - 0.03 * t) * (0.55 + 0.45 * hpRatio);
+  const diameter = (10 + 14 * t) * (0.6 + 0.4 * hpRatio);
+  const cloudTop = (0.7 + 0.7 * t) * (0.8 + 0.2 * hpRatio);
+  const eye = (1.4 + 1.2 * t) * (0.55 + 0.45 * hpRatio);
   const rootScale = e.mesh.scale.x;
   const v = e.visualGroup;
   v.scale.set((diameter / 2) / rootScale, cloudTop / rootScale, (diameter / 2) / rootScale);
@@ -654,19 +600,20 @@ function applyVisualScale(e, hpRatio) {
   e.visualDiameter = diameter;
   e.cloudTopHeight = cloudTop;
   e.eyeDiameter = eye;
-  // Shadow disc at fixed world height above the (round-16, <=0.06 u
-  // crest) sea; local y is in cloud-top units, world y = H * localY.
-  if (ud.shadowDisc) ud.shadowDisc.position.y = 0.15 / cloudTop;
-  // Eye well disc: geometry radius 1 in its local XY plane, so the
-  // local radius is eyeDiameter / diameter (normalised radius 1 =
-  // diameter/2). Eyewall ring was built for a nominal 0.125 ratio.
+  // Shadow disc at fixed world height above the sea swell; local y
+  // is in cloud-top units, world y = H * localY.
+  if (ud.shadowDisc) ud.shadowDisc.position.y = 0.12 / cloudTop;
+  // Eye well + core deck: normalised radius 1 = diameter/2, so the
+  // eye radius in local units is eye/diameter. The well extends a
+  // little under the eyewall; the core deck scales so its texture
+  // eye hole (EYE_HOLE_R of core radius) is exactly the eye.
   if (ud.eyeWell) {
-    const s = eye / diameter;
+    const s = 1.18 * eye / diameter;
     ud.eyeWell.scale.set(s, s, 1);
   }
-  if (ud.eyewallRing) {
-    const s = (eye / diameter) / 0.125;
-    ud.eyewallRing.scale.set(s, 1, s);
+  if (ud.coreLayer) {
+    const s = (eye / diameter) / EYE_HOLE_R;
+    ud.coreLayer.scale.set(s, 0.92, s);
   }
 }
 
@@ -685,7 +632,7 @@ export function spawnEnemy() {
   // Root scale is the OLD gameplay transform, unchanged: 1.5 + ratio*4.5
   // (3.3..8.7), shrinking toward 60% as HP falls. hitRadius derives
   // from it exactly as before; only the visual child (below) maps to
-  // the round-16 diameter/height contract.
+  // the diameter/height contract above.
   const initScale = 1.5 + hpRatioSpawn * 4.5;
   typhoonGroup.scale.setScalar(initScale);
   typhoonGroup.userData.hitRadius = initScale * 1.8;
@@ -719,38 +666,42 @@ export function spawnEnemy() {
     return mesh;
   };
 
-  // Soft shadow on the sea (does not rotate).
-  const shadowMat = cloneMat(stormShadowMat, 0.42);
+  // Very soft shadow on the sea (does not rotate), inset from the
+  // cloud rim so it never defines the storm silhouette.
+  const shadowMat = cloneMat(stormShadowMat, 0.24);
   const shadowDisc = new THREE.Mesh(stormShadowGeom, shadowMat);
   shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.scale.set(0.88, 0.88, 1);
   shadowDisc.renderOrder = 1;
   shadowDisc.frustumCulled = false;
   visualGroup.add(shadowDisc);
   typhoonGroup.userData.shadowDisc = shadowDisc;
 
-  // Lower rainband layer: greyer, flatter, wider, slowest rotation.
-  const lowerMat = cloneMat(lowerMatShared, 0.58);
-  const lowerLayer = new THREE.Mesh(lowerGeom, lowerMat);
-  addLayer(lowerLayer, 0.065, 0.006, 2);
+  // Outer rainbands: full diameter, lowest deck, slowest rotation.
+  // Random initial phase per storm so identical textures never align.
+  const outerMat = cloneMat(outerMatShared, 0.92);
+  const outerLayer = new THREE.Mesh(bandGeom, outerMat);
+  outerLayer.rotation.y = rng() * Math.PI * 2;
+  addLayer(outerLayer, 0.050, 0.008, 2);
 
-  // Dark eye well below the eyewall.
-  const eyeMat = cloneMat(eyeMatShared, 0.98);
+  // Dark eye well below the eyewall (scaled in applyVisualScale).
+  const eyeMat = cloneMat(eyeMatShared, 0.96);
   const eyeWell = new THREE.Mesh(eyeGeom, eyeMat);
   eyeWell.rotation.x = -Math.PI / 2;
-  eyeWell.position.y = 0.56;
+  eyeWell.position.y = 0.34;
   eyeWell.renderOrder = 3;
   eyeWell.frustumCulled = false;
   visualGroup.add(eyeWell);
   typhoonGroup.userData.eyeWell = eyeWell;
 
-  // Rain curtain: points falling + swirling under the shield.
+  // Rain curtain: points falling + swirling under the decks.
   const rainCount = Math.round((lowQ ? PRESENTATION.rainPerStormLow : PRESENTATION.rainPerStormHigh) * 1.5);
   const rainPositions = new Float32Array(rainCount * 3);
   const rainData = [];
   for (let i = 0; i < rainCount; i++) {
     const angle = rng() * Math.PI * 2;
-    const radius = 0.16 + 0.79 * Math.pow(rng(), 0.7);
-    const top = 0.58 - 0.28 * radius;
+    const radius = 0.15 + 0.78 * Math.pow(rng(), 0.7);
+    const top = 0.44 - 0.20 * radius;
     const y = 0.02 + rng() * top;
     rainPositions[i * 3] = Math.cos(angle) * radius;
     rainPositions[i * 3 + 1] = y;
@@ -758,44 +709,41 @@ export function spawnEnemy() {
     rainData.push({
       angle, radius, top,
       speed: 2.4 + rng() * 2.6, // world u/s, converted in update
-      swirl: 0.10 + 0.17 * (1 - radius) // inner rain laps outer
+      swirl: 0.06 + 0.12 * (1 - radius) // inner rain laps outer
     });
   }
   const rainBufferGeom = new THREE.BufferGeometry();
   rainBufferGeom.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
   const rainMat = new THREE.PointsMaterial({
-    color: 0xa9cbe8, size: 0.16, map: rainSprite, transparent: true,
-    opacity: 0.55, depthWrite: false, sizeAttenuation: true
+    color: 0xa9cbe8, size: 0.13, map: rainSprite, transparent: true,
+    opacity: 0.48, depthWrite: false, sizeAttenuation: true
   });
-  rainMat._bop = 0.55;
+  rainMat._bop = 0.48;
   allTyphoonMats.push(rainMat);
-  fadeMats.push({ mat: rainMat, base: 0.55 });
+  fadeMats.push({ mat: rainMat, base: 0.48 });
   const rain = new THREE.Points(rainBufferGeom, rainMat);
   rain.renderOrder = 4;
   rain.frustumCulled = false;
   visualGroup.add(rain);
 
-  // Instanced puff bands: inner turns faster than outer (differential
-  // rotation); eyewall ring fastest, as in a real cyclone.
-  const innerPuffMat = cloneMat(puffMatShared, 1);
-  const innerPuffs = buildPuffLayer(lowQ ? 34 : 54, 'inner', innerPuffMat, rng);
-  addLayer(innerPuffs, 0.125, 0.010, 5);
+  // Mid bands: 0.80x deck with its own counter-phased texture,
+  // turning faster than the outer bands (differential rotation).
+  const midMat = cloneMat(midMatShared, 0.88);
+  const midLayer = new THREE.Mesh(bandGeom, midMat);
+  midLayer.scale.set(0.80, 0.85, 0.80);
+  midLayer.position.y = 0.14;
+  midLayer.rotation.y = rng() * Math.PI * 2;
+  addLayer(midLayer, 0.090, 0.010, 5);
 
-  const outerPuffMat = cloneMat(puffMatShared, 1);
-  outerPuffMat.color.setHex(0xeef3f8);
-  const outerPuffs = buildPuffLayer(lowQ ? 40 : 64, 'outer', outerPuffMat, rng);
-  addLayer(outerPuffs, 0.080, 0.008, 5);
-
-  const eyewallMat = cloneMat(puffMatShared, 1);
-  const eyewallRing = buildPuffLayer(lowQ ? 22 : 30, 'eyewall', eyewallMat, rng);
-  addLayer(eyewallRing, 0.20, 0.006, 6);
-  typhoonGroup.userData.eyewallRing = eyewallRing;
-
-  // Main spiral cloud shield on top, softening/merging the puffs.
-  const shieldMat = cloneMat(shieldMatShared, 0.97);
-  const shield = new THREE.Mesh(shieldGeom, shieldMat);
-  shield.scale.set(0.97, 1, 0.97);
-  addLayer(shield, 0.100, 0.008, 7);
+  // Core: central overcast + eyewall + clear eye, fastest rotation.
+  // xz scale is set per-frame by applyVisualScale (exact eye size);
+  // y scale/offset place the eyewall peak at local y=1 (cloud top).
+  const coreMat = cloneMat(coreMatShared, 0.98);
+  const coreLayer = new THREE.Mesh(coreGeom, coreMat);
+  coreLayer.position.y = 0.10;
+  coreLayer.rotation.y = rng() * Math.PI * 2;
+  addLayer(coreLayer, 0.150, 0.006, 6);
+  typhoonGroup.userData.coreLayer = coreLayer;
 
   const decks = layers.map(l => l.mesh);
   typhoonGroup.userData.decks = decks;
@@ -813,9 +761,9 @@ export function spawnEnemy() {
     visualDiameter: 0,
     cloudTopHeight: 0,
     eyeDiameter: 0,
-    eyewallMat,
-    funnelMat: lowerMat, // compat alias: the funnel is gone (round 16)
-    armMats: [shieldMat, innerPuffMat, outerPuffMat],
+    eyewallMat: coreMat, // compat alias: eyewall is part of the core deck
+    funnelMat: outerMat, // compat alias: the funnel is long gone
+    armMats: [outerMat, midMat, coreMat], // freeze tint targets
     allTyphoonMats,
     fadeMats, // { mat, base } list, faded by e.clarity (below)
     clarity: 1, // 1 = full storm, lower = see-through over HK
@@ -863,16 +811,17 @@ export function spawnEnemy() {
   applyVisualScale(enemy, 1);
 
   // Health bar — billboarded to camera, always readable, above the
-  // cloud top and never wider than the storm: width is 32% of the
-  // visual diameter clamped to 3.2..7.5 u (bar geometry is 0.8 wide).
+  // cloud top and never wider than the storm: width is 28% of the
+  // visual diameter clamped to 2.6..5.6 u (bar geometry is 0.8 wide),
+  // thin enough not to dominate the smaller storm.
   const hpBarGroup = new THREE.Group();
-  hpBarGroup.position.set(x, enemy.cloudTopHeight + 0.6, z);
-  hpBarGroup.scale.setScalar(Math.min(7.5, Math.max(3.2, enemy.visualDiameter * 0.32)) / 0.8);
+  hpBarGroup.position.set(x, enemy.cloudTopHeight + 0.45, z);
+  hpBarGroup.scale.setScalar(Math.min(5.6, Math.max(2.6, enemy.visualDiameter * 0.28)) / 0.8);
   hpBarGroup.renderOrder = 10;
   const hpBg = new THREE.Mesh(hpBarBgGeom, hpBarBgMat);
   hpBg.renderOrder = 10;
   hpBarGroup.add(hpBg);
-  const hpFill = new THREE.Mesh(hpBarFillGeom, new THREE.MeshBasicMaterial({ color: 0x66bb6a, depthTest: false, depthWrite: false }));
+  const hpFill = new THREE.Mesh(hpBarFillGeom, new THREE.MeshBasicMaterial({ color: 0x66bb6a, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
   hpFill.position.z = 0.01;
   hpFill.renderOrder = 11;
   hpBarGroup.add(hpFill);
@@ -902,8 +851,8 @@ export function updateEnemies(dt) {
   const sdt = gameStep(dt);
   // Night factors (setTyphoonNightF above): lit cloud parts need NO
   // colour scaling — they follow the moonlight like everything else.
-  // What remains is the small daytime emissive lift on shield / lower
-  // layer / puffs, scaled to zero at full night, and the rain
+  // What remains is the small daytime emissive lift on the cloud
+  // decks, scaled to zero at full night, and the rain
   // PointsMaterial, which has no lit equivalent — its colour is
   // dimmed to 25% at full night. Computed once per frame.
   const nightRain = 1 - 0.75 * _nightF;
@@ -974,7 +923,7 @@ export function updateEnemies(dt) {
     const moveX = Math.cos(e.moveAngle);
     const moveZ = Math.sin(e.moveAngle);
 
-    // Slowed tint on the shield + puff bands (freeze tower). No night
+    // Slowed tint on the cloud decks (freeze tower). No night
     // dimming here: these are lit materials, and their emissive lift
     // is scaled to zero at full night in the fadeMats loop below.
     if (slowed) {
@@ -1039,7 +988,7 @@ export function updateEnemies(dt) {
     // Size follows HP — root scale only down to 60% of spawn (the
     // round-4 rule, unchanged, so hitRadius and every gameplay radius
     // derived from it are identical to before). The visual child then
-    // maps strength + HP to the round-16 diameter/height/eye contract
+    // maps strength + HP to the diameter/height/eye contract
     // (applyVisualScale): diameter shrinks by the same 0.6..1 factor,
     // so a beaten-down storm stays in its size class while alive.
     const hpRatio = Math.max(0, e.hp / e.maxHp);
@@ -1050,11 +999,11 @@ export function updateEnemies(dt) {
     }
     applyVisualScale(e, hpRatio);
 
-    // HP bar — billboarded, just above the cloud top, width 32% of the
-    // visual diameter clamped to 3.2..7.5 u (never wider than the
+    // HP bar — billboarded, just above the cloud top, width 28% of the
+    // visual diameter clamped to 2.6..5.6 u (never wider than the
     // storm; bar geometry is 0.8 wide).
-    e.hpBar.group.position.set(e.x, e.cloudTopHeight + 0.6, e.z);
-    e.hpBar.group.scale.setScalar(Math.min(7.5, Math.max(3.2, e.visualDiameter * 0.32)) / 0.8);
+    e.hpBar.group.position.set(e.x, e.cloudTopHeight + 0.45, e.z);
+    e.hpBar.group.scale.setScalar(Math.min(5.6, Math.max(2.6, e.visualDiameter * 0.28)) / 0.8);
     e.hpBar.group.quaternion.copy(camera.quaternion);
     e.hpBar.fill.scale.x = Math.max(0.01, hpRatio);
     e.hpBar.fill.position.x = -0.38 * (1 - hpRatio);
@@ -1155,7 +1104,7 @@ export function updateEnemies(dt) {
       // moonlight and need no colour scaling — scaling them would
       // double-dim (lights AND colour). Only two things scale here:
       // (a) the rain PointsMaterial, dimmed by nightRain; (b) the
-      // daytime emissive lift on shield / lower layer / puffs, scaled
+      // daytime emissive lift on the cloud decks, scaled
       // to zero at full night. The emissive base is captured lazily on
       // the first frame (emissive is set once at spawn and never
       // mutated elsewhere), so the per-frame write is idempotent at
@@ -1177,12 +1126,13 @@ export function updateEnemies(dt) {
       continue;
     }
 
-    // --- Storm animation (round 16) ---
-    // Differential rotation: each layer turns counterclockwise
-    // (positive rotation.y) at its own rate — eyewall fastest, lower
-    // rainbands slowest — plus a subtle vertical undulation per layer.
-    // Rates are 0.065..0.20 rad/s, so rotation and shear are clearly
-    // visible over a 6-10 s clip without Catherine-wheel spin. The
+    // --- Storm animation ---
+    // Differential rotation: each deck turns counterclockwise
+    // (positive rotation.y) at its own rate — core/eyewall fastest
+    // (0.150 rad/s), mid bands 0.090, outer rainbands 0.050 — plus a
+    // subtle vertical undulation per deck, so rotation and inter-
+    // layer shear are clearly visible over a 6-10 s clip without
+    // Catherine-wheel spin. The
     // root group itself no longer rotates. Opacity/emissive for every
     // layer material is driven by the fadeMats loop above (clarity +
     // night), so nothing here touches material state.
@@ -1236,7 +1186,7 @@ export function updateEnemies(dt) {
   }
 
   // Storm mood: darkens as typhoons approach / multiply (lerped in game.js).
-  // The approach radius grows with the biggest live storm: a 14-unit storm
+  // The approach radius grows with the biggest live storm: a large storm
   // darkens the sky when its edge nears HK, not only when its centre does.
   const count = enemies.length;
   let mood = 0;
@@ -1301,7 +1251,7 @@ export function removeEnemy(index) {
   state.enemiesDissipated = (state.enemiesDissipated || 0) + 1;
   scene.remove(e.mesh);
   e.mesh.traverse(child => {
-    if (child.isInstancedMesh) child.dispose(); // instance buffers (round 16 puffs)
+    if (child.isInstancedMesh) child.dispose(); // instance buffers, if any
     if (child.material) {
       if (Array.isArray(child.material)) {
         child.material.forEach(m => { if (!sharedEnemyMats.has(m)) m.dispose(); });

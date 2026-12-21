@@ -205,7 +205,7 @@ function watchCombat(rawDt) {
       for (const e of _prevEnemyRefs) {
         if (!now.has(e) && shown < delta) {
           const p = _lastPos.get(e);
-          if (p) spawnImpactRing(p.x, 2.0, p.z, 0, 0, 0xffd54f);
+          if (p) spawnImpactRing(p.x, 0.9, p.z, 0, 0, 0xffd54f);
           shown++;
         }
       }
@@ -222,7 +222,7 @@ function watchCombat(rawDt) {
       if (prev !== undefined && e.hp < prev) {
         const dmg = Math.round(prev - e.hp);
         if (dmg > 0) {
-          _projV.set(e.x, 3.5, e.z).project(camera);
+          _projV.set(e.x, 2.2, e.z).project(camera);
           if (_projV.z < 1) {
             spawnFloater(
               (_projV.x * 0.5 + 0.5) * window.innerWidth,

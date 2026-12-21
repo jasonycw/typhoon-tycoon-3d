@@ -3,21 +3,22 @@ import { scene } from '../core/three-setup.js';
 import { state } from '../core/state.js';
 
 // ==================== VISUAL EFFECTS ====================
-// ROUND 16 effect scale contract (audit §9): effects are sized to the
-// STRUCTURE that fires them (footprint dia 1.6-2.4 u, turret 0.45 u),
-// not to the camera. Exact radii implemented here:
-//   laser core diameter 0.10-0.135 u (radius 0.05 + len*0.0001, capped
-//     0.0675 at max range), white-hot centre dia ~0.045-0.06, outer
-//     glow diameter 0.26 u. At the 120 u default camera (9.6 px/u) the
-//     core is ~1 px inside a ~2.5 px glow; at HK view (67 px/u) 7-9 px.
-//   muzzle flash peak radius 0.20 (core) / 0.28 (halo)
-//   laser impact flash peak radius 0.70, white core 0.40, impact ring
-//     final outer radius 0.83 (x scale argument)
-//   kill fireball peak radius 1.08, flash 0.66, shockwave is a thin
-//     fading ring only, final radius 2.4 x scale (kill: 2.4)
+// Effect scale contract: effects are sized to the STRUCTURE that
+// fires them (footprint ~1.4 u, turret 0.38 u, vertical x1.5), not to
+// the camera — but the laser stays readable, so its core only shrinks
+// slightly. Exact radii implemented here:
+//   laser core diameter 0.084-0.12 u (radius 0.042 + len*0.00008,
+//     capped 0.06 at max range), white-hot centre dia ~0.038-0.054,
+//     outer glow diameter 0.22 u.
+//   muzzle flash peak radius 0.13 (core) / 0.18 (halo)
+//   laser impact flash peak radius 0.52, white core 0.28, impact ring
+//     final outer radius 0.68 (x scale argument)
+//   kill fireball peak radius 0.86, flash 0.48, shockwave is a thin
+//     fading ring only, final radius 2.4 x scale (kill passes 0.8,
+//     so 1.92; repel passes range/2.4, stopping exactly at 45/55)
 //   freeze / repel effects use the same scale (towers.js): freeze core
-//     dia 0.09, repel pulse rings radius <= 0.54, repel wave ring final
-//     radius exactly the gameplay range.
+//     dia 0.076, repel pulse rings outer radius <= ~0.46, repel wave
+//     ring final radius exactly the gameplay range.
 // Beam colour/blending lessons from rounds 3-4 still apply: NORMAL-
 // blended saturated amber core (additive white washed out against the
 // white storm and pale sea), fog off, depthTest off, renderOrder
@@ -30,17 +31,17 @@ import { state } from '../core/state.js';
 // reuse module temps instead of allocating vectors.
 
 /** Laser turret head centre height — must match the mesh in towers.js. */
-export const LASER_HEAD_Y = 1.28;
+export const LASER_HEAD_Y = 0.82;
 
 const effectGeom = new THREE.SphereGeometry(1, 10, 8);
 const burstGeom = new THREE.SphereGeometry(1, 6, 5);
 const laserCoreGeom = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
 const laserGlowGeom = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
 const fireballGeom = new THREE.SphereGeometry(1, 14, 10);
-// Impact ring: torus centre radius 0.5, tube 0.05 -> outer 0.55 at
-// scale 1; updateEffects grows it to 1.5x, so final outer radius is
-// 0.83 x the caller's scale.
-const impactRingGeom = new THREE.TorusGeometry(0.5, 0.05, 8, 40);
+// Impact ring: torus centre radius 0.42, tube 0.04 -> outer 0.46 at
+// scale 1; updateEffects grows it to 1.48x, so final outer radius is
+// 0.68 x the caller's scale.
+const impactRingGeom = new THREE.TorusGeometry(0.42, 0.04, 8, 40);
 // Shockwave: flat unit ring, scaled directly to its radius in
 // updateEffects (final radius = 2.4 x caller scale). Two band widths:
 // the kill ring (scale ~1) needs a visible band; the repel wave
@@ -63,15 +64,15 @@ const _end = new THREE.Vector3();
 export function spawnEffect(x, y, z, color, duration) {
   const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, depthWrite: false });
   const mesh = new THREE.Mesh(effectGeom, mat);
-  mesh.scale.setScalar(0.10);
+  mesh.scale.setScalar(0.08);
   mesh.position.set(x, y, z);
   mesh.renderOrder = 20;
   scene.add(mesh);
-  effects.push({ mesh, mat, geom: effectGeom, life: duration, maxLife: duration, _baseScale: 0.10, _baseOpacity: 1 });
+  effects.push({ mesh, mat, geom: effectGeom, life: duration, maxLife: duration, _baseScale: 0.08, _baseOpacity: 1 });
 }
 
 /** Multi-particle burst flying outward from a point. Particle radius
- *  0.035 x sizeScale; speeds keep the cloud inside ~1 u of the origin
+ *  0.03 x sizeScale; speeds keep the cloud inside ~0.8 u of the origin
  *  over its 0.5 s life (structure scale, not a firework). */
 export function spawnBurst(x, y, z, color, count, sizeScale = 1) {
   const n = count || 8;
@@ -80,12 +81,12 @@ export function spawnBurst(x, y, z, color, count, sizeScale = 1) {
     const speed = 0.7 + Math.random() * 1.3;
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, depthWrite: false });
     const mesh = new THREE.Mesh(burstGeom, mat);
-    mesh.scale.setScalar(0.035 * sizeScale);
+    mesh.scale.setScalar(0.03 * sizeScale);
     mesh.position.set(x, y, z);
     mesh.renderOrder = 20;
     scene.add(mesh);
     effects.push({
-      mesh, mat, life: 0.5, maxLife: 0.5, geom: burstGeom, _baseScale: 0.035 * sizeScale,
+      mesh, mat, life: 0.5, maxLife: 0.5, geom: burstGeom, _baseScale: 0.03 * sizeScale,
       _vx: Math.cos(angle) * speed,
       _vz: Math.sin(angle) * speed,
       _vy: 0.5 + Math.random() * 0.9,
@@ -107,7 +108,7 @@ export function spawnShockwaveRing(x, y, z, color = 0xffab00, scale = 1) {
   const ring = new THREE.Mesh(geom, mat);
   ring.position.set(x, y, z);
   ring.rotation.x = -Math.PI / 2; // ring lies flat on the XZ plane
-  ring.scale.setScalar(0.35 * scale);
+  ring.scale.setScalar(0.30 * scale);
   ring.renderOrder = 19;
   scene.add(ring);
   effects.push({
@@ -116,43 +117,43 @@ export function spawnShockwaveRing(x, y, z, color = 0xffab00, scale = 1) {
   });
 }
 
-/** Kill explosion at structure scale: fireball peak radius 1.08,
- *  flash 0.66, thin shockwave ring to 2.4, sparks, debris, smoke.
- *  The caller (enemies.js) passes a legacy height; the rebuilt storm
- *  cloud top is 1.2-2.4 u (audit §10), so the blast is clamped into
- *  the cloud mass at y <= 1.35 instead of floating above it. */
+/** Kill explosion at structure scale: fireball peak radius 0.86,
+ *  flash 0.48, thin shockwave ring to 1.92, sparks, debris, smoke.
+ *  The caller (enemies.js) passes a legacy height; the blast is
+ *  clamped into the cloud mass at y <= 1.15 instead of floating
+ *  above it. */
 export function spawnExplosion(x, y, z, color = 0xff6d00) {
-  const cy = Math.min(y, 1.35);
+  const cy = Math.min(y, 1.15);
   const ballMat = new THREE.MeshBasicMaterial({ color: 0xffb300, transparent: true, opacity: 0.95, depthWrite: false, fog: false });
   const ball = new THREE.Mesh(fireballGeom, ballMat);
-  ball.scale.setScalar(0.45);
+  ball.scale.setScalar(0.36);
   ball.position.set(x, cy, z);
   ball.renderOrder = 20;
   scene.add(ball);
-  effects.push({ mesh: ball, mat: ballMat, life: 0.7, maxLife: 0.7, geom: fireballGeom, _fireball: true, _baseScale: 0.45, _baseOpacity: 0.95 });
+  effects.push({ mesh: ball, mat: ballMat, life: 0.7, maxLife: 0.7, geom: fireballGeom, _fireball: true, _baseScale: 0.36, _baseOpacity: 0.95 });
   const flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, fog: false });
   const flash = new THREE.Mesh(effectGeom, flashMat);
-  flash.scale.setScalar(0.30);
+  flash.scale.setScalar(0.24);
   flash.position.set(x, cy, z);
   flash.renderOrder = 21;
   scene.add(flash);
-  effects.push({ mesh: flash, mat: flashMat, life: 0.4, maxLife: 0.4, geom: effectGeom, _explosionFlash: true, _baseScale: 0.30, _baseOpacity: 0.95 });
-  spawnShockwaveRing(x, Math.max(0.25, cy - 0.6), z, 0xffd54f, 1);
-  spawnShockwaveRing(x, Math.max(0.2, cy - 0.7), z, 0xffffff, 0.6);
-  spawnBurst(x, cy, z, color, 14, 1.6);
-  spawnBurst(x, cy, z, 0xffd54f, 8, 1.4);
-  spawnBurst(x, cy, z, 0xffffff, 6, 1.2);
+  effects.push({ mesh: flash, mat: flashMat, life: 0.4, maxLife: 0.4, geom: effectGeom, _explosionFlash: true, _baseScale: 0.24, _baseOpacity: 0.95 });
+  spawnShockwaveRing(x, Math.max(0.20, cy - 0.5), z, 0xffd54f, 0.8);
+  spawnShockwaveRing(x, Math.max(0.16, cy - 0.6), z, 0xffffff, 0.5);
+  spawnBurst(x, cy, z, color, 12, 1.3);
+  spawnBurst(x, cy, z, 0xffd54f, 7, 1.15);
+  spawnBurst(x, cy, z, 0xffffff, 5, 1.0);
   // Debris: 7 tumbling dark chunks, structure-scale speeds.
   for (let i = 0; i < 7; i++) {
     const angle = Math.random() * Math.PI * 2;
     const speed = 0.7 + Math.random() * 1.2;
     const mat = new THREE.MeshBasicMaterial({ color: 0x37474f, transparent: true, opacity: 1 });
     const mesh = new THREE.Mesh(burstGeom, mat);
-    mesh.scale.setScalar(0.05);
+    mesh.scale.setScalar(0.04);
     mesh.position.set(x, cy, z);
     scene.add(mesh);
     effects.push({
-      mesh, mat, life: 0.7, maxLife: 0.7, geom: burstGeom, _baseScale: 0.05,
+      mesh, mat, life: 0.7, maxLife: 0.7, geom: burstGeom, _baseScale: 0.04,
       _vx: Math.cos(angle) * speed,
       _vz: Math.sin(angle) * speed,
       _vy: 1.0 + Math.random() * 1.2,
@@ -161,19 +162,19 @@ export function spawnExplosion(x, y, z, color = 0xff6d00) {
       _tumbleY: (Math.random() - 0.5) * 12
     });
   }
-  spawnSmoke(x, cy + 0.25, z, 8, 1.1);
+  spawnSmoke(x, cy + 0.20, z, 7, 0.95);
   state.shake = Math.min(0.9, state.shake + 0.45);
 }
 
-/** Smoke puffs that rise, expand and fade. Puff radius 0.08-0.16 x
+/** Smoke puffs that rise, expand and fade. Puff radius 0.06-0.12 x
  *  sizeScale, growing ~1.7x — chimney smoke at building scale. */
 export function spawnSmoke(x, y, z, count = 3, sizeScale = 1) {
   for (let i = 0; i < count; i++) {
-    const size = (0.08 + Math.random() * 0.08) * sizeScale;
+    const size = (0.06 + Math.random() * 0.06) * sizeScale;
     const mat = new THREE.MeshBasicMaterial({ color: 0x8a9296, transparent: true, opacity: 0.45, depthWrite: false });
     const mesh = new THREE.Mesh(smokeGeom, mat);
     mesh.scale.setScalar(size);
-    mesh.position.set(x + (Math.random() - 0.5) * 0.16, y + Math.random() * 0.1, z + (Math.random() - 0.5) * 0.16);
+    mesh.position.set(x + (Math.random() - 0.5) * 0.12, y + Math.random() * 0.08, z + (Math.random() - 0.5) * 0.12);
     scene.add(mesh);
     smokeParticles.push({
       mesh, mat, baseSize: size,
@@ -183,20 +184,20 @@ export function spawnSmoke(x, y, z, count = 3, sizeScale = 1) {
   }
 }
 
-/** Where a tower aims on a typhoon: inside the cloud mass. The rebuilt
- *  storm (audit §10) is a shallow cloud system, top 1.2-2.4 u, so the
- *  aim height is a bounded function of storm scale — 1.0 u for a small
- *  storm rising to 1.45 u at full size — never the old 2.3 + 1.2*scale
- *  (up to ~13 u, aimed at where the transparent tower used to be).
- *  Shared by fireLaser / freeze / repel (towers.js) and the muzzle. */
+/** Where a tower aims on a typhoon: inside the cloud mass, level with
+ *  the smaller structures (heads at 0.76-0.82 u). The aim height is a
+ *  bounded function of storm scale — 0.9 u for a small storm rising
+ *  to 1.25 u at full size. Shared by fireLaser / freeze / repel
+ *  (towers.js) and the muzzle. */
 export function laserAimY(target) {
   const s = target.mesh?.scale.x || 1;
-  return 1.0 + Math.min(0.45, Math.max(0, (s - 1) * 0.06));
+  return 0.9 + Math.min(0.35, Math.max(0, (s - 1) * 0.05));
 }
 
 /** Laser beam between two points: saturated amber core (NORMAL
  *  blending), white-hot centre, thin additive glow. Core diameter
- *  0.10-0.135 u, glow diameter 0.26 u — fired BY the 0.45 u turret.
+ *  0.084-0.12 u, glow diameter 0.22 u — fired BY the 0.38 u turret,
+ *  kept near its old thickness so the beam stays readable.
  *  fog off, depthTest off, renderOrder 19-21 (see header). */
 export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   _start.set(x1, y1, z1);
@@ -205,8 +206,8 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   const len = _dir.length();
   if (len < 0.1) return;
   const cols = color || 0xffeb3b;
-  const coreR = Math.min(0.0675, 0.05 + len * 0.0001);
-  const glowR = 0.13;
+  const coreR = Math.min(0.06, 0.042 + len * 0.00008);
+  const glowR = 0.11;
   const life = 0.45;
 
   const coreMat = new THREE.MeshBasicMaterial({
@@ -246,32 +247,32 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   effects.push({ mesh: glow, mat: glowMat, life, maxLife: life, geom: laserGlowGeom, _laserBeam: true, _baseOpacity: 0.40 });
 }
 
-/** Laser impact at the target point: amber flash (peak radius 0.70),
- *  white core (0.40), expanding ring (final outer radius 0.83) and
+/** Laser impact at the target point: amber flash (peak radius 0.52),
+ *  white core (0.28), expanding ring (final outer radius 0.68) and
  *  sparks. Amber/white so it contrasts against the white cloud;
  *  fog off + renderOrder 20/21 so the storm decks cannot overpaint it. */
 export function spawnLaserImpact(x, y, z, fromX, fromZ, color = 0xffeb3b) {
   const flashMat = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.95, fog: false, depthTest: false, depthWrite: false });
   const flash = new THREE.Mesh(effectGeom, flashMat);
-  flash.scale.setScalar(0.32);
+  flash.scale.setScalar(0.26);
   flash.position.set(x, y, z);
   flash.renderOrder = 20;
   scene.add(flash);
-  effects.push({ mesh: flash, mat: flashMat, life: 0.35, maxLife: 0.35, geom: effectGeom, _explosionFlash: true, _baseScale: 0.32, _baseOpacity: 0.95 });
+  effects.push({ mesh: flash, mat: flashMat, life: 0.35, maxLife: 0.35, geom: effectGeom, _explosionFlash: true, _baseScale: 0.26, _baseOpacity: 0.95 });
   const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, fog: false, depthTest: false, depthWrite: false });
   const core = new THREE.Mesh(effectGeom, coreMat);
-  core.scale.setScalar(0.18);
+  core.scale.setScalar(0.14);
   core.position.set(x, y, z);
   core.renderOrder = 21;
   scene.add(core);
-  effects.push({ mesh: core, mat: coreMat, life: 0.25, maxLife: 0.25, geom: effectGeom, _explosionFlash: true, _baseScale: 0.18, _baseOpacity: 0.95 });
+  effects.push({ mesh: core, mat: coreMat, life: 0.25, maxLife: 0.25, geom: effectGeom, _explosionFlash: true, _baseScale: 0.14, _baseOpacity: 0.95 });
   spawnImpactRing(x, y, z, fromX, fromZ, color, 1);
-  spawnBurst(x, y, z, 0xffeb3b, 10, 1.6);
-  spawnBurst(x, y, z, 0xffffff, 5, 1.3);
+  spawnBurst(x, y, z, 0xffeb3b, 9, 1.3);
+  spawnBurst(x, y, z, 0xffffff, 5, 1.05);
 }
 
 /** Expanding impact ring facing the firing tower. Final outer radius
- *  0.83 x `scale`. */
+ *  0.68 x `scale`. */
 export function spawnImpactRing(x, y, z, fromX, fromZ, color = 0xffeb3b, scale = 1) {
   const mat = new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: 0.9,
@@ -280,34 +281,34 @@ export function spawnImpactRing(x, y, z, fromX, fromZ, color = 0xffeb3b, scale =
   const ring = new THREE.Mesh(impactRingGeom, mat);
   ring.position.set(x, y, z);
   ring.lookAt(fromX, y, fromZ);
-  ring.scale.setScalar(0.55 * scale);
+  ring.scale.setScalar(0.50 * scale);
   ring.renderOrder = 20;
   scene.add(ring);
   effects.push({ mesh: ring, mat, life: 0.35, maxLife: 0.35, geom: impactRingGeom, _impactRing: true, _baseOpacity: 0.9, _impactScale: scale });
 }
 
-/** Muzzle flash at the barrel tip (head height LASER_HEAD_Y, tip 0.70
- *  ahead of the head centre): white core peak radius 0.20, amber halo
- *  peak 0.28 — the size of the turret, not of the platform. */
+/** Muzzle flash at the barrel tip (head height LASER_HEAD_Y, tip 0.56
+ *  ahead of the head centre): white core peak radius 0.13, amber halo
+ *  peak 0.18 — the size of the turret, not of the platform. */
 export function spawnLaserMuzzle(tower, target) {
   const dx = target.x - tower.wx;
   const dz = target.z - tower.wz;
   const dy = laserAimY(target) - LASER_HEAD_Y;
   const aimDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (aimDist <= 0.01) return;
-  const bx = tower.wx + 0.70 * dx / aimDist;
-  const by = LASER_HEAD_Y + 0.70 * dy / aimDist;
-  const bz = tower.wz + 0.70 * dz / aimDist;
+  const bx = tower.wx + 0.56 * dx / aimDist;
+  const by = LASER_HEAD_Y + 0.56 * dy / aimDist;
+  const bz = tower.wz + 0.56 * dz / aimDist;
   const haloMat = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.9, fog: false, depthWrite: false });
   const halo = new THREE.Mesh(effectGeom, haloMat);
-  halo.scale.setScalar(0.18);
+  halo.scale.setScalar(0.13);
   halo.position.set(bx, by, bz);
   halo.renderOrder = 20;
   scene.add(halo);
-  effects.push({ mesh: halo, mat: haloMat, life: 0.3, maxLife: 0.3, geom: effectGeom, _muzzleFlash: true, _baseScale: 0.18, _baseOpacity: 0.9 });
+  effects.push({ mesh: halo, mat: haloMat, life: 0.3, maxLife: 0.3, geom: effectGeom, _muzzleFlash: true, _baseScale: 0.095, _baseOpacity: 0.9 });
   const flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, fog: false, depthWrite: false });
   const flash = new THREE.Mesh(effectGeom, flashMat);
-  flash.scale.setScalar(0.13);
+  flash.scale.setScalar(0.095);
   flash.position.set(bx, by, bz);
   flash.renderOrder = 21;
   scene.add(flash);
@@ -370,22 +371,23 @@ export function updateEffects(dt) {
       e.mesh.rotation.z += e._spin * 0.7 * dt;
       e.mesh.scale.setScalar(0.9 + ratio * 0.3);
     } else if (e._fireball) {
-      // 0.45 -> peak radius 1.08 over its life, then fades.
-      e.mesh.scale.setScalar((e._baseScale ?? 0.45) * (1 + (1 - ratio) * 1.4));
+      // 0.36 -> peak radius 0.86 over its life, then fades.
+      e.mesh.scale.setScalar((e._baseScale ?? 0.36) * (1 + (1 - ratio) * 1.4));
     } else if (e._explosionFlash) {
-      // Peak 2.2x base: laser impact 0.32 -> 0.70, kill flash 0.30 -> 0.66.
-      e.mesh.scale.setScalar((e._baseScale ?? 0.3) * (1 + (1 - ratio) * 1.2));
+      // Peak 2x base: laser impact 0.26 -> 0.52, kill flash 0.24 -> 0.48.
+      e.mesh.scale.setScalar((e._baseScale ?? 0.24) * (1 + (1 - ratio) * 1.0));
     } else if (e._muzzleFlash) {
-      // Peak 1.55x base: core 0.13 -> 0.20, halo 0.18 -> 0.28.
-      e.mesh.scale.setScalar((e._baseScale ?? 0.13) * (1 + (1 - ratio) * 0.55));
+      // Peak 1.4x base: core 0.095 -> 0.13, halo 0.13 -> 0.18.
+      e.mesh.scale.setScalar((e._baseScale ?? 0.095) * (1 + (1 - ratio) * 0.4));
     } else if (e._shockwave) {
-      // Flat ring radius 0.35 -> exactly 2.4 (x caller scale).
-      const grow = (0.35 + (1 - ratio) * 2.05) * (e._shockScale ?? 1);
+      // Flat ring radius 0.30 -> exactly 2.4 (x caller scale): repel
+      // passes range/2.4, so it stops exactly at 45 / 55, never beyond.
+      const grow = (0.30 + (1 - ratio) * 2.10) * (e._shockScale ?? 1);
       e.mesh.scale.set(grow, grow, grow);
     } else if (e._impactRing) {
-      // Torus scale 0.55 -> 1.5 (x caller scale): outer radius
-      // 0.30 -> 0.83.
-      const grow = (0.55 + (1 - ratio) * 0.95) * (e._impactScale ?? 1);
+      // Torus scale 0.50 -> 1.48 (x caller scale): outer radius
+      // 0.23 -> 0.68.
+      const grow = (0.50 + (1 - ratio) * 0.98) * (e._impactScale ?? 1);
       e.mesh.scale.set(grow, grow, grow);
     } else if (e._burst) {
       e.mesh.position.x += e._vx * dt;
@@ -401,14 +403,14 @@ export function updateEffects(dt) {
       e.mesh.position.x += e._vx * dt;
       e.mesh.position.y += e._vy * dt;
       e.mesh.position.z += e._vz * dt;
-      // Pulse ring radius (torus centre 0.3 x grow): fast 0.17 -> 0.45,
-      // slow trailing ring 0.24 -> 0.54.
+      // Pulse ring outer radius (torus centre 0.24 + tube 0.028, x
+      // grow): fast 0.13 -> 0.36, slow trailing ring 0.19 -> 0.46.
       const grow = e._repelSlow
-        ? 0.8 + (1 - ratio) * 1.0
-        : 0.55 + (1 - ratio) * 0.95;
+        ? 0.7 + (1 - ratio) * 1.0
+        : 0.5 + (1 - ratio) * 0.85;
       e.mesh.scale.set(grow, grow, grow);
     } else if (!e._laserBeam) {
-      // Generic spawnEffect puff: peak 1.8x base (0.10 -> 0.18).
+      // Generic spawnEffect puff: peak 1.8x base (0.08 -> 0.14).
       e.mesh.scale.setScalar((e._baseScale ?? 1) * (1 + (1 - ratio) * 0.8));
     }
   }

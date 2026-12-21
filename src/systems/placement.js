@@ -201,7 +201,7 @@ export function placeStructure(wx, wz, type, opts = {}) {
     }
   }
 
-  spawnEffect(wx, yPos + 0.4, wz, cfg.color || 0xffffff, 0.5);
+  spawnEffect(wx, yPos + 0.3, wz, cfg.color || 0xffffff, 0.5);
   updatePower();
   playBuildSound();
   updateUI();
@@ -235,22 +235,21 @@ let rangeRing = null;
 let rangeRingTimer = 0;
 let rangeRingBaseOpacity = 0.55;
 
-/** ROUND 16 — ghost footprint follows the config radius exactly
- *  (disc radius = cfg.radius, outline band +-0.06 around it), matching
- *  the rebuilt structures' 1.6-2.4 u footprint diameters. The old
- *  round-8 minimum-screen-size scaling (48 px floor, 12x cap) blew the
- *  footprint up to a 10-20 u disc at the Region camera — a giant disc
- *  that lied about the structure's size and clipped into slopes
- *  (round 9). The floor is now 20 px with a hard 2x cap: at Region
- *  (~2.1 px/u) the ghost is at most ~7-10 px across and never more
- *  than twice its true footprint; at the default camera it is true
- *  size. The tower range ring is true gameplay radius and is never
- *  scaled. Land ghosts are still raised to the highest sampled
- *  terrain under the (now small) scaled footprint + clearance, and
- *  ghost materials skip the depth test (renderOrder 999) so terrain
- *  can never eat a sector of the ring. */
-const GHOST_MIN_PX = 20;
-const GHOST_MAX_SCALE = 2;
+/** Ghost footprint follows the config radius exactly (disc radius =
+ *  cfg.radius, outline band +-0.04 around it): that radius is the
+ *  placement/collision footprint, deliberately >= the smaller mesh
+ *  (~1.35-1.55 u across), so the ghost never promises a tighter fit
+ *  than the rules allow. Minimum-screen-size scaling is capped hard:
+ *  a 16 px floor with a 1.75x cap, so at the Region camera the ghost
+ *  stays a small marker and never balloons into a disc that lies
+ *  about the structure's size; at the default camera it is true size.
+ *  The tower range ring is the true gameplay radius (centred exactly
+ *  on cfg.range) and is never scaled. Land ghosts are raised to the
+ *  highest sampled terrain under the scaled footprint + clearance,
+ *  and ghost materials skip the depth test (renderOrder 999) so
+ *  terrain can never eat a sector of the ring. */
+const GHOST_MIN_PX = 16;
+const GHOST_MAX_SCALE = 1.75;
 /** Clearance above the highest terrain sampled under the ghost's
  *  scaled footprint (round 9): covers the coarse distant mesh's
  *  interpolation error vs analytic groundHeight (~0.2 u worst case
@@ -275,16 +274,16 @@ function rescalePreviewGhost() {
   if (dist <= 0) return;
   const pxPerUnit = window.innerHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   // Visual extent of the core: the outline ring's outer diameter.
-  const corePx = (2 * previewGhostRadius + 0.12) * pxPerUnit;
+  const corePx = (2 * previewGhostRadius + 0.08) * pxPerUnit;
   const s = Math.min(GHOST_MAX_SCALE, Math.max(1, GHOST_MIN_PX / corePx));
   for (const child of previewGhost.children) {
     if (child !== previewRangeRing) child.scale.setScalar(s);
   }
   // Conform the ghost's height to the scaled footprint: sample out to
-  // the outline ring's outer radius ((r + 0.06) * s). Land only: sea
+  // the outline ring's outer radius ((r + 0.04) * s). Land only: sea
   // ghosts sit on the flat y=0 water plane.
   if (previewGhost.userData.isLand) {
-    const extent = (previewGhostRadius + 0.06) * s;
+    const extent = (previewGhostRadius + 0.04) * s;
     previewGhost.position.y = ghostBaseHeight(previewGhost.position.x, previewGhost.position.z, extent);
   }
 }
@@ -301,22 +300,22 @@ function buildPreviewGhost(type) {
   // the depth test (renderOrder 999) so terrain can never occlude part
   // of it; the terrain-conforming raise in rescalePreviewGhost() keeps
   // it physically above the ground at close range.
-  // Footprint disc radius = cfg.radius exactly (the structure's real
+  // Footprint disc radius = cfg.radius exactly (the placement
   // footprint), translucent so the terrain/sea reads through it.
   const footprint = new THREE.Mesh(
     new THREE.CylinderGeometry(r, r, 0.05, 36),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false, depthTest: false })
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false, depthTest: false })
   );
   footprint.position.y = 0.10;
-  footprint.userData.baseOpacity = 0.45;
+  footprint.userData.baseOpacity = 0.35;
   footprint.renderOrder = 999;
   group.add(footprint);
 
-  // Outline ring centred on the config radius (band +-0.06). Its base
+  // Outline ring centred on the config radius (band +-0.04). Its base
   // opacity (0.9) is stored per child so updatePreview keeps the
   // outline stronger than the footprint fill.
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 0.06, r + 0.06, 48),
+    new THREE.RingGeometry(r - 0.04, r + 0.04, 48),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
   );
   ring.rotation.x = -Math.PI / 2;
@@ -326,10 +325,10 @@ function buildPreviewGhost(type) {
   group.add(ring);
 
   // Range ring for towers — thin band centred exactly on the gameplay
-  // range, never rescaled by the ghost's minimum-screen-size rule.
+  // range (e.g. repel 45), never rescaled by the screen-size rule.
   if (isTower && cfg.range) {
     const rr = new THREE.Mesh(
-      new THREE.RingGeometry(cfg.range - 0.08, cfg.range + 0.08, 96),
+      new THREE.RingGeometry(cfg.range - 0.05, cfg.range + 0.05, 96),
       new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
     );
     rr.rotation.x = -Math.PI / 2;
@@ -409,7 +408,7 @@ export function showRangeRing(wx, wz, range) {
   hideRangeRing();
   rangeRingBaseOpacity = 0.55;
   rangeRing = new THREE.Mesh(
-    new THREE.RingGeometry(range - 0.08, range + 0.08, 96),
+    new THREE.RingGeometry(range - 0.05, range + 0.05, 96),
     new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: rangeRingBaseOpacity, side: THREE.DoubleSide, depthWrite: false })
   );
   rangeRing.rotation.x = -Math.PI / 2;
