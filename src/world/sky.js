@@ -45,9 +45,13 @@ const SUN_COL = [new THREE.Color(0xffd9a8), new THREE.Color(0x8a93a8)]; // golde
 // ~(0.52, 0.62, 0.72) — a readable blue sea and coast line under
 // the round-19 moon column (peak add ~(0.26, 0.29, 0.34), column
 // retained, not a sun). Day colours untouched (clean sea passed).
+// Round 21: lifted again — round 20's sea still read black outside
+// the moon column. Linear deep (0.023,0.072,0.162) -> (0.040,0.122,
+// 0.262), i.e. displayed ~RGB(10,31,67): dark blue, clearly readable
+// against the land, moon column unchanged on top of it.
 const WATER_NIGHT = {
-  deep: new THREE.Color(0x2a4c70), shallow: new THREE.Color(0x33708e),
-  sky: new THREE.Color(0x5f7fae), foam: new THREE.Color(0xbcccdc)
+  deep: new THREE.Color(0x38628c), shallow: new THREE.Color(0x41809f),
+  sky: new THREE.Color(0x6f90bc), foam: new THREE.Color(0xc6d8e6)
 };
 // Storm target at full night (round 20): the plain WATER_STORM set
 // is near-black in linear terms, so storm + night used to crush
@@ -55,8 +59,9 @@ const WATER_NIGHT = {
 // storm target toward this greyer, darker-than-clear-night set by
 // nightF; at nightF = 0 the storm sea is exactly as before.
 const WATER_STORM_NIGHT = {
-  deep: new THREE.Color(0x223f5c), shallow: new THREE.Color(0x2c607e),
-  sky: new THREE.Color(0x4f6c8e), foam: new THREE.Color(0xa9bcca)
+  // Round 21: same lift, kept darker/greyer than clear night.
+  deep: new THREE.Color(0x2e5173), shallow: new THREE.Color(0x386f8c),
+  sky: new THREE.Color(0x5d7d9e), foam: new THREE.Color(0xb4c8d6)
 };
 const WATER_STORM = {
   deep: new THREE.Color(0x0a1c28), shallow: new THREE.Color(0x1d5f6e),
@@ -1358,17 +1363,17 @@ function applyLighting() {
   // at full night — storm + night stays moonlit-playable without
   // flooding the clear night.
   sunLight.position.copy(_env.sunDir).multiplyScalar(40);
-  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.50 - 0.16 * nightF);
+  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.50 - 0.08 * nightF); // round 21 night floor 0.34 -> 0.42
   sunLight.color.copy(lerpColor(_env.sunColor, SUN_COL[1], t, _tmpColor));
 
   // --- hemisphere + ambient (floors keep night readable) ---
   // Round 18: floors 0.50/0.38 -> 0.55/0.42 and storm colour
   // darkening softened (t*0.6 -> t*0.45): with the lifted night
   // palette colours in seasons.js, storm+night stays moonlit.
-  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.55 - 0.17 * nightF);
+  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.55 - 0.09 * nightF); // round 21 night floor 0.38 -> 0.46
   hemiLight.color.copy(lerpColor(_env.hemiSky, _tmpColor2.setHex(0x39465c), t * 0.45, _tmpColor));
   hemiLight.groundColor.copy(lerpColor(_env.hemiGround, _tmpColor2.setHex(0x1c2820), t * 0.45, _tmpColor));
-  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.42 - 0.18 * nightF);
+  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.42 - 0.12 * nightF); // round 21 night floor 0.24 -> 0.30
   ambientLight.color.copy(_env.ambientColor);
 
   // --- sky dome: season/day base, storm-darkened; disc = sun by day, moon at night ---

@@ -62,7 +62,7 @@ export function initNightLights() {
   if (_glowTex) return;
   _glowTex = makeGlowTexture();
   _poolMat = new THREE.MeshBasicMaterial({
-    map: _glowTex, color: 0xffbe5c, transparent: true, opacity: 0,
+    map: _glowTex, color: 0xffb84d, transparent: true, opacity: 0, // round 21: warmer pool (was 0xffbe5c)
     depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
   });
 }
@@ -81,7 +81,7 @@ function ensureNightMarkers(s) {
   const sprite = new THREE.Sprite(spriteMat);
   sprite.name = 'nightMarker';
   sprite.position.set(0, centerY + 0.35, 0);
-  sprite.scale.setScalar(0.32); // round 20: visible point, not a ball (was 0.27)
+  sprite.scale.setScalar(0.38); // round 21: 0.32 -> 0.38, visible point not a ball
   sprite.renderOrder = 5;
   s.mesh.add(sprite);
   _markerMats.push(spriteMat);
@@ -91,7 +91,7 @@ function ensureNightMarkers(s) {
   pool.rotation.x = -Math.PI / 2;
   // Sea towers: just above the deck (top 0.20). Land: on the ground.
   pool.position.y = SEA_BUILT.has(s.type) ? 0.22 : 0.05;
-  pool.scale.setScalar(radius * 0.72); // round 20: was 0.62
+  pool.scale.setScalar(radius * 0.85); // round 21: 0.72x -> 0.85x footprint
   pool.renderOrder = 4;
   s.mesh.add(pool);
 
@@ -123,7 +123,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.34;
-  _poolMat.opacity = nightF * 0.14;
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.6);
+  for (const m of _markerMats) m.opacity = nightF * 0.45; // round 21: was 0.34
+  _poolMat.opacity = nightF * 0.20; // round 21: was 0.14
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 2.4); // round 21: windows x2.6 -> x3.4 at full night
 }

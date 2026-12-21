@@ -1127,8 +1127,10 @@ export function createMap(scene) {
   // silently no-ops and the terrain just gets full fog again.
   // ROUND 18 — albedo floor via emissiveMap: the same satellite
   // texture is bound as emissiveMap with a cool moonlight tint, and
-  // seasons.js drives emissiveIntensity (0.05 day -> 0.20 full
-  // night, only once emissiveMap exists). Root cause it fixes:
+  // seasons.js drives emissiveIntensity (0.05 day -> 0.16 full
+  // night as of round 21; round 19: 0.20, round 20: 0.09 — only
+  // once emissiveMap exists). Tint 0x93aacd is unchanged in round
+  // 21 so the day floor (0.05) is bit-identical. Root cause it fixes:
   // night terrain stayed near-black through two rounds of light
   // increases because the hemi/ambient COLOURS were near-black in
   // linear space (0x2a3a5c = 0.023/0.045/0.110) and the moon is

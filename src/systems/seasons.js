@@ -137,17 +137,22 @@ const NIGHT = {
   // deep-blue night sky rather than black; hemi/ambient/moon feed
   // standard materials and are cut in linear terms vs round 18
   // (hemiSky green 0.14 -> 0.09, ambient green 0.19 -> 0.12).
-  skyTop: new THREE.Color(0x1d3460), skyHor: new THREE.Color(0x3d5a86),
-  fog: new THREE.Color(0x1e3049), hemiSky: new THREE.Color(0x42557c),
-  hemiGround: new THREE.Color(0x1a2a30), ambient: new THREE.Color(0x4d6188),
-  moon: new THREE.Color(0xa9c2e8), moonDisc: new THREE.Color(0xe8eefc),
+  // Round 21 midpoint: round 20 overshot dark (terrain near-black,
+  // south islands black discs, sea black outside the moon column).
+  // Palette lifted part-way back toward round 19 but kept bluer
+  // (green channel held down relative to blue), so the lift reads
+  // as moonlight, not returning daylight green.
+  skyTop: new THREE.Color(0x24406e), skyHor: new THREE.Color(0x476894),
+  fog: new THREE.Color(0x2a425f), hemiSky: new THREE.Color(0x51688f),
+  hemiGround: new THREE.Color(0x243a3e), ambient: new THREE.Color(0x5c739e),
+  moon: new THREE.Color(0xb4cbf0), moonDisc: new THREE.Color(0xe8eefc),
   // Terrain diffuse tint at full night (see the tint block in
   // updateSeasons): multiplies the satellite map in linear space
   // (~0.13 / 0.25 / 0.69), cutting the green channel hardest so
   // vegetation goes blue-teal under moonlight instead of staying
   // daytime green. It also tames the fixed warm fill light
   // (three-setup.js, not ours to dim) on the terrain.
-  terrain: new THREE.Color(0x6688d8)
+  terrain: new THREE.Color(0x82a4e2) // round 21: was 0x6688d8 (linear G 0.25 -> 0.38, B still dominant)
 };
 const DAY = {
   hemiGround: new THREE.Color(0x3d5a3a), ambient: new THREE.Color(0x8899bb)
@@ -319,12 +324,12 @@ export function initSeasons(scene) {
   geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
   const sprite = makeGlowSprite();
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: 0xffd27a, size: 0.20, sizeAttenuation: true, map: sprite,
+    color: 0xffc95e, size: 0.30, sizeAttenuation: true, map: sprite, // round 21: was 0xffd27a / 0.20 u (faint specks)
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: 0xffbe55, size: 0.48, sizeAttenuation: true, map: sprite,
+    color: 0xffa63d, size: 0.72, sizeAttenuation: true, map: sprite, // round 21: was 0xffbe55 / 0.48 u; warmer, still << round-17 balls (0.45/1.6)
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
@@ -460,14 +465,17 @@ export function updateSeasons(dt) {
   // sits dark blue-teal; readability comes from the lifted sea,
   // coast foam and warm city lights, not from flooding the map.
   // Every line still hits its exact old day value at dayF = 1.
+  // Round 21: moon 0.68 -> 0.84, hemi 0.58 -> 0.70, ambient
+  // 0.34 -> 0.43 (round 19 was 0.95 / 0.80 / 0.50). Day values
+  // at dayF = 1 are exact: sun 2.4*sunI, hemi 0.85, ambient 0.35.
   _env.sunIntensity = sunUp
-    ? 0.68 + (2.4 * _cur.sunI - 0.68) * dayF
-    : 0.68;
+    ? 0.84 + (2.4 * _cur.sunI - 0.84) * dayF
+    : 0.84;
   _env.sunColor.copy(NIGHT.moon).lerp(_cur.sun, dayF);
-  _env.hemiIntensity = 0.58 + (0.85 - 0.58) * dayF;
+  _env.hemiIntensity = 0.70 + (0.85 - 0.70) * dayF;
   _env.hemiSky.copy(NIGHT.hemiSky).lerp(_cur.hemiSky, dayF);
   _env.hemiGround.copy(NIGHT.hemiGround).lerp(DAY.hemiGround, dayF);
-  _env.ambientIntensity = 0.34 + 0.01 * dayF; // day env 0.35, as before (sky.js floor lifts it)
+  _env.ambientIntensity = 0.43 - 0.08 * dayF; // night 0.43, day env 0.35 as before (sky.js floor lifts day)
   _env.ambientColor.copy(NIGHT.ambient).lerp(DAY.ambient, dayF);
 
   // Sky + fog: night palette -> season palette by dayF, then dusk warmth.
@@ -546,7 +554,7 @@ export function updateSeasons(dt) {
     // Day stays 0.05. Guarded on emissiveMap existing so the
     // pre-load / failed-load terrain never glows flat.
     if (terrain.material.emissiveMap) {
-      terrain.material.emissiveIntensity = 0.05 + nightF * 0.04;
+      terrain.material.emissiveIntensity = 0.05 + nightF * 0.11; // round 21: full-night 0.09 -> 0.16 (round 19: 0.20); day 0.05
     }
   }
 
@@ -558,7 +566,7 @@ export function updateSeasons(dt) {
   // 0.48 u at 0.14, both warmer. Still points with a soft glow,
   // not the round-17 balls (0.45 / 1.6 u).
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 1.0;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.14;
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.22; // round 21: was 0.14
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);
