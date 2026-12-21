@@ -33,8 +33,8 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // InstancedMesh Box3 is the aggregate extent, not one instance):
 //   HK block footprint 0.065-0.115 u, total height 0.075-0.265 u
 //     (few harbour-centre towers 0.24-0.32 u); ICC 0.60 u on a
-//     0.17x0.126 u rectangular shaft / 0.29 u podium, IFC 0.52 u
-//     on 0.16x0.125 / 0.27 u (round 25; readability exception).
+//     0.23x0.184 u rectangular shaft / 0.33 u podium, IFC 0.52 u
+//     on 0.21x0.172 / 0.30 u (round 26; readability exception).
 //   Regional block footprint 0.05-0.11 u, height 0.011-0.083 u.
 //   Taipei 101 podium 0.06 u, shaft ~0.033 u, total 0.21 u.
 //   Village cluster 0.08-0.16 u across; core height <=0.019 u,
@@ -147,6 +147,20 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // irregular cool-pavement edge. Hills gain baked NW hillshade
 // + a cheap speckle map on the existing drape. Safe mode and
 // budgets untouched; landmark draw calls drop (10 segs -> 1).
+// ROUND 26 (live HK: ICC silver tapered lighthouse, IFC small
+// lattice tower, tan shoreline strip, smooth hills): at HK range
+// the landmarks are ~25 px wide, so 16 pale-mullioned bays x 139
+// floor bands mip-averaged to silver/lattice whatever the pane
+// colour. Glass is now BOLD: 6 bays x ~30 bands, dark mullions
+// on ICC, no white highlight strip, low specular wash; shafts
+// wider and far less tapered (ICC 0.23 u -> 0.78, IFC 0.21 ->
+// 0.72) with taller/wider stepped crowns, thicker IFC fins/bands/
+// mast, stronger baked face-value steps. Apron reaches 0.16 u
+// seaward (over the tan waterline, above the water sheet) and
+// 0.60 u inland, denser + higher lift so terrain cannot poke
+// through, cooler/darker throughout. Hill drape alpha/hillshade/
+// speckle contrast up on the SAME geometry. Safe mode, counts
+// and draw calls unchanged.
 export const sceneryGroup = new THREE.Group();
 sceneryGroup.name = 'asset-scenery';
 scene.add(sceneryGroup);
@@ -438,34 +452,35 @@ const facadeAtlas = canvasTex(768, 256, (ctx) => {
 });
 facadeAtlas.wrapS = facadeAtlas.wrapT = THREE.ClampToEdgeWrapping;
 
-// Round 22 dedicated landmark glass: 12 bays x 12 floors of
-// saturated glass with pale mullions and wrapped diagonal sheen,
-// plus a matching lit-window emissive. ICC = deep teal-blue,
-// IFC = silvery blue-grey; the texture carries the colour (white
-// material tint, low metalness) so neither renders as a black or
-// grey lighthouse shaft.
+// Round 22 dedicated landmark glass, round 26 BOLD tile: 6 bays
+// x 8 floors of large panes. The round-25 12x12 tile repeated
+// 1.3 x ~11.5 put ~16 pale mullions and 139 floor lines across a
+// ~25 px shaft — mip averaging turned ICC silver and IFC into a
+// lattice regardless of pane colour. Now ~6 bays x ~30 bands at
+// HK range, mullions dark on ICC (pale only on IFC, its silver
+// fin identity), no white highlight strip. ICC = deep teal,
+// IFC = silvery blue-grey; low metalness/roughness wash.
 function makeTowerGlass(glass, mullion, sheen) {
   const lit = [];
-  for (let i = 0; i < 144; i++) lit.push(Math.random());
+  for (let i = 0; i < 48; i++) lit.push(Math.random());
   const diffuse = canvasTex(256, 256, (ctx) => {
     ctx.fillStyle = glass[0]; ctx.fillRect(0, 0, 256, 256);
-    const cell = 256 / 12;
-    for (let fy = 0; fy < 12; fy++) {
-      for (let bx = 0; bx < 12; bx++) {
-        const r = lit[fy * 12 + bx];
-        ctx.fillStyle = r > 0.9 ? sheen : glass[Math.floor(r * 61) % glass.length];
-        ctx.fillRect(bx * cell + 1, fy * cell + 1, cell - 2, cell - 2);
-        ctx.fillStyle = 'rgba(255,255,255,0.13)';
-        ctx.fillRect(bx * cell + 1, fy * cell + 1, cell - 2, 3);
+    const cw = 256 / 6, ch = 256 / 8;
+    for (let fy = 0; fy < 8; fy++) {
+      for (let bx = 0; bx < 6; bx++) {
+        const r = lit[fy * 6 + bx];
+        ctx.fillStyle = r > 0.92 ? sheen : glass[Math.floor(r * 61) % glass.length];
+        ctx.fillRect(bx * cw + 2, fy * ch + 2, cw - 4, ch - 4);
       }
     }
     ctx.fillStyle = mullion;
-    for (let bx = 0; bx <= 12; bx++) ctx.fillRect(bx * cell - 1, 0, 2, 256);
-    ctx.fillStyle = 'rgba(230,242,248,0.35)';
-    for (let fy = 0; fy <= 12; fy++) ctx.fillRect(0, fy * cell - 1, 256, 1);
+    for (let bx = 0; bx <= 6; bx++) ctx.fillRect(bx * cw - 2, 0, 4, 256);
+    ctx.save(); ctx.globalAlpha = 0.55;
+    for (let fy = 0; fy <= 8; fy++) ctx.fillRect(0, fy * ch - 1, 256, 3);
+    ctx.restore();
     // Diagonal sheen bands, drawn wrapped so the tile seams hide.
     ctx.save();
-    ctx.globalAlpha = 0.10;
+    ctx.globalAlpha = 0.05;
     ctx.fillStyle = '#ffffff';
     for (const ox of [-256, 0, 256]) {
       ctx.beginPath();
@@ -477,26 +492,26 @@ function makeTowerGlass(glass, mullion, sheen) {
   });
   const emissive = canvasTex(256, 256, (ctx) => {
     ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, 256, 256);
-    const cell = 256 / 12;
-    for (let fy = 0; fy < 12; fy++) {
-      for (let bx = 0; bx < 12; bx++) {
-        const r = lit[fy * 12 + bx];
+    const cw = 256 / 6, ch = 256 / 8;
+    for (let fy = 0; fy < 8; fy++) {
+      for (let bx = 0; bx < 6; bx++) {
+        const r = lit[fy * 6 + bx];
         if (r >= 0.4) continue;
         ctx.fillStyle = r < 0.28 ? '#ffd98a' : '#cfe8f4';
-        ctx.fillRect(bx * cell + 2, fy * cell + 2, cell - 4, cell - 4);
+        ctx.fillRect(bx * cw + 4, fy * ch + 4, cw - 8, ch - 8);
       }
     }
   });
   return { diffuse, emissive };
 }
-// Round 25: deeper, higher-contrast panes. ICC saturated teal
-// (dark enough to separate from sky/hills with shadows off),
-// IFC silvery but with mid blue-grey panes so it is not a pale
-// blank shaft; pale mullions stay the bright accent on both.
+// Round 26: ICC deep saturated teal with DARK teal mullions (the
+// pale mullions were the silver read); IFC silvery blue-grey
+// panes with pale silver mullions/fins — the two identities are
+// now opposite in both pane value and frame value.
 const iccGlass = makeTowerGlass(
-  ['#1d5a7a', '#26708f', '#174c6b', '#2f82a3', '#205f80', '#123f5c'], '#d7e9f0', '#7fb8d2');
+  ['#0f4d66', '#14607c', '#0b4258', '#1a6d89', '#12566f', '#08384e'], '#0a3040', '#2a7d9c');
 const ifcGlass = makeTowerGlass(
-  ['#5f8296', '#7d9fb2', '#4e7086', '#93b4c4', '#6c8fa3', '#426276'], '#f0f5f7', '#bcd4e0');
+  ['#6f93a6', '#87a9ba', '#5d8196', '#9db8c6', '#779cae', '#4f7288'], '#e9f1f4', '#c3d9e4');
 const podiumTex = canvasTex(256, 64, (ctx) => {
   ctx.fillStyle = '#7c838a'; ctx.fillRect(0, 0, 256, 64); // round 22: cool concrete, not tan
   for (let bx = 0; bx < 8; bx++) {
@@ -541,12 +556,12 @@ const canopyTex = canvasTex(128, 128, (ctx) => {
 // ~0.55 u) so slopes have texture at HK range instead of smooth
 // mound shading. One extra sample on an existing drape only.
 const hillTex = canvasTex(128, 128, (ctx) => {
-  ctx.fillStyle = '#e4e4e4'; ctx.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 2600; i++) {
+  ctx.fillStyle = '#d8d8d8'; ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 3400; i++) { // round 26: stronger clump contrast
     const r = Math.random();
-    ctx.fillStyle = r < 0.45 ? 'rgba(52,52,52,0.42)'
-      : r < 0.8 ? 'rgba(120,120,120,0.36)' : 'rgba(255,255,255,0.34)';
-    const s = 2 + Math.random() * 5;
+    ctx.fillStyle = r < 0.45 ? 'rgba(28,28,28,0.55)'
+      : r < 0.8 ? 'rgba(105,105,105,0.42)' : 'rgba(255,255,255,0.45)';
+    const s = 2 + Math.random() * 6;
     ctx.fillRect(Math.random() * 128, Math.random() * 128, s, s * 0.8);
   }
 });
@@ -794,39 +809,41 @@ function shoreWestKowloon(z) {
 }
 
 // Dark paved promenade apron along both harbour shores (round
-// 22, widened round 25): the 0.2 u ribbon left the tan satellite
-// waterline visible seaward of it and waterfront rows 2-3
-// standing on tan inland of it — one tan strip along both
-// shores. Now a terrain-conforming ribbon from a dark seawall
-// row 0.055 u over the waterline (reclaimed quay edge, covers
-// the beach smear) to ~0.44 u inland under rows 1-2, cool
-// blue-grey pavement throughout (no warm tones), two noise
-// octaves of value breakup, and a noise-jittered inland edge so
-// it never ends in a straight strip. Satellite carries the rest.
+// 22, widened rounds 25-26): live round 25 still showed a tan
+// shoreline strip — the seaward row sat at y ~0.051, under the
+// water sheet / below the tan waterline smear, and the coarse
+// ribbon (0.15 u pts, 0.006 lift) let terrain poke through
+// between vertices. Now: 0.16 u seaward with a quay-deck y floor
+// above the water sheet, 0.60 u inland under all three
+// waterfront rows, 0.10 u pts, 0.014 lift, cooler/darker tones,
+// noise-jittered inland edge. Same single draw call.
 function placeWaterfrontApron() {
   const pos = [], col = [], idx = [];
-  const seawall = new THREE.Color(0x39454c); // dark wet seawall at the waterline
-  const edge = new THREE.Color(0x76828a); // quay edge (cool, not pale tan)
-  const pave = new THREE.Color(0x4c565e); // asphalt promenade
-  const inner = new THREE.Color(0x5d686e); // concrete under tower rows 1-2
-  const fade = new THREE.Color(0x6b767c); // inland blend toward satellite grey
+  const seawall = new THREE.Color(0x2f3d44); // dark wet seawall at the waterline
+  const edge = new THREE.Color(0x54646c); // quay edge (cool, not pale tan)
+  const pave = new THREE.Color(0x424e56); // asphalt promenade
+  const inner = new THREE.Color(0x4f5b61); // concrete under tower rows 1-3
+  const fade = new THREE.Color(0x59646a); // inland blend toward satellite grey
   const c = new THREE.Color();
   const ribbon = (pts, inland) => {
     // pts: shoreline points; inland: unit-ish [dx, dz] direction.
-    const rows = [[-0.055, seawall], [-0.01, edge], [0.08, pave], [0.24, inner], [0.44, fade]];
+    // [offset, tone, minY]: seaward rows floor above the water
+    // sheet so the quay deck covers the tan waterline smear.
+    const rows = [[-0.16, seawall, 0.062], [-0.07, seawall, 0.070], [0.0, edge, 0.078],
+      [0.09, pave, 0], [0.24, inner, 0], [0.42, inner, 0], [0.60, fade, 0]];
     const base = pos.length / 3;
     pts.forEach(([px, pz], i) => {
-      rows.forEach(([off, tone], r) => {
+      rows.forEach(([off, tone, minY], r) => {
         // Inland edge wanders with noise; inner rows barely move.
         const wander = r === rows.length - 1
-          ? (clusterNoise(px, pz, 0.55) - 0.5) * 0.16
+          ? (clusterNoise(px, pz, 0.55) - 0.5) * 0.22
           : (clusterNoise(px + 7.3, pz - 3.1, 0.4) - 0.5) * 0.02;
         const o = off + wander;
         const x = px + inland[0] * o, z = pz + inland[1] * o;
-        pos.push(x, Math.max(groundY(x, z), 0.045) + 0.006, z);
-        const jitter = 0.84
-          + clusterNoise(x, z, 0.35) * 0.20
-          + clusterNoise(x - 11.7, z + 5.9, 0.11) * 0.12;
+        pos.push(x, Math.max(groundY(x, z) + 0.014, minY), z);
+        const jitter = 0.88
+          + clusterNoise(x, z, 0.35) * 0.16
+          + clusterNoise(x - 11.7, z + 5.9, 0.11) * 0.08;
         c.copy(tone).multiplyScalar(jitter);
         col.push(c.r, c.g, c.b);
       });
@@ -838,9 +855,9 @@ function placeWaterfrontApron() {
     });
   };
   const hkPts = [], klPts = [], wkPts = [];
-  for (let x = -3.6; x <= 5.8; x += 0.15) { const z = shoreHK(x); if (z !== null) hkPts.push([x, z]); }
-  for (let x = -2.8; x <= 3.4; x += 0.15) { const z = shoreKowloon(x); if (z !== null) klPts.push([x, z]); }
-  for (let z = -3.6; z <= -0.7; z += 0.15) { const x = shoreWestKowloon(z); if (x !== null) wkPts.push([x, z]); }
+  for (let x = -3.6; x <= 5.8; x += 0.10) { const z = shoreHK(x); if (z !== null) hkPts.push([x, z]); }
+  for (let x = -2.8; x <= 3.4; x += 0.10) { const z = shoreKowloon(x); if (z !== null) klPts.push([x, z]); }
+  for (let z = -3.6; z <= -0.7; z += 0.10) { const x = shoreWestKowloon(z); if (x !== null) wkPts.push([x, z]); }
   ribbon(hkPts, [0, 1]);
   ribbon(klPts, [0, -1]);
   ribbon(wkPts, [1, 0]);
@@ -851,7 +868,7 @@ function placeWaterfrontApron() {
   geom.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 0.95, metalness: 0,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
   });
   const mesh = new THREE.Mesh(geom, mat);
   mesh.name = 'asset-harbour-promenade';
@@ -1090,16 +1107,17 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
   const shaftH = totalH - crownH - podiumH;
   mat.map = glass.diffuse.clone();
   mat.map.needsUpdate = true;
-  // Real counts once: bays across one face / 12-bay tile,
-  // shaft floors (800 m/u, 3 m/floor) / 12-floor tile.
-  mat.map.repeat.set(opts.facadeRepeatX ?? 1.3, (shaftH * 800) / 3 / 12);
+  // Bold counts once (round 26): ~6 bays x ~30 floor bands per
+  // face at HK range — real floor counts mip-average to lattice.
+  mat.map.repeat.set(opts.facadeRepeatX ?? 1.0,
+    opts.facadeRepeatY ?? (shaftH * 800) / 3 / 12);
   mat.emissiveMap = glass.emissive.clone();
   mat.emissiveMap.needsUpdate = true;
   mat.emissiveMap.repeat.copy(mat.map.repeat);
   // Podium: wide low rectangular base block (Elements / IFC mall
   // massing), so the tower rises from a city block, not a point.
   const podiumW = baseW * (opts.podiumScale ?? 1.7);
-  const podiumD = baseW * depthRatio * 1.9;
+  const podiumD = baseW * depthRatio * 1.55; // round 26: wider shaft, podium stays in its plaza
   const podium = new THREE.Mesh(
     new THREE.BoxGeometry(podiumW, podiumH, podiumD),
     new THREE.MeshStandardMaterial({ color: 0x8f9aa0, roughness: 0.85, map: podiumTex }));
@@ -1116,9 +1134,11 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
   // baked value step between faces.
   const faces = [
     { shade: 1.0, corner: (hw, hd) => [[-hw, hd], [hw, hd]] }, // +z
-    { shade: 0.90, corner: (hw, hd) => [[hw, hd], [hw, -hd]] }, // +x
-    { shade: 0.79, corner: (hw, hd) => [[hw, -hd], [-hw, -hd]] }, // -z
-    { shade: 0.86, corner: (hw, hd) => [[-hw, -hd], [-hw, hd]] } // -x
+    { shade: 0.80, corner: (hw, hd) => [[hw, hd], [hw, -hd]] }, // +x
+    { shade: 0.66, corner: (hw, hd) => [[hw, -hd], [-hw, -hd]] }, // -z
+    { shade: 0.76, corner: (hw, hd) => [[-hw, -hd], [-hw, hd]] } // -x
+    // round 26: stronger face-value steps — rectangular form must
+    // read at ~25 px with shadows off, not shade like a cone.
   ];
   const pos = [], uv = [], col = [];
   const vert = (x, y, z, u, v, shade) => {
@@ -1162,8 +1182,8 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
     // rectangular taper (separate x/z tilts) + two slim band
     // rings, so the shaft reads finned, not ICC's plain taper.
     const finMat = new THREE.MeshStandardMaterial({
-      color: 0xe2edf2, roughness: 0.35, metalness: 0.12,
-      emissive: 0x9fc0d4, emissiveIntensity: 0.12
+      color: 0xf2f7f9, roughness: 0.35, metalness: 0.12,
+      emissive: 0x9fc0d4, emissiveIntensity: 0.18 // round 26: fins must survive at HK range
     });
     const tiltZ = Math.atan2((baseW - widthAt(1)) / 2, shaftH);
     const tiltX = Math.atan2((depthAt(0) - depthAt(1)) / 2, shaftH);
@@ -1171,7 +1191,7 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
     const midHD = (depthAt(0) + depthAt(1)) / 4;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.008, shaftH * 1.01, 0.008), finMat);
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.015, shaftH * 1.01, 0.015), finMat); // round 26: 0.008 fins were sub-pixel
         fin.position.set(sx * midHW, podiumH + shaftH / 2, sz * midHD);
         fin.rotation.z = sx * tiltZ;
         fin.rotation.x = -sz * tiltX;
@@ -1180,7 +1200,7 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
     }
     for (const f of [0.34, 0.67]) {
       const band = new THREE.Mesh(
-        new THREE.BoxGeometry(widthAt(f) + 0.006, 0.006, depthAt(f) + 0.006), finMat);
+        new THREE.BoxGeometry(widthAt(f) + 0.014, 0.011, depthAt(f) + 0.014), finMat); // round 26: readable band rings
       band.position.y = podiumH + shaftH * f;
       g.add(band);
     }
@@ -1209,13 +1229,13 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
   const crownGlassMat = mat.clone();
   crownGlassMat.map = glass.diffuse.clone();
   crownGlassMat.map.needsUpdate = true;
-  crownGlassMat.map.repeat.set(opts.facadeRepeatX ?? 1.3, 1);
+  crownGlassMat.map.repeat.set(opts.facadeRepeatX ?? 1.0, 0.8);
   crownGlassMat.emissiveMap = glass.emissive.clone();
   crownGlassMat.emissiveMap.needsUpdate = true;
   crownGlassMat.emissiveMap.repeat.copy(crownGlassMat.map.repeat);
   glowMats.push(crownGlassMat); // night window glow follows the shaft
   const steps = opts.crownSteps ?? [[1.0, 0.6], [0.85, 0.4]];
-  const capFrac = opts.mast ? 0.72 : 1; // mast carries the rest (IFC)
+  const capFrac = opts.mast ? 0.60 : 1; // mast carries the rest (IFC, round 26: longer visible mast)
   let cy = podiumH + shaftH;
   let topStepW = widthAt(1);
   for (const [wF, hF] of steps) {
@@ -1229,13 +1249,13 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
     topStepW = w;
   }
   const rim = new THREE.Mesh(
-    new THREE.BoxGeometry(topStepW * 1.03, 0.005, topStepW * depthRatio * 1.03), crownMat);
-  rim.position.y = cy + 0.0025;
+    new THREE.BoxGeometry(topStepW * 1.05, 0.009, topStepW * depthRatio * 1.05), crownMat);
+  rim.position.y = cy + 0.0045;
   g.add(rim);
-  cy += 0.005;
+  cy += 0.009;
   if (opts.mast) {
     const mastH = Math.max(0.01, totalH - cy);
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.0022, 0.0038, mastH, 6), crownMat);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.0075, mastH, 6), crownMat); // round 26: visible mast, not a hair
     mast.position.y = cy + mastH / 2;
     g.add(mast);
     sceneryCounts.drawCallsApprox += 1;
@@ -1244,7 +1264,7 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
     new THREE.MeshBasicMaterial({ color: 0xff4455 }));
   beacon.position.y = totalH + 0.01;
   g.add(beacon);
-  g.position.set(spot.x, spot.y - 0.008, spot.z);
+  g.position.set(spot.x, spot.y + 0.010, spot.z); // round 26: podium sits on the raised promenade deck, not buried in it
   g.rotation.y = opts.rotY ?? 0; // align to waterfront, not axis grid
   hkGroup.add(g);
   landmarkGroups.push(g);
@@ -1259,25 +1279,29 @@ function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, 
 
 function placeHKILandmarks() {
   const iccSpot = findLandSpot(-2.5, -0.55, 1.2); // West Kowloon waterfront
-  // Round 25 ICC identity: saturated teal glass, rectangular plan
-  // (0.17 x 0.126 u) tapering gently to 0.68 of base, three wide
-  // stepped flat glass crown steps, no fins/mast, tiny beacon.
-  // Height 0.60 u unchanged (documented px-minimum exception).
-  if (iccSpot) taperedTower('asset-hk-icc', iccSpot, 0.60, 0.17, 0.68, 7, 0.045, 0xffffff, {
-    glass: iccGlass, beaconR: 0.007, rotY: 0.10, depthRatio: 0.74,
-    crownSteps: [[1.02, 0.42], [0.90, 0.33], [0.78, 0.25]],
-    roughness: 0.20, metalness: 0.08, facadeRepeatX: 1.3,
-    crownColor: 0xcfe2ea, crownEmissive: 0x7fa8c4, crownGlow: 0.10
+  // Round 26 ICC identity: deep teal glass + dark mullions, wide
+  // rectangular plan (0.23 x 0.184 u) tapering only to 0.78 of
+  // base, tall three-step flat glass crown with a TEAL rim (the
+  // pale rim was the lighthouse cap), no fins/mast. Cyan tint
+  // guarantees the teal survives mip averaging; roughness up so
+  // sun specular cannot wash it silver. Height 0.60 u unchanged.
+  if (iccSpot) taperedTower('asset-hk-icc', iccSpot, 0.60, 0.23, 0.78, 7, 0.075, 0xa8e0ea, {
+    glass: iccGlass, beaconR: 0.0055, rotY: 0.10, depthRatio: 0.80,
+    crownSteps: [[1.06, 0.38], [0.96, 0.34], [0.84, 0.28]], podiumScale: 1.45,
+    roughness: 0.42, metalness: 0.02, facadeRepeatX: 1.0, facadeRepeatY: 3.6,
+    crownColor: 0x0e4a61, crownEmissive: 0x1a6d89, crownGlow: 0.10
   });
   const ifcSpot = findLandSpot(-0.25, 2.05, 1.2); // Central waterfront
-  // Round 25 IFC identity: silvery glass, rectangular plan
-  // (0.16 x 0.125 u), curved taper to 0.62 of base gathering near
-  // the crown, corner fins + band rings, recessed stepped crown
-  // with slim mast, tiny beacon. Height 0.52 u unchanged.
-  if (ifcSpot) taperedTower('asset-hk-ifc', ifcSpot, 0.52, 0.16, 0.62, 7, 0.07, 0xffffff, {
-    glass: ifcGlass, profilePow: 1.25, fins: true, mast: true, beaconR: 0.007, rotY: -0.06,
-    depthRatio: 0.78, crownSteps: [[0.94, 0.55], [0.80, 0.45]],
-    roughness: 0.18, metalness: 0.08, facadeRepeatX: 1.4,
+  // Round 26 IFC identity: silvery glass + pale mullions, wider
+  // rectangular plan (0.21 x 0.172 u), taper to 0.72 gathering
+  // near the crown, THICK pale corner fins + band rings, stepped
+  // crown with a visible mast — opposite value/frame identity to
+  // ICC, and wide enough not to read as a small lattice tower.
+  // Height 0.52 u unchanged.
+  if (ifcSpot) taperedTower('asset-hk-ifc', ifcSpot, 0.52, 0.21, 0.72, 7, 0.08, 0xf4f8fa, {
+    glass: ifcGlass, profilePow: 1.15, fins: true, mast: true, beaconR: 0.0055, rotY: -0.06,
+    depthRatio: 0.82, crownSteps: [[0.98, 0.55], [0.84, 0.45]], podiumScale: 1.45,
+    roughness: 0.34, metalness: 0.02, facadeRepeatX: 1.0, facadeRepeatY: 3.3,
     crownColor: 0xe8f0f2, crownEmissive: 0xa8c8dc, crownGlow: 0.12
   });
 }
@@ -1396,7 +1420,7 @@ function placeTaipei101() {
   const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.0015, 0.006, spireH, 6), mat);
   spire.position.y = y + spireH / 2;
   g.add(spire);
-  g.position.set(spot.x, spot.y - 0.008, spot.z);
+  g.position.set(spot.x, spot.y + 0.010, spot.z); // round 26: podium sits on the raised promenade deck, not buried in it
   g.rotation.y = 0.4;
   sceneryGroup.add(g);
   sceneryCounts.cities.Taipei101 = 1;
@@ -1596,10 +1620,10 @@ function placeHillRelief() {
   const n = Math.round((HALF * 2) / STEP);
   const pos = [], col = [], alp = [], uv = [], idx = [];
   const alphas = new Float32Array((n + 1) * (n + 1));
-  const gully = new THREE.Color(0x24351f); // round 22: deeper gully green
-  const steep = new THREE.Color(0x3d5234);
-  const rock = new THREE.Color(0x6a6a5c); // exposed rock on steep faces
-  const ridge = new THREE.Color(0x9aa578);
+  const gully = new THREE.Color(0x1c2c1a); // round 26: deeper gully green
+  const steep = new THREE.Color(0x354d2c);
+  const rock = new THREE.Color(0x777a6e); // exposed rock on steep faces
+  const ridge = new THREE.Color(0xa8b47e); // round 26: paler ridge crests
   const c = new THREE.Color();
   for (let j = 0; j <= n; j++) {
     for (let i = 0; i <= n; i++) {
@@ -1612,29 +1636,30 @@ function placeHillRelief() {
         + groundY(x, z + 0.35) + groundY(x, z - 0.35)) / 4 - y;
       const ridgeF = sstep(0.004, 0.03, -lap);
       const gullyF = sstep(0.004, 0.03, lap);
-      const gate = Math.max(sstep(0.05, 0.22, slope), sstep(0.26, 0.55, y) * 0.85)
-        * sstep(LAND_Y, LAND_Y + 0.08, y);
+      const gate = Math.max(sstep(0.03, 0.16, slope), sstep(0.22, 0.48, y) * 0.9)
+        * sstep(LAND_Y, LAND_Y + 0.08, y); // round 26: compressed terrain slopes are gentle
       // Round 22: third fine octave (cell 0.18) so the drape has
       // canopy-scale texture at the close HK camera, not smooth
       // mound shading; alpha cap 0.26 -> 0.38.
       const breakup = 0.45 + 0.55 * sstep(0.22, 0.82,
         0.45 * clusterNoise(x, z, 1.1) + 0.30 * clusterNoise(x - 17.3, z + 6.7, 0.45)
         + 0.25 * clusterNoise(x + 8.4, z + 19.2, 0.18));
-      const a = Math.min(0.42,
-        (0.27 * sstep(0.10, 0.55, slope) + 0.11 * sstep(0.16, 0.55, y)
-          + 0.10 * ridgeF + 0.14 * gullyF) * gate * breakup);
+      const a = Math.min(0.58, // round 26: 0.42 over similar-green satellite was invisible
+        (0.36 * sstep(0.06, 0.42, slope) + 0.14 * sstep(0.14, 0.50, y)
+          + 0.14 * ridgeF + 0.18 * gullyF) * gate * breakup);
       alphas[j * (n + 1) + i] = a;
-      pos.push(x, y + 0.008, z);
+      pos.push(x, y + 0.012, z); // round 26 lift: no terrain poke-through
       // Rotated UVs so the speckle tile never aligns with the
       // terrain grid or streets (no quilt).
-      uv.push((x * 0.83 + z * 0.55) / 0.55, (-x * 0.55 + z * 0.83) / 0.55);
+      uv.push((x * 0.83 + z * 0.55) / 0.42, (-x * 0.55 + z * 0.83) / 0.42); // round 26: finer speckle tile
       c.copy(steep).lerp(rock, sstep(0.45, 0.9, slope) * 0.55)
         .lerp(ridge, ridgeF * 0.7).lerp(gully, gullyF * 0.8);
       // Round 25 baked NW hillshade: NW-facing slopes (height
       // rising to the SE, gx/gz > 0) brighten, SE faces darken —
       // relief reads even with shadows off and flat light.
-      const hillshade = clamp(1 + (gx * 0.8 + gz * 0.55) * 0.55, 0.55, 1.5);
-      const jitter = (0.88 + clusterNoise(x + 31.1, z - 12.9, 0.3) * 0.24) * hillshade;
+      const hillshade = clamp(1 + (gx * 0.8 + gz * 0.55) * 0.85, 0.42, 1.65);
+      const jitter = (0.80 + clusterNoise(x + 31.1, z - 12.9, 0.3) * 0.34
+        + clusterNoise(x - 5.7, z + 23.4, 0.22) * 0.16) * hillshade; // round 26 relief contrast
       col.push(Math.min(1, c.r * jitter), Math.min(1, c.g * jitter), Math.min(1, c.b * jitter));
       alp.push(a);
     }
