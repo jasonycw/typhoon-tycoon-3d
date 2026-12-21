@@ -175,6 +175,33 @@ const _hud = {
 };
 export function getSeasonHudState() { return _hud; }
 
+// Round 19 — exact HUD clock for staged time. Normal play shows the
+// nearest hour (one game-hour = 2 s; a minute label would churn the
+// DOM ~30x/s). But ?shot= freezes lighting at an exact hour
+// (10:00 / 21:00 / 17:45) and capture stages an exact day time, and
+// the HUD must agree with the light in the frame: setCaptureDayTime
+// (the freeze/capture staging entry) switches the label to exact
+// HH:MM and stamps phase + clock immediately, so the HUD is correct
+// even before the next updateSeasons tick. resetSeasons (normal
+// start/restart) switches back to the rounded-hour label.
+let _exactHudClock = false;
+function stampHudPhaseClock(t) {
+  if (t < 0.08) { _hud.phaseName = 'Dawn'; _hud.phaseIcon = '🌅'; }
+  else if (t < 0.42) { _hud.phaseName = 'Day'; _hud.phaseIcon = '☀️'; }
+  else if (t < 0.50) { _hud.phaseName = 'Dusk'; _hud.phaseIcon = '🌇'; }
+  else { _hud.phaseName = 'Night'; _hud.phaseIcon = '🌙'; }
+  // Game clock: 06:00 at sunrise, 12:00 noon, 18:00 sunset, 00:00 midnight.
+  const hours = (6 + t * 24) % 24;
+  if (_exactHudClock) {
+    const hh = Math.floor(hours);
+    const mm = Math.floor((hours - hh) * 60 + 1e-6);
+    _hud.clockLabel = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  } else {
+    const hh = Math.floor(hours + 0.5) % 24;
+    _hud.clockLabel = `${String(hh).padStart(2, '0')}:00`;
+  }
+}
+
 /** Total real seconds the game has spent in phase 'playing' since the
  * last resetSeasons(). Monotonic while playing, frozen while paused or
  * on the menu / end screens, reset to 0 on restart. waves.js diffs this
@@ -313,14 +340,29 @@ export function resetSeasons() {
   _cur.sunI = s.sunI;
   _cur.fogNear = s.fogNear;
   _cur.fogFar = s.fogFar;
+  // HUD back to the spring-morning state with the rounded-hour
+  // clock (round 19: a staged exact clock must not leak into play).
+  _exactHudClock = false;
+  _hud.seasonName = s.name;
+  _hud.seasonIcon = s.icon;
+  _hud.nightF = 0;
+  stampHudPhaseClock(0);
 }
 
-/** Capture-only: set the day clock to an absolute cycle second
- * (0 = 06:00, 24 = 18:00, 36 = midnight). Normal play never calls this. */
+/** Capture/freeze-only: set the day clock to an absolute cycle second
+ * (0 = 06:00, 24 = 18:00, 36 = midnight). Normal play never calls
+ * this. Round 19: also stamps the HUD phase/clock exact (HH:MM) at
+ * staging time — ?shot= froze the lighting at 10:00/21:00 while the
+ * HUD still read the boot default Day 06:00. */
 export function setCaptureDayTime(seconds) {
   _dayBase = ((seconds % DAY_LENGTH) + DAY_LENGTH) % DAY_LENGTH;
   dayTime = _dayBase;
   _dayAnchor = performance.now();
+  _exactHudClock = true;
+  const s = SEASONS[seasonForYear(state.year)];
+  _hud.seasonName = s.name;
+  _hud.seasonIcon = s.icon;
+  stampHudPhaseClock(_dayBase / DAY_LENGTH);
 }
 
 /** Per-frame tick: advance the cycle, blend the season, push env to sky.js.
@@ -482,17 +524,10 @@ export function updateSeasons(dt) {
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);
 
-  // --- HUD cache ---
+  // --- HUD cache --- (exact HH:MM when staged/frozen, else
+  // nearest hour; see stampHudPhaseClock)
   _hud.seasonName = s.name;
   _hud.seasonIcon = s.icon;
   _hud.nightF = nightF;
-  if (t < 0.08) { _hud.phaseName = 'Dawn'; _hud.phaseIcon = '🌅'; }
-  else if (t < 0.42) { _hud.phaseName = 'Day'; _hud.phaseIcon = '☀️'; }
-  else if (t < 0.50) { _hud.phaseName = 'Dusk'; _hud.phaseIcon = '🌇'; }
-  else { _hud.phaseName = 'Night'; _hud.phaseIcon = '🌙'; }
-  // Game clock: 06:00 at sunrise, 12:00 noon, 18:00 sunset, 00:00 midnight.
-  // Rounded to the nearest hour (one game-hour = 2 s of play).
-  const hours = (6 + t * 24) % 24;
-  const hh = Math.floor(hours + 0.5) % 24;
-  _hud.clockLabel = `${String(hh).padStart(2, '0')}:00`;
+  stampHudPhaseClock(t);
 }

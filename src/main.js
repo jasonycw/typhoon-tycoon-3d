@@ -12,6 +12,7 @@ import { setOceanDebug } from './world/sky.js';
 import { BUILD_HASH, BUILD_LABEL } from './core/version.js';
 import { CAPTURE_SCENES, initCaptureMode } from './systems/capture.js';
 import { enterCaptureViewport, exitCaptureViewport } from './core/three-setup.js';
+import { hideDangerArcs } from './systems/effects.js';
 
 // Build marker: window.__BUILD for debugging, plus a small version string
 // on the start screen (index.html #buildVersion; the hardcoded text there
@@ -19,6 +20,14 @@ import { enterCaptureViewport, exitCaptureViewport } from './core/three-setup.js
 window.__BUILD = BUILD_HASH;
 const buildEl = document.getElementById('buildVersion');
 if (buildEl) buildEl.textContent = BUILD_LABEL;
+
+// Round 19: hide map.js's white concentric HK danger arcs (radii
+// 3/5/7/9.5) in every view — normal, ?shot=, ?capture=, intro.
+// createMap() already ran at game.js import time, so the rings
+// exist; hideDangerArcs() (effects.js) matches them by signature
+// and sets window.__ARCS_HIDDEN. The repel range ring and the
+// orange HK target ring are different objects and stay visible.
+const arcsHiddenCount = hideDangerArcs();
 
 // ---------- satellite texture status (round 5) ----------
 // Worker A (map.js) exports getSatelliteTextureStatus() returning
@@ -163,9 +172,26 @@ if (CAPTURE_SCENES.includes(captureScene)) {
   startGame({ testRepel });
   snapToPreset(shot);
   freezeAtHour(shotHour);
-  window.__SHOT = { preset: shot, hour: shotHour, frozen: true };
-  const hh = String(Math.floor(shotHour)).padStart(2, '0');
-  const mm = String(Math.round((shotHour % 1) * 60)).padStart(2, '0');
+  // Round 19 shot assertions: hudTime is read back from the actual
+  // HUD DOM after the freeze primes, so it proves the displayed
+  // season/phase/clock agree with the frozen lighting (they did
+  // not: HUD sat at Day 06:00 under 10:00/21:00 light — see
+  // ui.js/seasons.js). arcsHidden proves all four white danger
+  // arcs were found and hidden. ok = both assertions hold.
+  const totalMin = Math.floor(shotHour * 60 + 1e-6) % 1440;
+  const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
+  const mm = String(totalMin % 60).padStart(2, '0');
+  const expectedHudTime = `${hh}:${mm}`;
+  const hudTime = document.getElementById('clockLabel')?.textContent ?? null;
+  const arcsHidden = arcsHiddenCount === 4 && window.__ARCS_HIDDEN === true;
+  window.__SHOT = {
+    preset: shot, hour: shotHour, frozen: true,
+    hudTime,
+    hudSeason: document.getElementById('seasonName')?.textContent ?? null,
+    hudPhase: document.getElementById('timeOfDayLabel')?.textContent ?? null,
+    arcsHidden, arcsHiddenCount,
+    ok: hudTime === expectedHudTime && arcsHidden,
+  };
   document.title = `[shot:${shotRaw} ${hh}:${mm} frozen] Typhoon Tycoon 3D`;
 } else if (testRepel) {
   startGame({ testRepel: true });

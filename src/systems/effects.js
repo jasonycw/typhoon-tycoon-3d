@@ -76,6 +76,60 @@ if (typeof document !== 'undefined') {
   }
 }
 
+// ROUND 19 — hide the white concentric danger arcs around HK.
+// Source (outside this round's ownership): src/world/map.js
+// createMap() adds four UNNAMED white RingGeometry meshes, radii
+// 3 / 5 / 7 / 9.5 (band +-0.05), opacity 0.10-0.19, y = 0.06, at the
+// origin. In every normal/shot view they read as stray white arcs
+// crossing the harbour, airport island and sea — not as a readable
+// danger gauge (the HK target marker and the red danger vignette
+// carry that job) — so they are hidden in all views, capture
+// included. The repel tower's own range/wave ring is a different
+// object (spawnShockwaveRing below, coloured, unit ring scaled to
+// 45/55) and is NOT touched, so repel capture still shows its ring
+// deliberately; the small orange hkTargetRing (r 0.55-0.68, named,
+// y = 0.07) also stays as the HK marker.
+// map.js is not edited: the rings are matched by exact signature
+// (direct scene child, RingGeometry inner/outer radii, white,
+// y ~= 0.06, x = z = 0, lying flat) so nothing else can match, and
+// hidden via visible = false. Idempotent; main.js calls it once
+// after module init (createMap runs at game.js import time, before
+// main.js body) for every boot mode — normal, ?shot=, ?capture=,
+// ?test=repel. Returns the match count so callers can assert all
+// four were found and hidden (window.__SHOT.arcsHidden); if map.js
+// ever renames/resizes them this returns < 4 and the assertion
+// fails loudly instead of the arcs silently returning.
+const _DANGER_ARC_RADII = [3, 5, 7, 9.5];
+let _dangerArcsHidden = -1; // -1 = not run yet, else rings hidden
+export function hideDangerArcs() {
+  if (_dangerArcsHidden >= 0) return _dangerArcsHidden;
+  let hidden = 0;
+  for (const obj of scene.children) {
+    if (!obj.isMesh) continue;
+    if (obj.name === 'hkDangerArcHidden') { hidden++; continue; }
+    if (obj.name) continue;
+    const g = obj.geometry;
+    if (!g || g.type !== 'RingGeometry' || !g.parameters) continue;
+    const { innerRadius, outerRadius } = g.parameters;
+    const r = (innerRadius + outerRadius) / 2;
+    if (!_DANGER_ARC_RADII.some((want) => Math.abs(r - want) < 0.01)) continue;
+    if (Math.abs(outerRadius - innerRadius - 0.1) > 0.01) continue;
+    if (Math.abs(obj.position.x) > 0.001 || Math.abs(obj.position.z) > 0.001) continue;
+    if (Math.abs(obj.position.y - 0.06) > 0.001) continue;
+    if (Math.abs(obj.rotation.x + Math.PI / 2) > 0.001) continue;
+    if (!obj.material?.color || obj.material.color.getHex() !== 0xffffff) continue;
+    obj.visible = false;
+    obj.name = 'hkDangerArcHidden';
+    hidden++;
+  }
+  // Only cache success: a call before createMap() must not latch 0.
+  if (hidden === _DANGER_ARC_RADII.length) _dangerArcsHidden = hidden;
+  if (typeof window !== 'undefined') {
+    window.__ARCS_HIDDEN = hidden === _DANGER_ARC_RADII.length;
+  }
+  return hidden;
+}
+
 export const effects = [];
 export const smokeParticles = [];
 

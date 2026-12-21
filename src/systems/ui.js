@@ -151,10 +151,17 @@ let _hudTimer = 0;
 export function updateHud(dt, enemies, towers, buildings) {
   _hudTimer += dt;
   updateGauges(); // change-checked, cheap every frame
+  // Round 19: season/phase/clock runs EVERY frame, outside the
+  // 10 Hz throttle. It is change-checked (DOM writes only on a
+  // label change), and the throttle was the frozen-HUD bug:
+  // ?shot= primes with dt = 0, so _hudTimer never reached 0.1 and
+  // the HUD kept the boot default "Day 06:00" under 10:00/21:00
+  // frozen lighting. Capture staging likewise syncs on the exact
+  // staged frame instead of up to 6 frames late.
+  updateSeasonHud();
   if (_hudTimer < 0.1) return; // radar + button states at ~10 Hz
   _hudTimer = 0;
   updateBuildButtonStates();
-  updateSeasonHud(); // season / phase / clock, change-checked
   updateRadar(enemies, towers, buildings);
 }
 

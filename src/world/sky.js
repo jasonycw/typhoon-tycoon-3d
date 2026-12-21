@@ -338,7 +338,7 @@ export function createSky(sceneRef) {
         uSky: { value: new THREE.Color(0x9dc8e0) },
         uFoam: { value: new THREE.Color(0xeaf6f8) },
         uSunDir: { value: new THREE.Vector3(26, 14, 12).normalize() }, // golden-hour sun
-        uNightF: { value: 0 }, // round 18: moon-patch breadth/strength (applyLighting)
+        uNightF: { value: 0 }, // round 19: moon-lobe shape/strength (applyLighting)
         uOceanDebug: { value: oceanDebugMode } // ?ocean= bisection mode (round 7)
       }
     ]),
@@ -908,14 +908,41 @@ export function createSky(sceneRef) {
         // Default camera (~121 u) presents fw ~0.15-0.35 across the
         // south sea, so the old window left the moon patch partially
         // swell-tilted there (not smooth); HK close-up (fw 0.01-0.03)
-        // is still untouched. Night lobe also broadens (exponent
-        // 120 -> 42) and gains a wide smooth halo below, so the patch
-        // is obvious as one soft moonlit area, not a tight glint;
-        // day (uNightF = 0) is byte-identical to round 17.
+        // is still untouched.
+        // Round 19 — round 18's night lobe was a gross overshoot at
+        // Region distance and is replaced. Measured on the Region
+        // camera (46.4, 448, 349) with the patch anchored at
+        // (46.4, 120), 503 u away: pow-42 has a 10.4 deg half-max
+        // angle (pow-120: 6.2 deg), so at 1.5x amplitude plus the
+        // pow-6 halo at 0.10 (27 deg half-max — effectively the
+        // whole sea) the add peaked at RGB (1.59, 1.52, 1.30) on a
+        // ~0.05 night sea: a clipped white disc, >0.5 add out to
+        // +-126 u in x and +126/-163 u in z, >0.1 out to +-218 u
+        // in x and +201/-315 u in z (the whole visible sea).
+        // The night lobe is now an ANISOTROPIC Gaussian in the
+        // view/reflection deviation, elongated along the reflection
+        // azimuth (the moon-glitter path): sigma 0.10 rad along,
+        // 0.040 rad across, at 0.36x amplitude in pale silver-blue
+        // (add below), halo pow-32 at 0.02. Peak add is then
+        // ~(0.28, 0.31, 0.36) — clearly moonlit against the night
+        // sea, nowhere near clipping — with half-max half-widths
+        // ~26 u across / +67/-76 u along at Region, >0.1 only
+        // within ~35 u across / +89/-106 u along: one smooth
+        // elongated reflection column, no disc, no sea-wide wash.
+        // Day (uNightF = 0) keeps pow-120 at 1.0x warm exactly.
         vec3 nSpec = normalize(mix(nVert, vec3(0.0, 1.0, 0.0), smoothstep(0.16, 0.30, fw)));
         vec3 R0 = reflect(-normalize(uSunDir), nSpec);
         float rv0 = max(dot(R0, V), 0.0);
-        float specBroad = pow(rv0, mix(120.0, 42.0, uNightF));
+        // Tangent basis at R0: ePerp across the reflection azimuth,
+        // eAlong along it. The epsilon keeps ePerp defined when R0
+        // is (near-)vertical, e.g. a top-down orbit over the anchor.
+        vec3 ePerp = normalize(cross(vec3(0.0, 1.0, 0.0), R0) + vec3(0.00001, 0.0, 0.0));
+        vec3 eAlong = cross(R0, ePerp);
+        vec3 dev = V - R0;
+        float devAlong = dot(dev, eAlong) / 0.10;
+        float devAcross = dot(dev, ePerp) / 0.040;
+        float moonLobe = exp(-0.5 * (devAlong * devAlong + devAcross * devAcross));
+        float specBroad = mix(pow(rv0, 120.0), moonLobe, uNightF);
         float spec = mix(pow(rv, 120.0), specBroad, aaSpec);
         // Glitter is the sharpest term in the shader (pow 600 of a normal
         // that already carries the detail waves). Its old spark was a
@@ -1012,12 +1039,16 @@ export function createSky(sceneRef) {
         col *= 1.0 + (streak - 0.5) * 0.10;
         if (uOceanDebug != 2.0) {
           float streakSpec = mix(0.55 + 0.75 * streak, 1.0, aaSpec);
-          // Round 18 night patch: broader lobe (above) at 1.5x plus
-          // a pow-6 halo at 0.10 — both from the de-tilted R0, so
-          // smooth by construction; nothing structured multiplies
+          // Round 19 night patch (see lobe above): amplitude
+          // 1.0x by day -> 0.36x at night, colour warm sun ->
+          // pale silver-blue moonlight, halo pow-6/0.10 ->
+          // pow-32/0.02. Terrain moonlight floors and the point
+          // city lights are untouched, so night readability does
+          // not depend on this term. Nothing structured multiplies
           // after this add (round-10 rule).
-          col += vec3(1.0, 0.95, 0.8) * spec * streakSpec * (1.0 + 0.5 * uNightF);
-          col += vec3(0.85, 0.90, 1.0) * pow(rv0, 6.0) * 0.10 * uNightF;
+          vec3 specCol = mix(vec3(1.0, 0.95, 0.8), vec3(0.72, 0.80, 0.95), uNightF);
+          col += specCol * spec * streakSpec * mix(1.0, 0.36, uNightF);
+          col += vec3(0.85, 0.90, 1.0) * pow(rv0, 32.0) * 0.02 * uNightF;
           col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
         }
         // Whitecaps on crests — the threshold drops near typhoons and as the
