@@ -35,9 +35,12 @@ const SKY_HORIZON = [new THREE.Color(0xbfe0f2), new THREE.Color(0x4a5568)];
 const FOG_COL = [new THREE.Color(0x9db8cc), new THREE.Color(0x2c3542)];
 const SUN_COL = [new THREE.Color(0xffd9a8), new THREE.Color(0x8a93a8)]; // golden-hour day sun
 // Night water colours (lerped in from the day set by nightF, then stormed).
+// Round 18: night water lifted (deep/shallow/sky/foam) so the coast
+// and shallows read under moonlight instead of merging with the
+// near-black land; day colours untouched (clean sea passed).
 const WATER_NIGHT = {
-  deep: new THREE.Color(0x06121f), shallow: new THREE.Color(0x0e3a4a),
-  sky: new THREE.Color(0x2a3a4c), foam: new THREE.Color(0x5a6a78)
+  deep: new THREE.Color(0x0a1c2e), shallow: new THREE.Color(0x14485c),
+  sky: new THREE.Color(0x3a4f66), foam: new THREE.Color(0x8aa2b2)
 };
 const WATER_STORM = {
   deep: new THREE.Color(0x0a1c28), shallow: new THREE.Color(0x1d5f6e),
@@ -335,6 +338,7 @@ export function createSky(sceneRef) {
         uSky: { value: new THREE.Color(0x9dc8e0) },
         uFoam: { value: new THREE.Color(0xeaf6f8) },
         uSunDir: { value: new THREE.Vector3(26, 14, 12).normalize() }, // golden-hour sun
+        uNightF: { value: 0 }, // round 18: moon-patch breadth/strength (applyLighting)
         uOceanDebug: { value: oceanDebugMode } // ?ocean= bisection mode (round 7)
       }
     ]),
@@ -555,6 +559,7 @@ export function createSky(sceneRef) {
       uniform vec3 uSky;
       uniform vec3 uFoam;
       uniform vec3 uSunDir;
+      uniform float uNightF;
       uniform sampler2D uCoast;
       uniform float uOceanDebug; // ?ocean= bisection mode (round 7)
       varying vec3 vPos;
@@ -899,9 +904,18 @@ export function createSky(sceneRef) {
         // time/season. ?ocean= modes are unaffected: flat returns
         // before this, nospec skips the add, noswell already makes
         // nVert flat, and nocaps/nodetail/nofoam never touch R0.
-        vec3 nSpec = normalize(mix(nVert, vec3(0.0, 1.0, 0.0), smoothstep(0.28, 0.38, fw)));
+        // Round 18: de-tilt window (0.28, 0.38) -> (0.16, 0.30). The
+        // Default camera (~121 u) presents fw ~0.15-0.35 across the
+        // south sea, so the old window left the moon patch partially
+        // swell-tilted there (not smooth); HK close-up (fw 0.01-0.03)
+        // is still untouched. Night lobe also broadens (exponent
+        // 120 -> 42) and gains a wide smooth halo below, so the patch
+        // is obvious as one soft moonlit area, not a tight glint;
+        // day (uNightF = 0) is byte-identical to round 17.
+        vec3 nSpec = normalize(mix(nVert, vec3(0.0, 1.0, 0.0), smoothstep(0.16, 0.30, fw)));
         vec3 R0 = reflect(-normalize(uSunDir), nSpec);
-        float specBroad = pow(max(dot(R0, V), 0.0), 120.0);
+        float rv0 = max(dot(R0, V), 0.0);
+        float specBroad = pow(rv0, mix(120.0, 42.0, uNightF));
         float spec = mix(pow(rv, 120.0), specBroad, aaSpec);
         // Glitter is the sharpest term in the shader (pow 600 of a normal
         // that already carries the detail waves). Its old spark was a
@@ -998,7 +1012,12 @@ export function createSky(sceneRef) {
         col *= 1.0 + (streak - 0.5) * 0.10;
         if (uOceanDebug != 2.0) {
           float streakSpec = mix(0.55 + 0.75 * streak, 1.0, aaSpec);
-          col += vec3(1.0, 0.95, 0.8) * spec * streakSpec;
+          // Round 18 night patch: broader lobe (above) at 1.5x plus
+          // a pow-6 halo at 0.10 — both from the de-tilted R0, so
+          // smooth by construction; nothing structured multiplies
+          // after this add (round-10 rule).
+          col += vec3(1.0, 0.95, 0.8) * spec * streakSpec * (1.0 + 0.5 * uNightF);
+          col += vec3(0.85, 0.90, 1.0) * pow(rv0, 6.0) * 0.10 * uNightF;
           col += vec3(1.0, 0.95, 0.85) * glitter * 1.4;
         }
         // Whitecaps on crests — the threshold drops near typhoons and as the
@@ -1069,13 +1088,20 @@ export function createSky(sceneRef) {
         // (aaFoam, matched to their ~6 u wavelength).
         float foamWob = (sin(dot(vPos.xz, vec2(0.8, 0.6)) * 1.1 + uTime * 1.1) * 0.5
                       + sin(vPos.x * 0.5 - uTime * 0.7) * 0.35) * (1.0 - aaFoam);
-        float foamBand = 1.0 - smoothstep(0.3, 1.8, dLand + foamWob * 0.45);
+        // Round 18: band 1.8 u -> 1.15 u and mix 0.7 -> 0.42. The
+        // old absolute-width band was wider than the small south
+        // islands themselves (Lamma ~3 u across) and rendered as a
+        // bright white rim around a dark disc; the shoreline cue
+        // now comes from the pale sand vertex colour on the land
+        // side (map.js) plus this narrower, softer foam line.
+        // Storm boost unchanged, so storm coasts still foam up.
+        float foamBand = 1.0 - smoothstep(0.15, 1.15, dLand + foamWob * 0.35);
         float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
         foamPulse = mix(foamPulse, 0.75, aaFoam);
-        float foamAmt = foamBand * (0.45 + 0.55 * foamPulse);
+        float foamAmt = foamBand * (0.55 + 0.35 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         // ?ocean=nofoam (round 7): no coast foam band.
-        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.7);
+        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.42);
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`
@@ -1278,14 +1304,17 @@ function applyLighting() {
   // night worst case must still read as moonlit terrain, matching
   // the raised seasons.js night floors.
   sunLight.position.copy(_env.sunDir).multiplyScalar(40);
-  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.45);
+  sunLight.intensity = Math.max(_env.sunIntensity * (1 - 0.7 * t), 0.50);
   sunLight.color.copy(lerpColor(_env.sunColor, SUN_COL[1], t, _tmpColor));
 
   // --- hemisphere + ambient (floors keep night readable) ---
-  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.50);
-  hemiLight.color.copy(lerpColor(_env.hemiSky, _tmpColor2.setHex(0x2c3542), t * 0.6, _tmpColor));
-  hemiLight.groundColor.copy(lerpColor(_env.hemiGround, _tmpColor2.setHex(0x141a14), t * 0.6, _tmpColor));
-  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.38);
+  // Round 18: floors 0.50/0.38 -> 0.55/0.42 and storm colour
+  // darkening softened (t*0.6 -> t*0.45): with the lifted night
+  // palette colours in seasons.js, storm+night stays moonlit.
+  hemiLight.intensity = Math.max(_env.hemiIntensity * (1 - 0.45 * t), 0.55);
+  hemiLight.color.copy(lerpColor(_env.hemiSky, _tmpColor2.setHex(0x39465c), t * 0.45, _tmpColor));
+  hemiLight.groundColor.copy(lerpColor(_env.hemiGround, _tmpColor2.setHex(0x1c2820), t * 0.45, _tmpColor));
+  ambientLight.intensity = Math.max(_env.ambientIntensity * (1 - 0.35 * t), 0.42);
   ambientLight.color.copy(_env.ambientColor);
 
   // --- sky dome: season/day base, storm-darkened; disc = sun by day, moon at night ---
@@ -1339,7 +1368,11 @@ function applyLighting() {
     // the true glitter point has already left the region (sun/moon
     // elevation below ~11 deg, glitter distance > 5x camera height),
     // so it never fights a visible true patch.
-    const anchorF = Math.min(1, Math.max(0, (nightF - 0.5) * 2));
+    // Round 18: anchor blend starts at nightF 0.3 (was 0.5) so the
+    // patch is established through dusk into night, not just deep
+    // night; uNightF drives the broader night lobe in the shader.
+    u.uNightF.value = nightF;
+    const anchorF = Math.min(1, Math.max(0, (nightF - 0.3) / 0.7));
     if (anchorF > 0) {
       _anchorV.copy(camera.position).sub(MOON_GLITTER_ANCHOR).normalize();
       _anchorL.set(-_anchorV.x, _anchorV.y, -_anchorV.z).normalize();

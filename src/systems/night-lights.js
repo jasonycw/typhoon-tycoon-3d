@@ -75,7 +75,7 @@ function ensureNightMarkers(s) {
   const sprite = new THREE.Sprite(spriteMat);
   sprite.name = 'nightMarker';
   sprite.position.set(0, centerY + 0.35, 0);
-  sprite.scale.setScalar(0.34);
+  sprite.scale.setScalar(0.27); // round 18: marker point, not a ball
   sprite.renderOrder = 5;
   s.mesh.add(sprite);
   _markerMats.push(spriteMat);
@@ -85,7 +85,7 @@ function ensureNightMarkers(s) {
   pool.rotation.x = -Math.PI / 2;
   // Sea towers: just above the deck (top 0.20). Land: on the ground.
   pool.position.y = SEA_BUILT.has(s.type) ? 0.22 : 0.05;
-  pool.scale.setScalar(radius * 0.72);
+  pool.scale.setScalar(radius * 0.62);
   pool.renderOrder = 4;
   s.mesh.add(pool);
 
@@ -117,7 +117,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.28;
-  _poolMat.opacity = nightF * 0.12;
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.0);
+  for (const m of _markerMats) m.opacity = nightF * 0.22;
+  _poolMat.opacity = nightF * 0.09;
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.2);
 }

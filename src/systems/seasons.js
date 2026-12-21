@@ -108,11 +108,21 @@ export const SEASONS = [
 ];
 
 // Night palette (shared by all seasons; the season tint fades out at night).
+// ROUND 18 root cause: rounds 13/17 raised night light INTENSITIES
+// (moon 0.85, hemi 0.75, ambient 0.52) and terrain stayed near-black,
+// because the hemi/ambient COLOURS were near-black in linear space —
+// hemiSky 0x2a3a5c is linear (0.023, 0.045, 0.110), so hemi 0.75
+// contributed ~0.03 green irradiance; ambient 0x3d4f6b ~0.04. The
+// palette colours themselves are lifted ~3x in linear terms here
+// (hemiSky 0x54688c, ambient 0x66799c) with intensities roughly
+// unchanged, plus the terrain albedo floor in map.js. Night still
+// reads as night: total night irradiance stays ~1/4 of day and the
+// hue is blue moonlight, not daylight.
 const NIGHT = {
-  skyTop: new THREE.Color(0x101c38), skyHor: new THREE.Color(0x24365a),
-  fog: new THREE.Color(0x16233c), hemiSky: new THREE.Color(0x2a3a5c),
-  hemiGround: new THREE.Color(0x16211a), ambient: new THREE.Color(0x3d4f6b),
-  moon: new THREE.Color(0xaec6ee), moonDisc: new THREE.Color(0xe8eefc)
+  skyTop: new THREE.Color(0x16264a), skyHor: new THREE.Color(0x33496e),
+  fog: new THREE.Color(0x22344f), hemiSky: new THREE.Color(0x54688c),
+  hemiGround: new THREE.Color(0x243528), ambient: new THREE.Color(0x66799c),
+  moon: new THREE.Color(0xc2d6f5), moonDisc: new THREE.Color(0xe8eefc)
 };
 const DAY = {
   hemiGround: new THREE.Color(0x3d5a3a), ambient: new THREE.Color(0x8899bb)
@@ -257,12 +267,12 @@ export function initSeasons(scene) {
   geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
   const sprite = makeGlowSprite();
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: 0xffc46b, size: 0.16, sizeAttenuation: true, map: sprite,
+    color: 0xffc46b, size: 0.13, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: 0xffb84d, size: 0.5, sizeAttenuation: true, map: sprite,
+    color: 0xffb84d, size: 0.34, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
@@ -382,13 +392,13 @@ export function updateSeasons(dt) {
   // night light (0.85 + 0.75 + 0.52) vs day (2.4 + 0.85 + 0.35):
   // night is moonlit-readable and still unmistakably night.
   _env.sunIntensity = sunUp
-    ? 0.85 + (2.4 * _cur.sunI - 0.85) * dayF
-    : 0.85;
+    ? 0.95 + (2.4 * _cur.sunI - 0.95) * dayF
+    : 0.95;
   _env.sunColor.copy(NIGHT.moon).lerp(_cur.sun, dayF);
-  _env.hemiIntensity = 0.75 + (0.85 - 0.75) * dayF;
+  _env.hemiIntensity = 0.80 + (0.85 - 0.80) * dayF;
   _env.hemiSky.copy(NIGHT.hemiSky).lerp(_cur.hemiSky, dayF);
   _env.hemiGround.copy(NIGHT.hemiGround).lerp(DAY.hemiGround, dayF);
-  _env.ambientIntensity = 0.52 - 0.17 * dayF;
+  _env.ambientIntensity = 0.50 - 0.15 * dayF;
   _env.ambientColor.copy(NIGHT.ambient).lerp(DAY.ambient, dayF);
 
   // Sky + fog: night palette -> season palette by dayF, then dusk warmth.
@@ -451,11 +461,23 @@ export function updateSeasons(dt) {
   // STRENGTH above) — the full season colour would crush the satellite
   // texture's channels in linear space.
   const terrain = getTerrainMesh();
-  if (terrain) terrain.material.color.copy(_cur.terrain).lerp(_WHITE, 0.5);
+  if (terrain) {
+    terrain.material.color.copy(_cur.terrain).lerp(_WHITE, 0.55);
+    // Albedo floor (map.js): emissiveMap is the satellite texture
+    // itself, so this lifts land/coast proportionally to their own
+    // colour at any moon angle. Guarded on emissiveMap existing so
+    // the pre-load / failed-load terrain never glows flat.
+    if (terrain.material.emissiveMap) {
+      terrain.material.emissiveIntensity = 0.05 + nightF * 0.15;
+    }
+  }
 
   // --- city lights fade in with the night ---
-  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.8;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.10;
+  // Round 18: points, not balls — core 0.13 u / halo 0.34 u (was
+  // 0.16 / 0.50; the halo was a 9 px ball at HK distance), core
+  // opacity up so the points themselves carry the read.
+  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.07;
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);

@@ -261,20 +261,31 @@ function smoothstep(a, b, x) {
 // x0.375-above-LAND_EPS compression as the terrain itself, so the
 // luminance shape tracks the new relief (mainland crests ~3.0,
 // Taiwan ~6.4) instead of sitting above it.
+// ROUND 18: floor raised 0.82 -> 0.92 and the waterline stops warmed
+// (pale sand) so the LAND side of the coast carries the shoreline cue
+// instead of the ocean foam band alone (the 1.8 u / 0.7-mix foam ring
+// was the white rim around the small south islands; sky.js narrows
+// it). Measured root cause of the black island discs: the satellite
+// albedo itself is very dark — land medians sRGB 20-60 (NT forest
+// ~(18,38,13), Lantau ~(22,37,21), Po Toi ~(31,54,34), Lamma texels
+// teal sea ~(38,70,63) repainted flat) — so every multiplier below
+// 1.0 pushes ACES into its toe. The ramp now spans only 0.92-1.00:
+// relief shading is carried by the baked hillshade + real slope
+// light, not by crushing the albedo.
 const COLOR_STOPS = [
-  [-0.60, 0.90, 0.94, 0.97],
-  [0.00, 0.95, 0.97, 0.99],
-  [0.06, 0.93, 0.93, 0.93],
-  [0.15, 0.90, 0.90, 0.90],
-  [0.41, 0.87, 0.87, 0.87],
-  [0.98, 0.84, 0.84, 0.84],
-  [1.54, 0.82, 0.82, 0.82],
-  [1.91, 0.82, 0.82, 0.82],
-  [2.29, 0.85, 0.85, 0.85],
-  [2.85, 0.89, 0.89, 0.89],
-  [3.41, 0.92, 0.92, 0.92],
-  [4.54, 0.95, 0.95, 0.95],
-  [6.04, 0.97, 0.97, 0.97]
+  [-0.60, 0.96, 0.98, 1.00],
+  [0.00, 1.00, 0.99, 0.96],
+  [0.06, 1.00, 0.98, 0.90], // pale sand at the waterline
+  [0.15, 0.99, 0.97, 0.90],
+  [0.41, 0.97, 0.97, 0.94],
+  [0.98, 0.95, 0.95, 0.94],
+  [1.54, 0.93, 0.93, 0.93],
+  [1.91, 0.92, 0.92, 0.92],
+  [2.29, 0.94, 0.94, 0.94],
+  [2.85, 0.96, 0.96, 0.96],
+  [3.41, 0.98, 0.98, 0.98],
+  [4.54, 0.99, 0.99, 0.99],
+  [6.04, 1.00, 1.00, 1.00]
 ];
 
 /** Write the vertex colour for height h into out[0..2]. */
@@ -619,16 +630,22 @@ const _satStatus = { state: 'loading', width: 0, height: 0, repainted: 0 };
 if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
 export function getSatelliteTextureStatus() { return _satStatus; }
 
-// Gamma lift for the satellite texture (round 5): Esri imagery of
-// vegetated land is dark — mainland forest is ~sRGB (48,67,31), linear
-// green 0.057 — and the old multiplier chain took it to near-black (see
-// the COLOR_STOPS comment). A gamma-0.8 lift on the sRGB bytes (~1.5x on
-// forest mids, ~1.2x on pale urban grey) restores the texture's own
-// contrast before any multiplier touches it. 256-entry LUT, one pass at
-// load; any failure falls back to the unlifted texture, never to nothing.
+// Gamma lift for the satellite texture (round 5, strengthened round
+// 18): Esri imagery of vegetated land is dark — measured medians on
+// the shipped jpg: NT forest ~(18,38,13), Lantau ~(22,37,21), south
+// islets ~(31,54,34), HK Island ~(59,77,59), Kowloon ~(101,95,72).
+// Round 17 live still showed the south islands as black discs: the
+// round-5 gamma-0.8 lift only took forest green 38 -> 58, and ACES +
+// vertex/season multipliers crushed it back. Gamma 0.68 takes
+// 18 -> 42, 38 -> 70, 59 -> 94, 101 -> 137 (urban stays below pale
+// district tint, so city/vegetation separation survives), plus a
+// 1.18x saturation push in liftSatelliteTexture so the lifted land
+// keeps its green/brown hue instead of washing to grey. 256-entry
+// LUT, one pass at load; any failure falls back to the unlifted
+// texture, never to nothing.
 const SAT_GAMMA_LUT = (() => {
   const lut = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.pow(i / 255, 0.8));
+  for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.pow(i / 255, 0.68));
   return lut;
 })();
 
@@ -743,17 +760,57 @@ function repaintCoastlineTexture(px, w, h) {
     }
   }
   // Repaint pass: only confident-sea texels on terrain-land.
+  // ROUND 18 — no more flat 16-px blocks. The old pass wrote one
+  // flat colour per 16x16 block (3.4 u across): where the warp
+  // misplaces whole landmasses (east terrain / Taiwan, whose texture
+  // is uniform sea colour ~(15,42,59) over the entire island) the
+  // repaint WAS the terrain, and it rendered as large green pixel
+  // blocks; on the small south islands it was a featureless dark
+  // disc. The block colour field is now bilinearly interpolated
+  // between block centres and modulated by two octaves of value
+  // noise (~0.7 u and ~2.4 u cells, +-16% total), so repainted land
+  // has continuous tone + vegetation-scale mottling instead of
+  // squares. The sea test cannot re-trip: interpolation of clamped
+  // colours keeps B-R <= 8 where both endpoints were clamped, and
+  // the noise scales all three channels together.
+  const hash2 = (ix, iy) => {
+    let n = (ix * 374761393 + iy * 668265263) | 0;
+    n = (n ^ (n >> 13)) | 0;
+    n = Math.imul(n, 1274126177);
+    return ((n ^ (n >> 16)) >>> 0) / 4294967296;
+  };
+  const vnoise = (x, y, cell) => {
+    const ix = Math.floor(x / cell), iy = Math.floor(y / cell);
+    const fx = x / cell - ix, fy = y / cell - iy;
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy), b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+    return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+  };
   let repainted = 0;
   for (let ty = 0; ty < h; ty++) {
-    const by = Math.floor(ty / BS);
     for (let tx = 0; tx < w; tx++) {
       const i = (ty * w + tx) * 4;
       const r = px[i], g = px[i + 1], b = px[i + 2];
       if (!isConfSea(r, g, b) || !isLandTexel(tx, ty)) continue;
-      const bi = (by * nbw + Math.floor(tx / BS)) * 3;
-      px[i] = Math.round(col[bi]);
-      px[i + 1] = Math.round(col[bi + 1]);
-      px[i + 2] = Math.round(col[bi + 2]);
+      // Bilinear over block centres (block b centre at b*BS + BS/2).
+      const fx = Math.max(0, Math.min(nbw - 1.001, (tx - BS / 2) / BS));
+      const fy = Math.max(0, Math.min(nbh - 1.001, (ty - BS / 2) / BS));
+      const bx = Math.floor(fx), by = Math.floor(fy);
+      const ux = fx - bx, uy = fy - by;
+      const i00 = (by * nbw + bx) * 3;
+      const i10 = i00 + 3, i01 = i00 + nbw * 3, i11 = i01 + 3;
+      const mottle = 0.90 + 0.20 * (0.62 * vnoise(tx, ty, 11) + 0.38 * vnoise(tx, ty, 3.5));
+      for (let ch = 0; ch < 3; ch++) {
+        const top = col[i00 + ch] * (1 - ux) + col[i10 + ch] * ux;
+        const bot = col[i01 + ch] * (1 - ux) + col[i11 + ch] * ux;
+        px[i + ch] = Math.max(0, Math.min(255, Math.round((top * (1 - uy) + bot * uy) * mottle)));
+      }
+      // Interpolation guard: a blend of two non-sea block colours
+      // could in principle cross into sea territory (one endpoint
+      // unclamped because G < R); clamp so the post-repaint
+      // confident-sea count stays exactly 0.
+      if (px[i + 2] - px[i] >= 10 && px[i + 1] >= px[i]) px[i + 2] = px[i] + 8;
       repainted++;
     }
   }
@@ -776,9 +833,16 @@ function liftSatelliteTexture(tex) {
     const data = ctx.getImageData(0, 0, w, h);
     const px = data.data;
     for (let i = 0; i < px.length; i += 4) {
-      px[i] = SAT_GAMMA_LUT[px[i]];
-      px[i + 1] = SAT_GAMMA_LUT[px[i + 1]];
-      px[i + 2] = SAT_GAMMA_LUT[px[i + 2]];
+      // Gamma lift + 1.18x saturation (round 18, see SAT_GAMMA_LUT):
+      // push each channel away from the texel luminance so lifted
+      // vegetation/urban hues survive instead of greying out.
+      const r = SAT_GAMMA_LUT[px[i]];
+      const g = SAT_GAMMA_LUT[px[i + 1]];
+      const b = SAT_GAMMA_LUT[px[i + 2]];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      px[i] = Math.max(0, Math.min(255, Math.round(lum + (r - lum) * 1.18)));
+      px[i + 1] = Math.max(0, Math.min(255, Math.round(lum + (g - lum) * 1.18)));
+      px[i + 2] = Math.max(0, Math.min(255, Math.round(lum + (b - lum) * 1.18)));
     }
     // ROUND 13: repaint warp-misplaced sea texels on terrain-land (see
     // repaintCoastlineTexture). Count is exposed on the texture status
@@ -789,7 +853,14 @@ function liftSatelliteTexture(tex) {
     ctx.putImageData(data, 0, 0);
     const out = new THREE.CanvasTexture(canvas);
     out.colorSpace = THREE.SRGBColorSpace;
-    out.anisotropy = 4;
+    // Round 18: anisotropy 4 -> 16 (driver clamps to its max). At
+    // the Default camera's grazing angle the east terrain minifies
+    // ~10:1 along the view axis; 4x left visible texel blocks
+    // there. Mipmaps stay LinearMipmapLinear (the default) so the
+    // coastline does not shimmer.
+    out.anisotropy = 16;
+    out.minFilter = THREE.LinearMipmapLinearFilter;
+    out.magFilter = THREE.LinearFilter;
     return out;
   } catch (e) {
     return null;
@@ -840,7 +911,10 @@ function buildGridGeometry(xs, zs) {
       // terrainHeight calls per vertex, ~0.2 s at load.
       const rMean = (terrainHeight(x + 6, z) + terrainHeight(x - 6, z)
         + terrainHeight(x, z + 6) + terrainHeight(x, z - 6)) * 0.25;
-      const shade = 1 + Math.max(-0.13, Math.min(0.13, (h - rMean) * 0.45));
+      // Round 18: asymmetric clamp (-0.09 valley / +0.17 crest) —
+      // valleys no longer crush the dark satellite albedo, crests
+      // carry more of the relief cue.
+      const shade = 1 + Math.max(-0.09, Math.min(0.17, (h - rMean) * 0.5));
       colors[p - 3] = col[0] * shade;
       colors[p - 2] = col[1] * shade;
       colors[p - 1] = col[2] * shade;
@@ -922,11 +996,26 @@ export function createMap(scene) {
   // while the texture dominates the pixel. The fog change is a string
   // replace on the stock fog chunk — if the chunk ever changes it
   // silently no-ops and the terrain just gets full fog again.
-  terrainMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, vertexColors: true });
+  // ROUND 18 — albedo floor via emissiveMap: the same satellite
+  // texture is bound as emissiveMap with a cool moonlight tint, and
+  // seasons.js drives emissiveIntensity (0.05 day -> 0.20 full
+  // night, only once emissiveMap exists). Root cause it fixes:
+  // night terrain stayed near-black through two rounds of light
+  // increases because the hemi/ambient COLOURS were near-black in
+  // linear space (0x2a3a5c = 0.023/0.045/0.110) and the moon is
+  // grazing for much of the night, so top faces got almost no
+  // directional light either. An albedo-proportional floor makes
+  // land/coast readable at any moon angle while keeping the
+  // satellite colours (it is the texture itself, tinted cool), and
+  // seasons.js lifts the night light colours as the primary fix.
+  terrainMat = new THREE.MeshStandardMaterial({
+    roughness: 0.95, metalness: 0, vertexColors: true,
+    emissive: 0xa9c0de, emissiveIntensity: 0
+  });
   terrainMat.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace(
       'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );',
-      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor * 0.5 );'
+      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor * 0.4 );'
     );
   };
   const tex = new THREE.TextureLoader().load(
@@ -939,8 +1028,9 @@ export function createMap(scene) {
       }
       if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
       t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 4;
+      t.anisotropy = 16;
       terrainMat.map = liftSatelliteTexture(t) || t;
+      terrainMat.emissiveMap = terrainMat.map; // albedo floor (above)
       terrainMat.needsUpdate = true;
     },
     undefined,
@@ -948,6 +1038,8 @@ export function createMap(scene) {
       _satStatus.state = 'failed';
       if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
       terrainMat.color.setHex(0x5a6b62);
+      terrainMat.emissive.setHex(0x000000); // no texture: no flat glow
+      terrainMat.emissiveIntensity = 0;
     }
   );
 

@@ -31,8 +31,8 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 //
 // Instance dimension ranges (for the bounds audit; a whole
 // InstancedMesh Box3 is the aggregate extent, not one instance):
-//   HK block footprint 0.055-0.098 u, total height 0.045-0.225 u
-//     (few harbour-centre towers 0.225-0.28 u); ICC 0.60 u on a
+//   HK block footprint 0.065-0.115 u, total height 0.065-0.23 u
+//     (few harbour-centre towers 0.24-0.30 u); ICC 0.60 u on a
 //     0.14 u shaft / 0.24 u podium, IFC 0.52 u on 0.13 / 0.22 u.
 //   Regional block footprint 0.05-0.11 u, height 0.011-0.083 u.
 //   Taipei 101 podium 0.06 u, shaft ~0.033 u, total 0.21 u.
@@ -198,17 +198,23 @@ function canvasTex(w, h, draw) {
 function makeFacadeTextures() {
   const lit = [];
   for (let i = 0; i < 64; i++) lit.push(Math.random());
+  // Round 18 facade contrast: frame lightened (#9aa0a4 -> #c9ced2),
+  // glazing darkened to blue-grey glass (#2f3d49 family), slab lines
+  // stronger. Round 17 buildings did not read at Default/HK because
+  // pale tint x mid-grey facade sat at the same value as the pale
+  // district tint under them; the value separation now comes from
+  // dark glass + light frame + darker instance tints (URBAN_TINTS).
   const diffuse = canvasTex(256, 256, (ctx) => {
-    ctx.fillStyle = '#9aa0a4'; ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = '#c9ced2'; ctx.fillRect(0, 0, 256, 256);
     for (let fy = 0; fy < 8; fy++) {
       for (let bx = 0; bx < 8; bx++) {
         const x = bx * 32, y = fy * 32, r = lit[fy * 8 + bx];
-        ctx.fillStyle = r < 0.38 ? '#5d6066' : (r < 0.72 ? '#46525e' : '#596670');
-        ctx.fillRect(x + 5, y + 6, 22, 20);
-        ctx.fillStyle = 'rgba(255,255,255,0.16)';
-        ctx.fillRect(x + 5, y + 6, 22, 4);
+        ctx.fillStyle = r < 0.38 ? '#3d4a55' : (r < 0.72 ? '#2f3d49' : '#46586a');
+        ctx.fillRect(x + 4, y + 5, 24, 21);
+        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        ctx.fillRect(x + 4, y + 5, 24, 4);
       }
-      ctx.fillStyle = 'rgba(40,46,54,0.55)';
+      ctx.fillStyle = 'rgba(30,38,46,0.65)';
       ctx.fillRect(0, fy * 32 + 29, 256, 3); // floor slab line
     }
   });
@@ -255,10 +261,12 @@ const roofTex = canvasTex(128, 128, (ctx) => {
   }
 });
 const canopyTex = canvasTex(128, 128, (ctx) => {
-  ctx.fillStyle = '#a9b596'; ctx.fillRect(0, 0, 128, 128);
+  // Round 18: brighter base + stronger speckle contrast so grove
+  // masses read as textured canopy, not dark blobs, at Default.
+  ctx.fillStyle = '#b8c4a4'; ctx.fillRect(0, 0, 128, 128);
   for (let i = 0; i < 2600; i++) {
     const r = Math.random();
-    ctx.fillStyle = r < 0.4 ? 'rgba(52,76,40,0.5)' : r < 0.75 ? 'rgba(96,122,70,0.45)' : 'rgba(150,164,110,0.4)';
+    ctx.fillStyle = r < 0.4 ? 'rgba(44,68,34,0.55)' : r < 0.75 ? 'rgba(92,122,64,0.5)' : 'rgba(168,182,120,0.45)';
     ctx.fillRect(Math.random() * 128, Math.random() * 128, 3, 3);
   }
 });
@@ -335,7 +343,10 @@ function finishInstanced(mesh, count) {
 }
 
 // Muted urban palette — glass/concrete, no saturated confetti.
-const URBAN_TINTS = [0xb4babe, 0xa8b4ba, 0xbab6ac, 0x9fabb2, 0xb0aca2, 0x97a4ac, 0xb6b2aa, 0xa4b0a8];
+// Round 18: widened and darkened (was all 0x97-0xba pale) so blocks
+// separate from the pale district ground by value and hue
+// (blue-grey glass vs warm concrete) at Default/HK.
+const URBAN_TINTS = [0x9fb2bc, 0x8fa0ac, 0xb8ac9c, 0x93a8b4, 0xc2b8a8, 0x7f929e, 0xaeb6ae, 0x9aa8a2];
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 // ---------- Hong Kong skyline (dense instanced blocks, destructible) ----------
@@ -357,8 +368,10 @@ function makeRoofDetailGeometry() {
   const tank = new THREE.CylinderGeometry(0.13, 0.13, 0.6, 7); tank.translate(0.28, 0.52, -0.22);
   return mergeGeometries([slab, plant, tank]);
 }
+// Round 18: darker roof value (0x565e66) so rooftops separate from
+// pale district ground from above; LOD extended below.
 const roofDetailMat = new THREE.MeshStandardMaterial({
-  color: 0x6e7276, roughness: 0.9, transparent: true
+  color: 0x565e66, roughness: 0.9, transparent: true
 });
 const detailFadeMats = []; // {mat, near, far, meshes:[...]}
 
@@ -403,7 +416,12 @@ function placeSkyline() {
   hkRoofMesh.name = 'asset-hk-skyline-roofs';
   hideInstances(hkRoofMesh, HK_MAX);
   hkGroup.add(hkTowerMesh, hkPodiumMesh, hkRoofMesh);
-  detailFadeMats.push({ mat: roofDetailMat, near: 40, far: 70, meshes: [hkRoofMesh] });
+  // Round 18: roof LOD 40-70 -> 120-165. At Default (~121 u) the
+  // camera mostly sees rooftops; round 17 faded them out by 70 u,
+  // leaving facade-textured box tops at the same value as the
+  // district tint. Roofs now carry the Default city read and fade
+  // only before Region, with the towers.
+  detailFadeMats.push({ mat: roofDetailMat, near: 120, far: 165, meshes: [hkRoofMesh] });
   // Individual blocks are sub-pixel confetti beyond ~190 u (Region);
   // the district ground tint + city-light points carry the urban
   // read there. Non-transparent mats: opacity is ignored, the
@@ -434,11 +452,17 @@ function placeSkyline() {
         if (y <= LAND_Y || y > 0.42) continue; // land only, off the peaks (compressed terrain)
         if (y > 0.26 && Math.random() > 1.15 - y * 1.6) continue; // thin out on steep hillsides
         const centre = clamp(1.1 - rn, 0.15, 1);
-        let h = 0.045 + 0.18 * Math.pow(Math.random(), 2.1) * centre * zn.hBoost;
-        if (Math.random() < 0.016 * centre) h = rand(0.225, 0.28); // few taller offices
-        h = clamp(h, 0.045, 0.28);
-        const w = rand(0.055, 0.098);
-        const d = rand(0.055, 0.098);
+        // Round 18 massing: round 17's pow-2.1 distribution put most
+        // blocks at the 0.045 u floor (36 m) — sub-pixel stubs at
+        // Default (~121 u) that never read as a city. HK harbour
+        // blocks are typically 25-60 floors (75-180 m = 0.09-0.225 u
+        // at x1.5); the distribution now centres there, still inside
+        // the x1.5 contract (max 0.30 u = 240 m, below ICC/IFC).
+        let h = 0.065 + 0.165 * Math.pow(Math.random(), 1.7) * centre * zn.hBoost;
+        if (Math.random() < 0.02 * centre) h = rand(0.24, 0.30); // few taller offices
+        h = clamp(h, 0.065, 0.30);
+        const w = rand(0.065, 0.115);
+        const d = rand(0.065, 0.115);
         const hasPodium = Math.random() < 0.65;
         const b = {
           x, z, y: y - 0.008, w, d, h,
@@ -560,7 +584,7 @@ const DISTANT_CITIES = [
   { name: 'Taipei', cx: 257, cz: -70, rx: 5, rz: 14, cap: 2200, step: 0.11, dens: 0.27, hMax: 0.068, angle: 0.35, tint: 0xb0bac0 }
 ];
 const cityRoofMat = new THREE.MeshStandardMaterial({
-  color: 0x707678, roughness: 0.92, transparent: true
+  color: 0x5c6468, roughness: 0.92, transparent: true
 });
 
 function placeDistantSkylines() {
@@ -609,7 +633,7 @@ function placeDistantSkylines() {
     sceneryGroup.add(mesh, roof);
     sceneryCounts.cities[city.name] = placed;
   }
-  detailFadeMats.push({ mat: cityRoofMat, near: 55, far: 95, meshes: roofMeshes });
+  detailFadeMats.push({ mat: cityRoofMat, near: 110, far: 160, meshes: roofMeshes });
   // Same far-LOD rule as HK: blocks hide past ~190 u, district
   // tint + city lights carry Shenzhen/Guangzhou/Zhuhai/Taipei.
   for (const m of blockMeshes) {
@@ -671,41 +695,86 @@ function placeTaipei101() {
 // pavement between the blocks; at Default/Region HK / Shenzhen /
 // Guangzhou / Zhuhai / Taipei read as coherent urban areas, and
 // the block meshes themselves hide beyond ~190 u (see LOD fades).
-const districtTex = canvasTex(256, 256, (ctx) => {
-  ctx.fillStyle = '#a7adb2'; ctx.fillRect(0, 0, 256, 256);
-  // City-block noise: muted grey rectangles, no saturated colour.
-  const blockCols = ['#9aa1a6', '#b2b8bc', '#a2a8a4', '#989ea6', '#acb0aa'];
-  for (let i = 0; i < 260; i++) {
-    ctx.fillStyle = blockCols[i % blockCols.length];
-    ctx.fillRect(Math.random() * 256, Math.random() * 256,
-      6 + Math.random() * 22, 6 + Math.random() * 22);
+// ROUND 18 district texture: round 17's tile was 0.32 u (HK) — about
+// one screen pixel at Default (~121 u, footprint ~0.3 u/px) — so the
+// street pattern mip-averaged to its mean grey and the district
+// read as a grey smudge. The tile is now 0.85 u (HK) / 2.2 u
+// (regional): major streets every ~0.21 u (255 m arterial spacing,
+// core) survive at Default as a street/block pattern, and the block
+// fills vary grey-blue / warm brown / rooftop pale with occasional
+// park green, at strong enough contrast to survive minification.
+// 512 px canvas so HK-view streets stay crisp.
+const districtTex = canvasTex(512, 512, (ctx) => {
+  ctx.fillStyle = '#8f979e'; ctx.fillRect(0, 0, 512, 512);
+  // City blocks on a jittered grid: each cell a rooftop/pavement
+  // tone; ~7% park green, ~10% warm brown (older fabric).
+  const blockCols = ['#a8b0b6', '#98a4ae', '#b4b8b2', '#8b98a4', '#aca49a',
+    '#9aa8a2', '#b8b2a6', '#93a0ac', '#a29a8e', '#7e8c96'];
+  const cell = 32;
+  for (let gy = 0; gy < 512 / cell; gy++) {
+    for (let gx = 0; gx < 512 / cell; gx++) {
+      const r = Math.random();
+      ctx.fillStyle = r < 0.07 ? '#6d8563' : r < 0.17 ? '#a08b74'
+        : blockCols[Math.floor(Math.random() * blockCols.length)];
+      const jx = (Math.random() - 0.5) * 4, jy = (Math.random() - 0.5) * 4;
+      ctx.fillRect(gx * cell + 2 + jx, gy * cell + 2 + jy, cell - 4, cell - 4);
+      // Rooftop inner tone: lighter slab inside darker block edge.
+      if (Math.random() < 0.6) {
+        ctx.fillStyle = Math.random() < 0.5 ? 'rgba(230,234,236,0.35)' : 'rgba(52,60,68,0.28)';
+        ctx.fillRect(gx * cell + 7 + jx, gy * cell + 7 + jy, cell - 14, cell - 14);
+      }
+    }
   }
-  // Street grid: major roads every 64 px, minor every 32 px.
-  ctx.fillStyle = '#7c848a';
-  for (let i = 0; i <= 256; i += 64) { ctx.fillRect(i - 3, 0, 6, 256); ctx.fillRect(0, i - 3, 256, 6); }
-  ctx.fillStyle = 'rgba(124,132,138,0.55)';
-  for (let i = 32; i < 256; i += 64) { ctx.fillRect(i - 1, 0, 2, 256); ctx.fillRect(0, i - 1, 256, 2); }
+  // Street grid: major roads every 128 px, minor every 64 px, dark
+  // asphalt so the grid reads after mip averaging.
+  ctx.fillStyle = '#4e585f';
+  for (let i = 0; i <= 512; i += 128) { ctx.fillRect(i - 5, 0, 10, 512); ctx.fillRect(0, i - 5, 512, 10); }
+  ctx.fillStyle = 'rgba(78,88,95,0.75)';
+  for (let i = 64; i < 512; i += 128) { ctx.fillRect(i - 2, 0, 4, 512); ctx.fillRect(0, i - 2, 512, 4); }
 });
 
 const DISTRICTS = [
   // cx, cz, rx, rz, angle, alpha, uvScale (u per texture tile), step, lift, tint
-  { cx: 0.3, cz: 3.1, rx: 6.8, rz: 1.55, angle: -0.06, alpha: 0.62, uv: 0.32, step: 0.34, lift: 0.007, tint: 0xe6eaec }, // HK Island
-  { cx: 0.2, cz: -2.6, rx: 4.8, rz: 3.4, angle: 0.05, alpha: 0.60, uv: 0.32, step: 0.34, lift: 0.007, tint: 0xe4e8ea }, // Kowloon
-  { cx: -6.4, cz: -6, rx: 1.5, rz: 1.4, angle: 0.3, alpha: 0.55, uv: 0.32, step: 0.3, lift: 0.007, tint: 0xe6eaec }, // Tsuen Wan
-  { cx: 0.2, cz: -7.9, rx: 1.7, rz: 1.5, angle: -0.2, alpha: 0.55, uv: 0.32, step: 0.3, lift: 0.007, tint: 0xe6eaec }, // Sha Tin
-  { cx: 5, cz: -9, rx: 1.5, rz: 1.4, angle: 0.15, alpha: 0.55, uv: 0.32, step: 0.3, lift: 0.007, tint: 0xe6eaec }, // Tseung Kwan O
-  { cx: 0, cz: -12, rx: 12.5, rz: 6.5, angle: 0.08, alpha: 0.58, uv: 0.9, step: 0.8, lift: 0.014, tint: 0xe2eaf0 }, // Shenzhen
-  { cx: -55, cz: -55, rx: 10.5, rz: 10.5, angle: -0.15, alpha: 0.55, uv: 0.9, step: 0.85, lift: 0.014, tint: 0xeee8dc }, // Guangzhou
-  { cx: -31, cz: 2, rx: 9.5, rz: 7.5, angle: 0.2, alpha: 0.55, uv: 0.9, step: 0.85, lift: 0.014, tint: 0xe8ecea }, // Zhuhai
-  { cx: 257, cz: -70, rx: 5.5, rz: 14.5, angle: 0.35, alpha: 0.55, uv: 0.9, step: 0.85, lift: 0.014, tint: 0xe4eaee } // Taipei
+  // Round 18: uv tile 0.32 -> 0.85 u core / 0.9 -> 2.2 u regional
+  // (see districtTex), centre alpha up, tint slightly deeper so the
+  // patch is urban fabric over the satellite, not a pale wash.
+  { cx: 0.3, cz: 3.1, rx: 6.8, rz: 1.55, angle: -0.06, alpha: 0.74, uv: 0.85, step: 0.34, lift: 0.007, tint: 0xdfe6ea }, // HK Island
+  { cx: 0.2, cz: -2.6, rx: 4.8, rz: 3.4, angle: 0.05, alpha: 0.72, uv: 0.85, step: 0.34, lift: 0.007, tint: 0xdde4e8 }, // Kowloon
+  { cx: -6.4, cz: -6, rx: 1.5, rz: 1.4, angle: 0.3, alpha: 0.66, uv: 0.85, step: 0.3, lift: 0.007, tint: 0xdfe6ea }, // Tsuen Wan
+  { cx: 0.2, cz: -7.9, rx: 1.7, rz: 1.5, angle: -0.2, alpha: 0.66, uv: 0.85, step: 0.3, lift: 0.007, tint: 0xdfe6ea }, // Sha Tin
+  { cx: 5, cz: -9, rx: 1.5, rz: 1.4, angle: 0.15, alpha: 0.66, uv: 0.85, step: 0.3, lift: 0.007, tint: 0xdfe6ea }, // Tseung Kwan O
+  { cx: 0, cz: -12, rx: 12.5, rz: 6.5, angle: 0.08, alpha: 0.68, uv: 2.2, step: 0.8, lift: 0.014, tint: 0xdbe6ee }, // Shenzhen
+  { cx: -55, cz: -55, rx: 10.5, rz: 10.5, angle: -0.15, alpha: 0.66, uv: 2.2, step: 0.85, lift: 0.014, tint: 0xe8e0d0 }, // Guangzhou
+  { cx: -31, cz: 2, rx: 9.5, rz: 7.5, angle: 0.2, alpha: 0.66, uv: 2.2, step: 0.85, lift: 0.014, tint: 0xe0e6e2 }, // Zhuhai
+  { cx: 257, cz: -70, rx: 5.5, rz: 14.5, angle: 0.35, alpha: 0.66, uv: 2.2, step: 0.85, lift: 0.014, tint: 0xdde6ea } // Taipei
 ];
 
+let districtMat = null; // driven in updateScenery (night albedo floor)
 function placeDistrictTints() {
   const pos = [], col = [], alp = [], uv = [], idx = [];
   const tint = new THREE.Color();
   const sstep = (a, b, x) => {
     const t = clamp((x - a) / (b - a), 0, 1);
     return t * t * (3 - 2 * t);
+  };
+  // Low-frequency neighbourhood variation (round 18): value noise at
+  // ~2.2 u cells mixes the vertex tint between blue-grey, warm
+  // brown and neutral, so even where the street texture minifies
+  // away (Region) the district has large-scale urban variation
+  // instead of one flat grey. Deterministic hash, no allocation.
+  const hash2 = (ix, iz) => {
+    let n = (ix * 374761393 + iz * 668265263) | 0;
+    n = (n ^ (n >> 13)) | 0;
+    n = Math.imul(n, 1274126177);
+    return ((n ^ (n >> 16)) >>> 0) / 4294967296;
+  };
+  const vnoise = (x, z, cell) => {
+    const ix = Math.floor(x / cell), iz = Math.floor(z / cell);
+    const fx = x / cell - ix, fz = z / cell - iz;
+    const sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+    const a = hash2(ix, iz), b = hash2(ix + 1, iz);
+    const c = hash2(ix, iz + 1), e = hash2(ix + 1, iz + 1);
+    return (a * (1 - sx) + b * sx) * (1 - sz) + (c * (1 - sx) + e * sx) * sz;
   };
   for (const d of DISTRICTS) {
     tint.setHex(d.tint);
@@ -722,13 +791,21 @@ function placeDistrictTints() {
         const z = d.cz + lu * sinA + lv * cosA;
         const rn = Math.hypot(lu / d.rx, lv / d.rz);
         const gy = groundY(x, z);
-        // Alpha: full inside, fading at the ellipse rim, zero on
-        // sea so the patch never tints the harbour/estuary.
-        const a = gy <= LAND_Y ? 0 : d.alpha * (1 - sstep(0.68, 1.0, rn));
+        // Alpha: full inside, fading at the ellipse rim (round 18:
+        // falloff 0.68 -> 0.78 start, solid core), soft-clipped at
+        // the coastline so the patch never tints the harbour.
+        const a = d.alpha * (1 - sstep(0.78, 1.0, rn)) * sstep(LAND_Y, LAND_Y + 0.05, gy);
         alphas[j * (nu + 1) + i] = a;
         pos.push(x, gy + d.lift, z);
-        const jitter = 0.96 + Math.random() * 0.08;
-        col.push(Math.min(1, tint.r * jitter), Math.min(1, tint.g * jitter), Math.min(1, tint.b * jitter));
+        // Neighbourhood tint mix (see vnoise above): warm patches
+        // where n1 is high, blue-grey where n2 is high.
+        const warm = vnoise(x, z, 2.2);
+        const cool = vnoise(x + 37.5, z - 11.3, 3.1);
+        const jitter = 0.97 + Math.random() * 0.06;
+        col.push(
+          Math.min(1, tint.r * jitter * (0.90 + 0.20 * warm)),
+          Math.min(1, tint.g * jitter * (0.94 + 0.10 * warm)),
+          Math.min(1, tint.b * jitter * (0.90 + 0.20 * cool)));
         alp.push(a);
         uv.push(x / d.uv, z / d.uv);
       }
@@ -754,8 +831,13 @@ function placeDistrictTints() {
   const mat = new THREE.MeshStandardMaterial({
     map: districtTex, vertexColors: true, transparent: true,
     depthWrite: false, roughness: 0.95, metalness: 0,
+    // Albedo floor like the terrain (map.js): emissiveMap is the
+    // street texture, intensity driven by nightF in updateScenery,
+    // so urban fabric stays readable under moonlight.
+    emissive: 0x9db4cc, emissiveMap: districtTex, emissiveIntensity: 0.04,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
   });
+  districtMat = mat;
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = 'attribute float aAlpha;\nvarying float vAlpha;\n' +
       shader.vertexShader.replace('#include <begin_vertex>',
@@ -791,8 +873,10 @@ const villageClusters = []; // {x,z,y,core,alive,houseIndices:[]}
 
 // Village separation at distance is colour: pale walls + warm
 // terracotta roofs, against dark groves and striped fields.
-const WALL_TINTS = [0xe8e2d2, 0xdfd8c6, 0xd6cbb4, 0xe2ded2, 0xccc0aa, 0xc2c8c4];
-const ROOF_TINTS = [0x9a5f43, 0x8a5640, 0x7a4f3a, 0x95543c, 0x6e5a4a, 0x5f6a6e];
+// Round 18: warmer/more saturated terracotta roofs + brighter walls
+// so villages separate from grove green and field stripes by hue.
+const WALL_TINTS = [0xf0e8d8, 0xe8dec8, 0xdfd0b4, 0xece6da, 0xd8c8ac, 0xccd4cc];
+const ROOF_TINTS = [0xb06a48, 0x9e5c3e, 0x8a5138, 0xa85f3f, 0x7d6248, 0x66727a];
 
 const SETTLEMENTS = [
   // Inland Guangdong towns / Taiwan settlements (regional scale).
@@ -940,8 +1024,11 @@ sceneryGroup.add(farmGroup);
 // Crop stripes separated by hue/value so field systems read as
 // patterned agriculture against grove green and village roofs:
 // rice yellow-green, crop green, ploughed brown, watery paddy.
-const CROP_COLOURS = [0xa8b06a, 0x6f8f4e, 0x8a6a4a, 0x7fa08a, 0xb5a86a, 0x5d7f46, 0x96754e, 0x93a85e, 0x7d9455];
-const POND_COLOURS = [0x5a6f76, 0x64807e, 0x52666e, 0x6f8a90];
+// Round 18: stronger hue/value separation (rice yellow-green,
+// ploughed brown, paddy teal) so field systems read as patterned
+// agriculture against groves and village roofs at Default.
+const CROP_COLOURS = [0xb8c46e, 0x7a9e52, 0x96684a, 0x86b0a4, 0xc4b46e, 0x688c4c, 0xa67c52, 0xa4b862, 0x87a45c];
+const POND_COLOURS = [0x6a828c, 0x74948e, 0x5e767f, 0x7f9ca2];
 
 function makeGeomBuilder() {
   return { pos: [], col: [], idx: [], n: 0 };
@@ -1135,7 +1222,7 @@ function hashNoise(x, y, z) {
 
 function makeCanopyGeometry(detail, seed, nBlobs = 6) {
   const blobs = [];
-  const greens = [0x3e6034, 0x33542e, 0x4a6c3c, 0x3a5c32, 0x557040, 0x2e4c28];
+  const greens = [0x4a703c, 0x3d6234, 0x587c44, 0x466838, 0x648048, 0x38582e];
   for (let i = 0; i < nBlobs; i++) {
     const a = (i / nBlobs) * Math.PI * 2 + seed;
     const ringR = i === 0 ? 0 : rand(0.18, 0.3);
@@ -1373,8 +1460,9 @@ export function setupScenery() {
   finishInstanced(groveCoreMesh, groveCoreCount);
   finishInstanced(groveRegMesh, groveRegCount);
   finishInstanced(trunkMesh, groveCoreCount);
-  beaconMat = makePoints(beaconPositions, 0xff5566, 2, 'asset-hk-beacons');
-  cityLightMat = makePoints(cityLightPositions, 0xffd9a0, 1.6, 'asset-city-lights');
+  // Round 18: points, not balls (1.7 / 1.35 px, was 2 / 1.6).
+  beaconMat = makePoints(beaconPositions, 0xff5566, 1.7, 'asset-hk-beacons');
+  cityLightMat = makePoints(cityLightPositions, 0xffd9a0, 1.35, 'asset-city-lights');
 }
 
 // LOD fade + night emissive. Camera distance is the only input;
@@ -1403,10 +1491,11 @@ export function updateScenery(dt) {
     for (const mesh of d.meshes) mesh.visible = vis;
   }
   const nightF = (_seasonHud && _seasonHud.nightF) || 0;
-  const glow = clamp(0.05 + nightF * 0.6 + state.stormMood * 0.2, 0.05, 0.8);
+  const glow = clamp(0.05 + nightF * 0.85 + state.stormMood * 0.2, 0.05, 1.0);
   for (const m of glowMats) m.emissiveIntensity = glow;
-  if (beaconMat) beaconMat.opacity = clamp(0.2 + nightF * 0.65, 0, 0.85);
-  if (cityLightMat) cityLightMat.opacity = clamp(nightF * 0.55 + state.stormMood * 0.12, 0, 0.65);
+  if (districtMat) districtMat.emissiveIntensity = 0.04 + nightF * 0.13;
+  if (beaconMat) beaconMat.opacity = clamp(0.2 + nightF * 0.6, 0, 0.8);
+  if (cityLightMat) cityLightMat.opacity = clamp(nightF * 0.75 + state.stormMood * 0.12, 0, 0.85);
 }
 
 export function updateTreeRegrowth(dt) {
