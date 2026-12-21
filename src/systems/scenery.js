@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { scene, camera, controls, applyCloseRangePixelCap } from '../core/three-setup.js';
+import { scene, camera, controls, applyCloseRangePixelCap, HK_PERF_MODE } from '../core/three-setup.js';
 import { state } from '../core/state.js';
 import { terrainHeight, WORLD_MIN_X, WORLD_MAX_X, WORLD_MIN_Z, WORLD_MAX_Z } from '../world/map.js';
 import { effects } from './effects.js';
@@ -121,6 +121,16 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 //   dt 0, so the hk shot previously kept Default-distance fades
 //   (semi-transparent roofs/houses/hills = extra overdraw).
 
+// ROUND 24 EMERGENCY (live ?shot=hk STILL hung after round 23):
+// simulation shows towers cover only ~0.9 screen layers; the
+// real load is ~730k scenery tris/frame, over half off-screen
+// geometry never frustum-culled (regional groves ~215k, farms
+// ~140k, trunks ~97k, houses ~58k) plus transparent drapes.
+// Close safe mode (dist < 12, ?hkperf=full default) hides those
+// systems and the district drape, keeps every HK tower/podium/
+// roof, waterfront row, ICC/IFC, apron, core groves and hill
+// drape, and three-setup.js caps pixelRatio at 1.0 with shadows
+// off. Scenery falls to ~220k tris/frame, skyline unchanged.
 export const sceneryGroup = new THREE.Group();
 sceneryGroup.name = 'asset-scenery';
 scene.add(sceneryGroup);
@@ -1285,6 +1295,7 @@ const DISTRICTS = [
 ];
 
 let districtMat = null; // driven in updateScenery (night albedo floor)
+let districtMesh = null; // round 24: hidden in close safe mode
 function placeDistrictTints() {
   const pos = [], col = [], alp = [], uv = [], idx = [];
   const tint = new THREE.Color();
@@ -1366,6 +1377,7 @@ function placeDistrictTints() {
   };
   mat.customProgramCacheKey = () => 'scenery-district-tint';
   const mesh = new THREE.Mesh(geom, mat);
+  districtMesh = mesh;
   mesh.name = 'asset-district-urban-tint';
   mesh.renderOrder = 1;
   mesh.frustumCulled = false;
@@ -2157,6 +2169,7 @@ function scatterTreesInBox(x0, x1, z0, z1, target, attempts, onlyLowland, region
 // night read (urban texture from Default/Region); opacity follows
 // night factor + storm mood in updateScenery. No per-frame work.
 let beaconMat = null, cityLightMat = null;
+let beaconPoints = null, cityLightPoints = null; // round 24: skip draws at opacity 0
 function makePoints(positions, color, size, name) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -2169,7 +2182,7 @@ function makePoints(positions, color, size, name) {
   points.frustumCulled = false;
   sceneryGroup.add(points);
   sceneryCounts.drawCallsApprox += 1;
-  return mat;
+  return { mat, points };
 }
 
 let _seasonHud = null; // lazy: static import would cycle scenery->seasons->sky->enemies->scenery
@@ -2198,8 +2211,10 @@ export function setupScenery() {
   finishInstanced(groveRegMesh, groveRegCount);
   finishInstanced(trunkMesh, groveCoreCount);
   // Round 18: points, not balls (1.7 / 1.35 px, was 2 / 1.6).
-  beaconMat = makePoints(beaconPositions, 0xff5566, 1.7, 'asset-hk-beacons');
-  cityLightMat = makePoints(cityLightPositions, 0xffd9a0, 1.35, 'asset-city-lights');
+  ({ mat: beaconMat, points: beaconPoints } =
+    makePoints(beaconPositions, 0xff5566, 1.7, 'asset-hk-beacons'));
+  ({ mat: cityLightMat, points: cityLightPoints } =
+    makePoints(cityLightPositions, 0xffd9a0, 1.35, 'asset-city-lights'));
 }
 
 // LOD fade + night emissive. Camera distance is the only input;
@@ -2233,6 +2248,7 @@ export function updateScenery(dt) {
   // so the intro pull-back resizes once, not per frame.
   if (!_closePerf && dist < 12) { _closePerf = true; applyCloseRangePixelCap(true); }
   else if (_closePerf && dist > 16) { _closePerf = false; applyCloseRangePixelCap(false); }
+  const closeSafe = _closePerf && HK_PERF_MODE === 'full';
   for (const d of detailFadeMats) {
     const f = clamp((d.far - dist) / Math.max(1, d.far - d.near), 0, 1);
     d.mat.opacity = f;
@@ -2243,12 +2259,27 @@ export function updateScenery(dt) {
     const vis = f > 0.02;
     for (const mesh of d.meshes) mesh.visible = vis;
   }
+  // Round 24 close safe mode: hide off-screen / sub-pixel systems
+  // (see header). Applied AFTER the detailFade loop so it wins
+  // over fade visibility; restored automatically when far.
+  if (groveRegMesh) groveRegMesh.visible = !closeSafe;
+  if (trunkMesh) trunkMesh.visible = !closeSafe && dist < 55;
+  farmGroup.visible = !closeSafe;
+  villageGroup.visible = !closeSafe;
+  if (districtMesh) districtMesh.visible = !closeSafe;
+  if (hkTowerMesh) {
+    hkTowerMesh.castShadow = !closeSafe;
+    hkTowerMesh.receiveShadow = !closeSafe;
+  }
+  if (hkPodiumMesh) hkPodiumMesh.receiveShadow = !closeSafe;
   const nightF = (_seasonHud && _seasonHud.nightF) || 0;
   const glow = clamp(0.05 + nightF * 0.85 + state.stormMood * 0.2, 0.05, 1.0);
   for (const m of glowMats) m.emissiveIntensity = glow;
   if (districtMat) districtMat.emissiveIntensity = 0.015 + nightF * 0.06; // round 19: no glowing quilt
   if (beaconMat) beaconMat.opacity = clamp(0.2 + nightF * 0.6, 0, 0.8);
   if (cityLightMat) cityLightMat.opacity = clamp(nightF * 0.75 + state.stormMood * 0.12, 0, 0.85);
+  if (beaconPoints) beaconPoints.visible = beaconMat.opacity > 0.01;
+  if (cityLightPoints) cityLightPoints.visible = cityLightMat.opacity > 0.01;
 }
 
 export function updateTreeRegrowth(dt) {
