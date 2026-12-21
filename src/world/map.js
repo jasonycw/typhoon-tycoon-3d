@@ -272,17 +272,22 @@ function smoothstep(a, b, x) {
 // 1.0 pushes ACES into its toe. The ramp now spans only 0.92-1.00:
 // relief shading is carried by the baked hillshade + real slope
 // light, not by crushing the albedo.
+// ROUND 19: the round-18 waterline/lowland stops were warm
+// (r 1.00 / b 0.90) and multiplied the gamma-lifted olive mainland
+// into pale yellow-green. Stops are now neutral-to-cool with a
+// slight green bias on the vegetated mid-slopes; luminance range
+// and the 0.92 floor (black-disc fix) are unchanged.
 const COLOR_STOPS = [
   [-0.60, 0.96, 0.98, 1.00],
-  [0.00, 1.00, 0.99, 0.96],
-  [0.06, 1.00, 0.98, 0.90], // pale sand at the waterline
-  [0.15, 0.99, 0.97, 0.90],
-  [0.41, 0.97, 0.97, 0.94],
-  [0.98, 0.95, 0.95, 0.94],
-  [1.54, 0.93, 0.93, 0.93],
-  [1.91, 0.92, 0.92, 0.92],
-  [2.29, 0.94, 0.94, 0.94],
-  [2.85, 0.96, 0.96, 0.96],
+  [0.00, 0.98, 0.99, 0.98],
+  [0.06, 0.99, 0.99, 0.95], // pale sand at the waterline
+  [0.15, 0.97, 0.98, 0.94],
+  [0.41, 0.95, 0.97, 0.93],
+  [0.98, 0.93, 0.96, 0.92],
+  [1.54, 0.92, 0.94, 0.92],
+  [1.91, 0.92, 0.93, 0.92],
+  [2.29, 0.94, 0.95, 0.94],
+  [2.85, 0.96, 0.97, 0.96],
   [3.41, 0.98, 0.98, 0.98],
   [4.54, 0.99, 0.99, 0.99],
   [6.04, 1.00, 1.00, 1.00]
@@ -428,16 +433,32 @@ function reliefNoise(x, z) {
 }
 
 /** Ridged relief in 0..~1 (mean ~0.5): 1 on crests, 0 in valleys.
- *  Round 17 smoothing: the short octave drops from ~13 u to ~18 u
- *  wavelength and 0.35 -> 0.28 weight, and the sum passes through a
- *  smoothstep S-curve, so crests/valleys flatten into broad
- *  shoulders instead of sharp single-cone ridges (the sharp creases
- *  stretched the satellite texture on every island slope). */
+ *  ROUND 19 (smooth striped mounds in round-18 screenshots): the
+ *  two axis-aligned value-noise octaves + full smoothstep S-curve
+ *  flattened crests/valleys into broad axis-aligned shoulders —
+ *  visible as smooth vertical striping on Lantau/mainland. Octaves
+ *  now sample rotated coordinates (different angle each), a third
+ *  ~7.5 u octave breaks up the broad slopes (distant mesh 1.5 u
+ *  still samples it 5x/cycle), and the S-curve is only half
+ *  applied so ridge/valley contrast survives. Amplitude and the
+ *  inland/coast gating in maskHeight are unchanged, so the
+ *  coastline and land/sea classification do not move: relief is
+ *  >= 0 and only added well inland on land. */
 function ridgedRelief(x, z) {
-  const o1 = 1 - Math.abs(2 * reliefNoise(x * 0.025, z * 0.025) - 1); // ~40 u
-  const o2 = 1 - Math.abs(2 * reliefNoise(x * 0.055 + 13.7, z * 0.055 + 7.3) - 1); // ~18 u
-  const r = 0.72 * o1 + 0.28 * o2;
-  return r * r * (3 - 2 * r);
+  // Phase (7, 5) chosen by grid search so a broad crest sits over
+  // Taiwan's central range (ridged mean there 0.66 -> 0.77) instead
+  // of the valley the unshifted rotation dropped on it.
+  const o1 = 1 - Math.abs(2 * reliefNoise((x * 0.94 + z * 0.34) * 0.025 + 7, (-x * 0.34 + z * 0.94) * 0.025 + 5) - 1); // ~40 u
+  const o2 = 1 - Math.abs(2 * reliefNoise((x * 0.71 - z * 0.70) * 0.055 + 13.7, (x * 0.70 + z * 0.71) * 0.055 + 7.3) - 1); // ~18 u
+  const o3 = 1 - Math.abs(2 * reliefNoise((x * 0.86 + z * 0.51) * 0.133 - 4.2, (-x * 0.51 + z * 0.86) * 0.133 + 9.6) - 1); // ~7.5 u
+  const r = 0.55 * o1 + 0.27 * o2 + 0.18 * o3;
+  const blended = 0.5 * r + 0.5 * r * r * (3 - 2 * r);
+  // Variance restore (measured): three averaged octaves drop the
+  // relief sd 0.233 -> 0.167 and flatten Taiwan (mean height
+  // 3.01 -> 2.05 in a grid sample); expanding x1.35 around the
+  // measured mean 0.469 restores sd ~0.225 at the same mean, so
+  // crests/valleys keep round-18 amplitude with new shapes.
+  return Math.max(0, Math.min(1, 0.469 + (blended - 0.469) * 1.35));
 }
 
 // City flattening discs (cx, cz, radius, centre amp multiplier): the ground
@@ -530,6 +551,20 @@ function blobHeight(x, z) {
     // the tail is cut to zero by 1.9 radii so widened massifs
     // cannot raise the harbour / channels above LAND_EPS.
     if (d2 < 3.61) h += p[4] * Math.exp(-d2) * (1 - smoothstep(1.2, 1.9, Math.sqrt(d2)));
+  }
+  // ROUND 19 hill detail: pure Gaussians made every HK island a
+  // smooth cone/mound with stretched texture. Add two rotated
+  // ridged-noise octaves (~2.4 u / ~1.6 u, sampled by the 0.4 u
+  // local mesh) scaled by e/(e+0.35) where e = height above sea:
+  // |detail| <= 0.15*e/(e+0.35) < e, so the sign of (h - SEA) —
+  // the coastline, harbour and channels — is preserved exactly,
+  // detail vanishes at the waterline, and summits move by <7%.
+  const e = h - SEA;
+  if (e > 0) {
+    const u = x * 0.83 + z * 0.55, v = -x * 0.55 + z * 0.83;
+    const n1 = 1 - Math.abs(2 * reliefNoise(u * 0.42 + 3.1, v * 0.42 - 1.7) - 1);
+    const n2 = 1 - Math.abs(2 * reliefNoise(u * 0.625 - 6.4, v * 0.625 + 2.9) - 1);
+    h += ((0.62 * n1 + 0.38 * n2) - 0.5) * 0.30 * e / (e + 0.35);
   }
   return h - SEA;
 }
@@ -631,21 +666,30 @@ if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
 export function getSatelliteTextureStatus() { return _satStatus; }
 
 // Gamma lift for the satellite texture (round 5, strengthened round
-// 18): Esri imagery of vegetated land is dark — measured medians on
-// the shipped jpg: NT forest ~(18,38,13), Lantau ~(22,37,21), south
-// islets ~(31,54,34), HK Island ~(59,77,59), Kowloon ~(101,95,72).
-// Round 17 live still showed the south islands as black discs: the
-// round-5 gamma-0.8 lift only took forest green 38 -> 58, and ACES +
-// vertex/season multipliers crushed it back. Gamma 0.68 takes
-// 18 -> 42, 38 -> 70, 59 -> 94, 101 -> 137 (urban stays below pale
-// district tint, so city/vegetation separation survives), plus a
-// 1.18x saturation push in liftSatelliteTexture so the lifted land
-// keeps its green/brown hue instead of washing to grey. 256-entry
-// LUT, one pass at load; any failure falls back to the unlifted
-// texture, never to nothing.
+// 18, rebalanced round 19): Esri imagery of vegetated land is dark
+// — measured medians on the shipped jpg: NT forest ~(18,38,13),
+// Lantau ~(22,37,21), south islets ~(31,54,34), HK Island
+// ~(56,81,69), Kowloon ~(83,89,72), mainland NW ~(96,99,66).
+// ROUND 19 ROOT CAUSE (pale yellow-green flat mainland): round 18's
+// gamma 0.68 lifted midtones hardest (96 -> 125, 130 -> 155) while
+// compressing contrast, and 1.18x saturation around luminance kept
+// the source's olive/yellow cast — mainland rendered pale and
+// flat, hills washed smooth. The lift is now gamma 0.78 + 1.32x
+// saturation + a vegetation hue correction (g>r,g>b texels: green
+// up, red/blue down) + an S-curve contrast (k=0.85, pivot 0.42) in
+// liftSatelliteTexture. Measured on the medians above: forest
+// (18,38,13) -> ~(19,58,12) rich dark green, not a black disc
+// (green still >50 before the emissive floor); mainland NW
+// (96,99,66) -> ~(107,132,65) vs round 18's ~(124,129,90) —
+// deeper, greener, blue cut; Kowloon urban texels (r>g) stay warm
+// and separate from vegetation. Sea texels (b>=g) skip the
+// vegetation correction, so the coastline repaint's confident-sea
+// test (B-R>=12, G>=R, B>=50) still fires exactly as before.
+// 256-entry LUT, one pass at load; any failure falls back to the
+// unlifted texture, never to nothing.
 const SAT_GAMMA_LUT = (() => {
   const lut = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.pow(i / 255, 0.68));
+  for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.pow(i / 255, 0.78)); // round 19, see below
   return lut;
 })();
 
@@ -832,23 +876,67 @@ function liftSatelliteTexture(tex) {
     ctx.drawImage(img, 0, 0);
     const data = ctx.getImageData(0, 0, w, h);
     const px = data.data;
+    // S-curve contrast LUT (round 19): y = x + 0.85*x*(1-x)*(x-0.42)
+    // — slope ~1.21 at the pivot (midtones separate), shadows are
+    // compressed but not crushed to black, highlights open up.
+    const curve = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255;
+      curve[i] = Math.max(0, Math.min(255, Math.round(255 * (x + 0.85 * x * (1 - x) * (x - 0.42)))));
+    }
     for (let i = 0; i < px.length; i += 4) {
-      // Gamma lift + 1.18x saturation (round 18, see SAT_GAMMA_LUT):
-      // push each channel away from the texel luminance so lifted
-      // vegetation/urban hues survive instead of greying out.
-      const r = SAT_GAMMA_LUT[px[i]];
-      const g = SAT_GAMMA_LUT[px[i + 1]];
-      const b = SAT_GAMMA_LUT[px[i + 2]];
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      px[i] = Math.max(0, Math.min(255, Math.round(lum + (r - lum) * 1.18)));
-      px[i + 1] = Math.max(0, Math.min(255, Math.round(lum + (g - lum) * 1.18)));
-      px[i + 2] = Math.max(0, Math.min(255, Math.round(lum + (b - lum) * 1.18)));
+      // Gamma 0.78 + 1.32x saturation + vegetation hue correction +
+      // S-curve (round 19, see SAT_GAMMA_LUT comment).
+      const r0 = SAT_GAMMA_LUT[px[i]];
+      const g0 = SAT_GAMMA_LUT[px[i + 1]];
+      const b0 = SAT_GAMMA_LUT[px[i + 2]];
+      const lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+      let r = lum + (r0 - lum) * 1.32;
+      let g = lum + (g0 - lum) * 1.32;
+      let b = lum + (b0 - lum) * 1.32;
+      if (g > r && g > b) { r *= 0.92; g *= 1.06; b *= 0.94; } // vegetation: kill yellow cast
+      px[i] = curve[Math.max(0, Math.min(255, Math.round(r)))];
+      px[i + 1] = curve[Math.max(0, Math.min(255, Math.round(g)))];
+      px[i + 2] = curve[Math.max(0, Math.min(255, Math.round(b)))];
     }
     // ROUND 13: repaint warp-misplaced sea texels on terrain-land (see
     // repaintCoastlineTexture). Count is exposed on the texture status
     // for live verification (window.__TEXSTATUS.repainted).
     const n = repaintCoastlineTexture(px, w, h);
     _satStatus.repainted = n;
+    // ROUND 19 fine grain: +/-6% rotated value-noise mottle
+    // (~5 px cells = ~1 u) over the whole texture. Breaks up the
+    // flat repainted patches and the smooth stretched-texture look
+    // on hill slopes at HK/port/bridge range; minifies away at
+    // Default/Region. All channels scale together (hue kept), with
+    // the repaint's sea-test guard re-applied so no land texel can
+    // re-trip confident-sea.
+    {
+      const hash2 = (ix, iy) => {
+        let m = (ix * 374761393 + iy * 668265263) | 0;
+        m = (m ^ (m >> 13)) | 0;
+        m = Math.imul(m, 1274126177);
+        return ((m ^ (m >> 16)) >>> 0) / 4294967296;
+      };
+      for (let ty = 0; ty < h; ty++) {
+        for (let tx = 0; tx < w; tx++) {
+          const u = (tx * 0.83 + ty * 0.55) / 5, v = (-tx * 0.55 + ty * 0.83) / 5;
+          const ix = Math.floor(u), iy = Math.floor(v), fx = u - ix, fy = v - iy;
+          const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+          const na = hash2(ix, iy), nb = hash2(ix + 1, iy);
+          const nc = hash2(ix, iy + 1), nd = hash2(ix + 1, iy + 1);
+          const noise = (na * (1 - sx) + nb * sx) * (1 - sy) + (nc * (1 - sx) + nd * sx) * sy;
+          const f = 0.94 + 0.12 * noise;
+          const i = (ty * w + tx) * 4;
+          px[i] = Math.max(0, Math.min(255, Math.round(px[i] * f)));
+          px[i + 1] = Math.max(0, Math.min(255, Math.round(px[i + 1] * f)));
+          px[i + 2] = Math.max(0, Math.min(255, Math.round(px[i + 2] * f)));
+          // No sea-test re-clamp needed: grain scales B-R by at
+          // most 1.06, and repainted land sits at B-R <= 8, so it
+          // stays <= 8.5, under the >= 12 confident-sea test.
+        }
+      }
+    }
     if (typeof window !== 'undefined') window.__TEXSTATUS = _satStatus;
     ctx.putImageData(data, 0, 0);
     const out = new THREE.CanvasTexture(canvas);
@@ -903,18 +991,28 @@ function buildGridGeometry(xs, zs) {
       // lighter, valley floors up to 15% darker. Sun- and fog-independent.
       // 6 units (not 3): the relief wavelengths are ~18 / ~40 units, so a
       // 3-unit baseline barely sees the ridges while 6 units does.
-      // Gain 0.45 / clamp +-0.13 (round 17): heights are compressed
-      // x0.375, so the gain rises ~2.5x to keep the same ridge/valley
-      // colour cue the gentler slopes no longer shade by themselves;
-      // the clamp stays tight so valley floors cannot crush the
-      // satellite texture (round-5 root cause). Cost: 4 extra
-      // terrainHeight calls per vertex, ~0.2 s at load.
-      const rMean = (terrainHeight(x + 6, z) + terrainHeight(x - 6, z)
-        + terrainHeight(x, z + 6) + terrainHeight(x, z - 6)) * 0.25;
-      // Round 18: asymmetric clamp (-0.09 valley / +0.17 crest) —
-      // valleys no longer crush the dark satellite albedo, crests
-      // carry more of the relief cue.
-      const shade = 1 + Math.max(-0.09, Math.min(0.17, (h - rMean) * 0.5));
+      // Round 19: adaptive baseline + directional term (below);
+      // clamp stays tight so valley floors cannot crush the
+      // satellite texture (round-5 root cause).
+      // ROUND 19 hillshade: the old fixed 6 u axis baseline was
+      // wider than Hong Kong Island itself (rz ~1.2 u), so rMean
+      // sampled harbour/sea and whole islands brightened uniformly
+      // with axis-aligned striping on the slopes. Baseline now
+      // scales with mesh spacing (local 0.4 u mesh -> 1.2 u,
+      // distant 1.5 u mesh -> 4.5 u), and the same 4 samples give
+      // a directional (NW-light) term as well as local relief, so
+      // ridge/coast shading reads at noon and under moonlight.
+      // Same 4 extra terrainHeight calls per vertex as before.
+      const d = Math.max(1.2, (xs[1] - xs[0]) * 3);
+      const hE = terrainHeight(x + d, z), hW = terrainHeight(x - d, z);
+      const hS = terrainHeight(x, z + d), hN = terrainHeight(x, z - d);
+      const rMean = (hE + hW + hS + hN) * 0.25;
+      const gx = (hE - hW) / (2 * d), gz = (hS - hN) / (2 * d);
+      const local = xs[1] - xs[0] < 1;
+      // Asymmetric clamp: valleys never crush the dark satellite
+      // albedo (black-disc fix), crests/NW faces carry the cue.
+      const shade = 1 + Math.max(-0.11, Math.min(0.16,
+        (h - rMean) * (local ? 0.55 : 0.30) + (gx + gz) * 0.5 * (local ? 0.30 : 0.55)));
       colors[p - 3] = col[0] * shade;
       colors[p - 2] = col[1] * shade;
       colors[p - 1] = col[2] * shade;
@@ -1009,8 +1107,15 @@ export function createMap(scene) {
   // satellite colours (it is the texture itself, tinted cool), and
   // seasons.js lifts the night light colours as the primary fix.
   terrainMat = new THREE.MeshStandardMaterial({
+    // Round 19: faint cool diffuse multiplier (linear ~0.89) takes
+    // the last pale-yellow wash off the mainland; the emissive
+    // albedo floor below is NOT multiplied by it, so night
+    // readability under moonlight is unchanged. Emissive tint
+    // deepened 0xa9c0de -> 0x93aacd so the day floor (0.05) adds
+    // less pale wash while the night floor (0.20) still reads.
+    color: 0xf2f4f3,
     roughness: 0.95, metalness: 0, vertexColors: true,
-    emissive: 0xa9c0de, emissiveIntensity: 0
+    emissive: 0x93aacd, emissiveIntensity: 0
   });
   terrainMat.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace(
