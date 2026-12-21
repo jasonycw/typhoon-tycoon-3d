@@ -654,6 +654,15 @@ export const MAP_OFFSET_Z = 29.7; // (WORLD_MIN_Z + WORLD_MAX_Z) / 2
 let terrainMesh = null;
 export function getTerrainMesh() { return terrainMesh; }
 
+// Round 22 — night floor uniform for the terrain shader patch in
+// createMap() below. seasons.js pushes nightF here every frame; the
+// object identity is shared with the compiled shader, so the value
+// survives the recompile when the satellite texture arrives and
+// emissiveMap is bound. 0 by day, so the patch adds exactly nothing
+// at dayF = 1.
+const _terrainNightUniform = { value: 0 };
+export function setTerrainNightF(f) { _terrainNightUniform.value = f; }
+
 // ==================== TERRAIN MESH ====================
 // One material textured with the (corrected) original map; the mesh is built
 // in pieces: a fine local patch over the playable area (also the raycast
@@ -1139,6 +1148,30 @@ export function createMap(scene) {
   // land/coast readable at any moon angle while keeping the
   // satellite colours (it is the texture itself, tinted cool), and
   // seasons.js lifts the night light colours as the primary fix.
+  // ROUND 22 — dark-island floor + coast rim (shader patch below).
+  // Round 21's midpoint still left the south islands as black oval
+  // discs: the emissive floor is albedo-PROPORTIONAL, so the
+  // darkest texels get almost none of it. Modelled through ACES +
+  // sRGB, a Po Toi texel lands at ~(1,10,7) on screen while the
+  // round-21 night sea beside it is ~(10,31,67) deep / (13,55,88)
+  // shallow (raw shader values) — the island is darker than the
+  // water, hence a black silhouette, while brighter mainland
+  // (~(17,40,21)) and urban texels already read. Raising the
+  // global emissiveIntensity or the lights would lift those
+  // readable areas back toward round-19 day-green and break the
+  // ~16%-of-day midpoint, so the patch adds a small ADDITIVE
+  // blue-teal emissive floor gated three ways: by texel darkness
+  // (full below linear lum 0.035, gone by 0.11 — mainland/urban
+  // texels at 0.10-0.17 are barely touched), by land height
+  // (seabed excluded, low island interiors full), and by the
+  // baked vertex hillshade/mottle (vColor), so slopes still shade
+  // and the island reads as a landform, not a flat disc. A second,
+  // weaker term peaks in the 0.02-0.24 height band as a moonlit
+  // coast rim on the LAND side, complementing sky.js's foam in
+  // the water; it stays well under the foam's brightness, so no
+  // white ring. Modelled result: Po Toi interior ~(14,38,40) —
+  // greener and lighter than deep sea, darker than the shallows.
+  // Gated by uTerrainNightF (seasons.js), so day is bit-identical.
   terrainMat = new THREE.MeshStandardMaterial({
     // Round 19: faint cool diffuse multiplier (linear ~0.89) takes
     // the last pale-yellow wash off the mainland; the emissive
@@ -1151,10 +1184,39 @@ export function createMap(scene) {
     emissive: 0x93aacd, emissiveIntensity: 0
   });
   terrainMat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );',
-      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor * 0.4 );'
+    shader.uniforms.uTerrainNightF = _terrainNightUniform;
+    shader.vertexShader = 'varying float vTerrainH;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n vTerrainH = position.y;'
     );
+    shader.fragmentShader = 'uniform float uTerrainNightF;\nvarying float vTerrainH;\n'
+      + shader.fragmentShader
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          if (uTerrainNightF > 0.001) {
+            vec3 nightAlbedo = vec3(0.04);
+            #ifdef USE_EMISSIVEMAP
+              nightAlbedo = texture2D(emissiveMap, vEmissiveMapUv).rgb;
+            #endif
+            float nightLum = dot(nightAlbedo, vec3(0.299, 0.587, 0.114));
+            float darkGate = 1.0 - smoothstep(0.035, 0.11, nightLum);
+            float landGate = smoothstep(0.02, 0.15, vTerrainH);
+            float rimGate = smoothstep(0.02, 0.07, vTerrainH)
+              * (1.0 - smoothstep(0.10, 0.24, vTerrainH));
+            float nightShade = 1.0;
+            #ifdef USE_COLOR
+              nightShade = clamp(vColor.g, 0.80, 1.16);
+            #endif
+            vec3 nightFloor = vec3(0.008, 0.018, 0.021) * darkGate * landGate;
+            vec3 nightRim = vec3(0.007, 0.013, 0.018) * rimGate * (0.35 + 0.65 * darkGate);
+            totalEmissiveRadiance += (nightFloor + nightRim) * nightShade * uTerrainNightF;
+          }`
+        )
+        .replace(
+          'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );',
+          'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor * 0.4 );'
+        );
   };
   const tex = new THREE.TextureLoader().load(
     'assets/map-satellite.jpg',

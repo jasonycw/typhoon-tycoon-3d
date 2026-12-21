@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { state } from '../core/state.js';
-import { getTerrainMesh, terrainHeight, groundHeight, isSeaAt } from '../world/map.js';
+import { getTerrainMesh, setTerrainNightF, terrainHeight, groundHeight, isSeaAt } from '../world/map.js';
 import { setEnvironment } from '../world/sky.js';
 import { initNightLights, updateNightLights } from './night-lights.js';
 
@@ -247,17 +247,30 @@ function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 // (DISTANT_CITIES + the HK harbour skyline bands) without editing it:
 //   Shenzhen (0,-12)  Guangzhou (-55,-55)  Zhuhai (-31,2)  Taipei (257,-70)
 //   HK Island shore x -5.5..5.5, z 1.9..4.2; Kowloon shore x -3.5..3.5, z -2.4..-0.2
-// Counts: Shenzhen 130, Guangzhou 90, Zhuhai 70, Taipei 110, HK 140 = 540.
-export const CITY_LIGHT_COUNT = 540;
+// Round 22: round 21's points still read faint — 540 points spread
+// uniformly over five cities is sparse at play distance, and many
+// sit inside building volumes where depth hides them. Density is
+// up (900) and sampling is CLUSTERED (city cores / harbour nodes,
+// below), so lit districts read as warm clusters of points; the
+// points themselves stay small (see initSeasons) — brightness
+// comes from colour > 1, not from bigger glow balls.
+// Counts: Shenzhen 220, Guangzhou 140, Zhuhai 110, Taipei 150, HK 280 = 900.
+export const CITY_LIGHT_COUNT = 900;
 let _lightsCoreMat = null;
 let _lightsHaloMat = null;
 
 const CITY_LIGHT_DEFS = [
-  { cx: 0, cz: -12, rx: 12, rz: 6, count: 130 },    // Shenzhen
-  { cx: -55, cz: -55, rx: 10, rz: 10, count: 90 },  // Guangzhou
-  { cx: -31, cz: 2, rx: 9, rz: 7, count: 70 },      // Zhuhai / Macau
-  { cx: 257, cz: -70, rx: 5, rz: 14, count: 110 },  // Taipei
-  { hk: true, count: 140 }                           // Hong Kong harbour shores
+  { cx: 0, cz: -12, rx: 12, rz: 6, count: 220 },    // Shenzhen
+  { cx: -55, cz: -55, rx: 10, rz: 10, count: 140 }, // Guangzhou
+  { cx: -31, cz: 2, rx: 9, rz: 7, count: 110 },     // Zhuhai / Macau
+  { cx: 257, cz: -70, rx: 5, rz: 14, count: 150 },  // Taipei
+  { hk: true, count: 280 }                          // Hong Kong harbour shores
+];
+// HK lit-district nodes along the two harbour shores (x, z): the
+// island north shore and the Kowloon south shore, west to east.
+const HK_LIGHT_NODES = [
+  [-4.2, 2.7], [-1.5, 2.7], [0.8, 2.7], [3.2, 2.8], [5.0, 2.9],
+  [-2.4, -1.0], [-0.6, -1.0], [1.2, -1.1], [2.8, -1.2]
 ];
 
 function sampleCityLights() {
@@ -270,19 +283,34 @@ function sampleCityLights() {
       attempts++;
       let wx, wz;
       if (def.hk) {
-        const island = Math.random() < 0.55;
-        wx = island ? -5.5 + Math.random() * 11 : -3.5 + Math.random() * 7;
-        wz = island ? 1.9 + Math.random() * 2.3 : -2.4 + Math.random() * 2.2;
+        if (Math.random() < 0.72) {
+          // Clustered on a lit-district node (triangular offsets,
+          // ~+-0.85 x / +-0.38 z) so the shores read as districts,
+          // not an even sprinkle.
+          const node = HK_LIGHT_NODES[Math.floor(Math.random() * HK_LIGHT_NODES.length)];
+          wx = node[0] + (Math.random() + Math.random() - 1) * 0.85;
+          wz = node[1] + (Math.random() + Math.random() - 1) * 0.38;
+        } else {
+          const island = Math.random() < 0.55;
+          wx = island ? -5.5 + Math.random() * 11 : -3.5 + Math.random() * 7;
+          wz = island ? 1.9 + Math.random() * 2.3 : -2.4 + Math.random() * 2.2;
+        }
       } else {
         const a = Math.random() * Math.PI * 2;
-        const rr = Math.sqrt(Math.random());
+        // 68% in the bright core (rr <= 0.62, centre-weighted),
+        // the rest spread over the full ellipse as suburbs.
+        const rr = Math.random() < 0.68
+          ? Math.pow(Math.random(), 1.35) * 0.62
+          : Math.sqrt(Math.random());
         wx = def.cx + Math.cos(a) * rr * def.rx;
         wz = def.cz + Math.sin(a) * rr * def.rz;
       }
       if (isSeaAt(wx, wz)) continue;
-      // Window height: 0.03..0.21 above the ground (x1.5 city
-      // towers are 0.045..0.28 tall in the core, lower regionally).
-      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.03 + Math.random() * 0.18;
+      // Window height: 0.04..0.24 above the ground, biased low
+      // (x1.5 city towers are 0.045..0.28 tall in the core, lower
+      // regionally); the slightly higher ceiling keeps more points
+      // clear of the low blocks that depth-hid them.
+      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.04 + Math.pow(Math.random(), 1.4) * 0.20;
       pos[i * 3] = wx;
       pos[i * 3 + 1] = y;
       pos[i * 3 + 2] = wz;
@@ -306,9 +334,13 @@ function makeGlowSprite() {
   c.width = c.height = 64;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  // Round 22: tighter falloff — a crisp bright core with a short
+  // skirt, so a point reads as a lit window, not a soft ball, at
+  // the slightly larger sizes below.
   g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.3, 'rgba(255,255,255,0.75)');
-  g.addColorStop(0.65, 'rgba(255,255,255,0.14)');
+  g.addColorStop(0.18, 'rgba(255,255,255,0.95)');
+  g.addColorStop(0.38, 'rgba(255,255,255,0.35)');
+  g.addColorStop(0.7, 'rgba(255,255,255,0.08)');
   g.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
@@ -323,13 +355,18 @@ export function initSeasons(scene) {
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
   const sprite = makeGlowSprite();
+  // Round 22: brightness from colour > 1 (additive, pre-tonemap)
+  // rather than size — core 0.30 -> 0.34 u at x1.45 colour, halo
+  // 0.72 -> 0.80 u at x1.2 with the tighter sprite falloff above,
+  // so clusters glow warm without becoming round-17 balls
+  // (0.45 / 1.6 u). Opacity still 0 by day.
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: 0xffc95e, size: 0.30, sizeAttenuation: true, map: sprite, // round 21: was 0xffd27a / 0.20 u (faint specks)
+    color: new THREE.Color(0xffc95e).multiplyScalar(1.45), size: 0.34, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: 0xffa63d, size: 0.72, sizeAttenuation: true, map: sprite, // round 21: was 0xffbe55 / 0.48 u; warmer, still << round-17 balls (0.45/1.6)
+    color: new THREE.Color(0xffa63d).multiplyScalar(1.2), size: 0.80, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
@@ -337,6 +374,8 @@ export function initSeasons(scene) {
   const halo = new THREE.Points(geom, _lightsHaloMat);
   core.name = 'cityLights';
   halo.name = 'cityLightsHalo';
+  halo.renderOrder = 5; // under the cores, over ground light pools
+  core.renderOrder = 6;
   core.frustumCulled = false;
   halo.frustumCulled = false;
   scene.add(core);
@@ -557,6 +596,11 @@ export function updateSeasons(dt) {
       terrain.material.emissiveIntensity = 0.05 + nightF * 0.11; // round 21: full-night 0.09 -> 0.16 (round 19: 0.20); day 0.05
     }
   }
+  // Round 22: dark-island emissive floor + coast rim in map.js's
+  // terrain shader, gated by nightF there (0 by day). The global
+  // emissiveIntensity above stays at the round-21 midpoint; only
+  // dark texels on low land get the extra floor.
+  setTerrainNightF(nightF);
 
   // --- city lights fade in with the night ---
   // Round 20: round 18's points (core 0.13 u / halo 0.34 u at
@@ -566,7 +610,7 @@ export function updateSeasons(dt) {
   // 0.48 u at 0.14, both warmer. Still points with a soft glow,
   // not the round-17 balls (0.45 / 1.6 u).
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 1.0;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.22; // round 21: was 0.14
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.27; // round 22: was 0.22 (round 21); tighter sprite keeps it a skirt, not a ball
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);

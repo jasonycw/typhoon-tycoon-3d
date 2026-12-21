@@ -1147,13 +1147,20 @@ export function createSky(sceneRef) {
         // now comes from the pale sand vertex colour on the land
         // side (map.js) plus this narrower, softer foam line.
         // Storm boost unchanged, so storm coasts still foam up.
-        float foamBand = 1.0 - smoothstep(0.15, 1.15, dLand + foamWob * 0.35);
+        // Round 22: at night only, the band widens slightly
+        // (1.15 -> 1.30 u) and mixes stronger (0.42 -> 0.52), so
+        // the water side of the coast rim defines the south
+        // islands against the dark-blue sea alongside map.js's
+        // land-side rim. uNightF = 0 by day, so the day foam is
+        // bit-identical; the moon column (spec, above) is
+        // untouched and stays smooth.
+        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.30, uNightF), dLand + foamWob * 0.35);
         float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
         foamPulse = mix(foamPulse, 0.75, aaFoam);
         float foamAmt = foamBand * (0.55 + 0.35 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         // ?ocean=nofoam (round 7): no coast foam band.
-        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * 0.42);
+        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.52, uNightF));
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`

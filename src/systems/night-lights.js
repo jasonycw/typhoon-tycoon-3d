@@ -23,6 +23,11 @@ import { getStructConfig } from '../core/state.js';
 // footprint at 0.14, lit windows x2.6 at full night — warm points
 // and windows carrying the read, still far below the round-13
 // glowing discs. Day is untouched (opacities 0, boost x1).
+// Round 22: warm lights still faint at the round-21 midpoint, so
+// brightness rises again without size doing the work — marker
+// colour x1.35 at 0.58 opacity (0.40 u), pool colour x1.15 at
+// 0.27 (same 0.85x footprint), lit windows x4.2 at full night.
+// Points and windows, not glow balls or discs.
 // The round-13 version used a 2.6 u sprite at 0.85 opacity and a
 // 4.0 u diameter pool — at the rebuilt 1.6-2.4 u structure scale that
 // is a glowing disc bigger than the building. Markers attach lazily,
@@ -62,7 +67,7 @@ export function initNightLights() {
   if (_glowTex) return;
   _glowTex = makeGlowTexture();
   _poolMat = new THREE.MeshBasicMaterial({
-    map: _glowTex, color: 0xffb84d, transparent: true, opacity: 0, // round 21: warmer pool (was 0xffbe5c)
+    map: _glowTex, color: new THREE.Color(0xffb84d).multiplyScalar(1.15), transparent: true, opacity: 0, // round 22: colour > 1, same footprint
     depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
   });
 }
@@ -75,13 +80,13 @@ function ensureNightMarkers(s) {
   const radius = getStructConfig(s.type)?.radius ?? 0.9;
 
   const spriteMat = new THREE.SpriteMaterial({
-    map: _glowTex, color, transparent: true, opacity: 0,
+    map: _glowTex, color: new THREE.Color(color).multiplyScalar(1.35), transparent: true, opacity: 0, // round 22: brighter point, not a bigger ball
     depthWrite: false, blending: THREE.AdditiveBlending
   });
   const sprite = new THREE.Sprite(spriteMat);
   sprite.name = 'nightMarker';
   sprite.position.set(0, centerY + 0.35, 0);
-  sprite.scale.setScalar(0.38); // round 21: 0.32 -> 0.38, visible point not a ball
+  sprite.scale.setScalar(0.40); // round 22: 0.38 -> 0.40, visible point not a ball
   sprite.renderOrder = 5;
   s.mesh.add(sprite);
   _markerMats.push(spriteMat);
@@ -123,7 +128,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.45; // round 21: was 0.34
-  _poolMat.opacity = nightF * 0.20; // round 21: was 0.14
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 2.4); // round 21: windows x2.6 -> x3.4 at full night
+  for (const m of _markerMats) m.opacity = nightF * 0.58; // round 22: was 0.45
+  _poolMat.opacity = nightF * 0.27; // round 22: was 0.20
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 3.2); // round 22: windows x3.4 -> x4.2 at full night; x1 by day
 }
