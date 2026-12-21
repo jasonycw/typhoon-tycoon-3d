@@ -49,7 +49,7 @@ check('structure bounds names', has('towers', 'structure-${type}'));
 check('runtime Box3 audit hook', has('game', 'window.__assetBounds'));
 
 // Landmarks / airport / port / aircraft targets.
-check('HZMB deck width 0.042 u px-minimum (true 0.028)', has('landmarks', /DECK_W\s*=\s*0\.042/));
+check('HZMB deck width 0.062 u px-minimum (true 0.028)', has('landmarks', /DECK_W\s*=\s*0\.062/));
 check('airliner length 0.058 u documented in model', has('landmarks', '0.058'));
 check('no old bridge clearance deck', !has('landmarks', 'BRIDGE_DECK_Y = 0.6'));
 check('no old kilometre boat default', !has('landmarks', 'len = 1.2'));

@@ -49,15 +49,24 @@ export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
 // Kwai Chung port enters the right of frame at 16:9 (port NDC x
 // ~0.74-0.95, island max|NDC| ~(0.60, 0.44); verified numerically).
 // Portrait still fits via framedPose('airport').
-export const AIRPORT_POS = new THREE.Vector3(-7.9, 4.76, 0.31);
-export const AIRPORT_TGT = new THREE.Vector3(-7.9, 0, -3.97);
-// Port close-up (R18, verification/readability): quay+cranes+ship fill
-// the frame height (max|NDC| ~(0.14, 0.55) at 16:9), polar 42 deg.
-export const PORT_POS = new THREE.Vector3(-3.7, 3.12, -1.94);
-export const PORT_TGT = new THREE.Vector3(-3.7, 0, -4.75);
-// HZMB bridge view (R18): main cable-stayed span + both artificial
-// islands in frame (endpoints |NDC x| <= ~0.9 at 16:9), from SE.
-export const BRIDGE_POS = new THREE.Vector3(-15.9, 13.2, 17.9);
+// ROUND 19: airport pose pulled back/east (dist 6.6 -> 7.3) because
+// the port moved onto the coast at (-3.13,-4.69): island max|NDC|
+// ~(0.63, 0.23), port centre NDC x ~0.79 with its cranes/ships inside
+// the right of frame at 16:9 (verified numerically, pinhole FOV 45).
+export const AIRPORT_POS = new THREE.Vector3(-7.55, 5.3, 0.75);
+export const AIRPORT_TGT = new THREE.Vector3(-7.55, 0, -4.05);
+// Port close-up (R19): from SW over the water looking NE at the
+// coast-aligned quay (centre (-3.13,-4.69), rot 0.68), so berth edge
+// + berthed ships are foreground, cranes mid-frame, yard/land behind.
+// Distance 3.8, polar ~40 deg; quay corners |NDC| <= (0.41, 0.21),
+// crane apex ~45 px at 1080p (verified numerically).
+export const PORT_POS = new THREE.Vector3(-5.26, 2.9, -2.96);
+export const PORT_TGT = new THREE.Vector3(-3.13, 0.05, -4.69);
+// HZMB bridge view (R19, closer: dist 19.1 -> 16.4): main span +
+// west island + terminus in frame (NDC x -0.88..0.62 at 16:9),
+// towers 14-17 u out so the 0.062 deck ribbon is ~5 px and tower
+// fans ~18 px tall at 1080p (verified numerically).
+export const BRIDGE_POS = new THREE.Vector3(-14.6, 11.2, 15.6);
 export const BRIDGE_TGT = new THREE.Vector3(-18.7, 0, 4.35);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
