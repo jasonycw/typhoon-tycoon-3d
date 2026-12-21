@@ -2,5 +2,5 @@
 // hash as part of each commit; the coordinator sets the final hash at
 // integration. main.js sets window.__BUILD from this and shows it on the
 // start screen.
-export const BUILD_HASH = '069c702';
-export const BUILD_LABEL = `Round 17 · ${BUILD_HASH}`;
+export const BUILD_HASH = 'e5746d0';
+export const BUILD_LABEL = `Round 18 · ${BUILD_HASH}`;
