@@ -33,8 +33,8 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // InstancedMesh Box3 is the aggregate extent, not one instance):
 //   HK block footprint 0.065-0.115 u, total height 0.075-0.265 u
 //     (few harbour-centre towers 0.24-0.32 u); ICC 0.60 u on a
-//     0.16 u shaft / 0.28 u podium, IFC 0.52 u on 0.15 / 0.26 u
-//     (documented readability exception, see round 21 note).
+//     0.17x0.126 u rectangular shaft / 0.29 u podium, IFC 0.52 u
+//     on 0.16x0.125 / 0.27 u (round 25; readability exception).
 //   Regional block footprint 0.05-0.11 u, height 0.011-0.083 u.
 //   Taipei 101 podium 0.06 u, shaft ~0.033 u, total 0.21 u.
 //   Village cluster 0.08-0.16 u across; core height <=0.019 u,
@@ -131,6 +131,22 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 // roof, waterfront row, ICC/IFC, apron, core groves and hill
 // drape, and three-setup.js caps pixelRatio at 1.0 with shadows
 // off. Scenery falls to ~220k tris/frame, skyline unchanged.
+// ROUND 25 (ICC/IFC still cone/lighthouse, tan shoreline strip,
+// flat shadows-off close view, smooth hills): the landmark
+// shafts were 4-sided cylinders — smooth radial normals shade a
+// square plan like a cone, and every one of 10 stacked segments
+// repeated the full floor-count texture (1600 floors of stripe
+// moire). Shafts are now ONE flat-faced rectangular frustum mesh
+// each (wider than deep, gentler taper, continuous UVs, baked
+// per-face value + base AO in vertex colours), ICC with wide
+// stepped flat glass crown, IFC finned with mast. Fake contact
+// shadows (one instanced soft-quad mesh) + facade base-AO /
+// contrast in the instanced shader replace the missing close
+// shadows. The promenade apron extends seaward over the tan
+// waterline and inland under waterfront rows 1-2 with an
+// irregular cool-pavement edge. Hills gain baked NW hillshade
+// + a cheap speckle map on the existing drape. Safe mode and
+// budgets untouched; landmark draw calls drop (10 segs -> 1).
 export const sceneryGroup = new THREE.Group();
 sceneryGroup.name = 'asset-scenery';
 scene.add(sceneryGroup);
@@ -473,10 +489,14 @@ function makeTowerGlass(glass, mullion, sheen) {
   });
   return { diffuse, emissive };
 }
+// Round 25: deeper, higher-contrast panes. ICC saturated teal
+// (dark enough to separate from sky/hills with shadows off),
+// IFC silvery but with mid blue-grey panes so it is not a pale
+// blank shaft; pale mullions stay the bright accent on both.
 const iccGlass = makeTowerGlass(
-  ['#2b6a8c', '#35809f', '#245a7a', '#3f8cae', '#2e7494', '#1f4f6e'], '#cfe2ea', '#8fc3d6');
+  ['#1d5a7a', '#26708f', '#174c6b', '#2f82a3', '#205f80', '#123f5c'], '#d7e9f0', '#7fb8d2');
 const ifcGlass = makeTowerGlass(
-  ['#7d9fb2', '#93b4c4', '#6c8fa3', '#a7c2cf', '#84a8ba', '#5f8296'], '#e8f0f2', '#c8dde6');
+  ['#5f8296', '#7d9fb2', '#4e7086', '#93b4c4', '#6c8fa3', '#426276'], '#f0f5f7', '#bcd4e0');
 const podiumTex = canvasTex(256, 64, (ctx) => {
   ctx.fillStyle = '#7c838a'; ctx.fillRect(0, 0, 256, 64); // round 22: cool concrete, not tan
   for (let bx = 0; bx < 8; bx++) {
@@ -516,6 +536,58 @@ const canopyTex = canvasTex(128, 128, (ctx) => {
   }
 });
 
+// Round 25 hill speckle: greyscale canopy-clump value noise
+// multiplied into the hill-relief drape (rotated world UVs, tile
+// ~0.55 u) so slopes have texture at HK range instead of smooth
+// mound shading. One extra sample on an existing drape only.
+const hillTex = canvasTex(128, 128, (ctx) => {
+  ctx.fillStyle = '#e4e4e4'; ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 2600; i++) {
+    const r = Math.random();
+    ctx.fillStyle = r < 0.45 ? 'rgba(52,52,52,0.42)'
+      : r < 0.8 ? 'rgba(120,120,120,0.36)' : 'rgba(255,255,255,0.34)';
+    const s = 2 + Math.random() * 5;
+    ctx.fillRect(Math.random() * 128, Math.random() * 128, s, s * 0.8);
+  }
+});
+hillTex.anisotropy = 2;
+
+// Round 25 fake contact shadow: one soft dark quad under each HK
+// block / landmark, replacing the grounding the disabled close
+// shadow map used to give. Alpha is baked into the texture
+// (max ~0.5) so material opacity stays free for the distance
+// LOD fade. One instanced draw, 2 tris per block.
+const contactTex = canvasTex(128, 128, (ctx) => {
+  const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 63);
+  grad.addColorStop(0, 'rgba(8,14,18,0.52)');
+  grad.addColorStop(0.55, 'rgba(8,14,18,0.34)');
+  grad.addColorStop(1, 'rgba(8,14,18,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+});
+contactTex.wrapS = contactTex.wrapT = THREE.ClampToEdgeWrapping;
+function makeContactMaterial() {
+  return new THREE.MeshBasicMaterial({
+    map: contactTex, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+  });
+}
+
+// Baked base AO for unit-box materials (podiums): darken the
+// bottom of the local box so it sits on the ground when the
+// close shadow map is off. No extra samples or draw calls.
+function addBaseAO(mat, floor = 0.58) {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'varying float vAoY;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n vAoY = position.y;');
+    shader.fragmentShader = 'varying float vAoY;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>\n diffuseColor.rgb *= mix(${floor.toFixed(2)}, 1.0, smoothstep(-0.5, -0.05, vAoY));`);
+  };
+  mat.customProgramCacheKey = () => 'scenery-base-ao';
+  return mat;
+}
+
 // Lit facade material. Instanced variant reads aFacade = (repeatX,
 // repeatY, seedOffset) so window size follows floors/bays per block.
 const glowMats = [];
@@ -528,25 +600,33 @@ function makeFacadeMaterial({ instanced = false, tint = 0xffffff, roughness = 0.
   if (instanced) {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.mapAtlas = { value: facadeAtlas };
-      shader.vertexShader = 'attribute vec3 aFacade;\nvarying vec3 vFacade;\n' +
-        shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n vFacade = aFacade;');
+      shader.vertexShader = 'attribute vec3 aFacade;\nvarying vec3 vFacade;\nvarying float vLocalY;\n' +
+        shader.vertexShader.replace('#include <uv_vertex>',
+          '#include <uv_vertex>\n vFacade = aFacade;\n vLocalY = position.y;');
       // Round 22: aFacade.z seed encodes family (floor(z*3)) +
       // uv offset (fract(z*3)). Round 23: ONE atlas sample —
       // fract() wraps the tile inside its atlas cell (2% inset
       // guards mip bleed into the neighbouring family); the
       // emissive map keeps the un-inset uv so lit windows align.
-      shader.fragmentShader = 'uniform sampler2D mapAtlas;\nvarying vec3 vFacade;\n' + shader.fragmentShader
+      shader.fragmentShader = 'uniform sampler2D mapAtlas;\nvarying vec3 vFacade;\nvarying float vLocalY;\n' + shader.fragmentShader
         .replace('#include <map_fragment>',
           'float facadeSeed = vFacade.z * 2.999;\n' +
           'float facadeFam = floor(facadeSeed);\n' +
           'vec2 facadeUv = vMapUv * vFacade.xy + vec2(fract(facadeSeed), 0.0);\n' +
           'vec2 atlasUv = vec2((fract(facadeUv.x) * 0.96 + 0.02 + facadeFam) / 3.0,\n' +
           '  fract(facadeUv.y) * 0.96 + 0.02);\n' +
-          'diffuseColor *= texture2D( mapAtlas, atlasUv );')
+          'vec4 facadeTexel = texture2D( mapAtlas, atlasUv );\n' +
+          // Round 25 shadows-off compensation, no extra samples:
+          // contrast curve so glass/frame separate, plus baked
+          // base AO (unit box local y -0.5..0.5; roof face at
+          // +0.5 is unaffected) grounding every tower.
+          'facadeTexel.rgb = clamp((facadeTexel.rgb - 0.5) * 1.16 + 0.5, 0.0, 1.0);\n' +
+          'facadeTexel.rgb *= mix(0.55, 1.0, smoothstep(-0.5, -0.26, vLocalY));\n' +
+          'diffuseColor *= facadeTexel;')
         .replace('#include <emissivemap_fragment>',
           'totalEmissiveRadiance *= texture2D( emissiveMap, facadeUv ).rgb;');
     };
-    mat.customProgramCacheKey = () => 'scenery-facade-instanced-v3-atlas';
+    mat.customProgramCacheKey = () => 'scenery-facade-instanced-v4-ao';
   }
   glowMats.push(mat);
   return mat;
@@ -630,7 +710,9 @@ const HK_MAX = 4800; // round 22: tighter harbour grid + waterfront rows, NT zon
 const hkGroup = new THREE.Group();
 hkGroup.name = 'asset-hk-skyline';
 sceneryGroup.add(hkGroup);
-let hkTowerMesh = null, hkPodiumMesh = null, hkRoofMesh = null;
+let hkTowerMesh = null, hkPodiumMesh = null, hkRoofMesh = null, hkContactMesh = null;
+const _qFlat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const _qYaw = new THREE.Quaternion();
 const hkData = []; // {x,z,y,w,d,h,podiumH,rot,alive}
 const landmarkGroups = []; // ICC / IFC groups (toggle visible on destroy/reset)
 const beaconPositions = []; // tall-tower roof points (night cue)
@@ -663,6 +745,7 @@ function setHKMatrix(i, scale) {
     hkTowerMesh.setMatrixAt(i, _m);
     hkPodiumMesh.setMatrixAt(i, _m);
     hkRoofMesh.setMatrixAt(i, _m);
+    if (hkContactMesh) hkContactMesh.setMatrixAt(i, _m);
   } else {
     const tw = b.w * b.inset, td = b.d * b.inset;
     const towerH = Math.max(0.012, b.h - b.podiumH - b.roofH);
@@ -677,10 +760,18 @@ function setHKMatrix(i, scale) {
     _s.set(tw * scale, b.roofH * scale, td * scale);
     _v.set(b.x, b.y + (b.h - b.roofH) * scale, b.z);
     _m.compose(_v, _q, _s); hkRoofMesh.setMatrixAt(i, _m);
+    if (hkContactMesh) {
+      // Soft quad ~1.7x footprint, just above the apron/terrain.
+      _qYaw.setFromAxisAngle(_up, b.rot).multiply(_qFlat);
+      _s.set(b.w * 1.7 * scale, b.d * 1.7 * scale, 1);
+      _v.set(b.x, b.y + 0.016, b.z);
+      _m.compose(_v, _qYaw, _s); hkContactMesh.setMatrixAt(i, _m);
+    }
   }
   hkTowerMesh.instanceMatrix.needsUpdate = true;
   hkPodiumMesh.instanceMatrix.needsUpdate = true;
   hkRoofMesh.instanceMatrix.needsUpdate = true;
+  if (hkContactMesh) hkContactMesh.instanceMatrix.needsUpdate = true;
 }
 
 // Round 22 shoreline scan on the RENDERED mesh: first land cell
@@ -703,33 +794,47 @@ function shoreWestKowloon(z) {
 }
 
 // Dark paved promenade apron along both harbour shores (round
-// 22): a terrain-conforming ribbon ~0.2 u (240 m reclaimed
-// waterfront band) inland from the scanned shoreline, vertex-
-// coloured asphalt/concrete with noise breakup and a pale quay
-// edge row. Grounds the waterfront towers and replaces the tan
-// satellite smear at the waterline with urban pavement; the
-// satellite texture still carries everything inland of it.
+// 22, widened round 25): the 0.2 u ribbon left the tan satellite
+// waterline visible seaward of it and waterfront rows 2-3
+// standing on tan inland of it — one tan strip along both
+// shores. Now a terrain-conforming ribbon from a dark seawall
+// row 0.055 u over the waterline (reclaimed quay edge, covers
+// the beach smear) to ~0.44 u inland under rows 1-2, cool
+// blue-grey pavement throughout (no warm tones), two noise
+// octaves of value breakup, and a noise-jittered inland edge so
+// it never ends in a straight strip. Satellite carries the rest.
 function placeWaterfrontApron() {
   const pos = [], col = [], idx = [];
-  const edge = new THREE.Color(0x8b959c); // pale quay edge
-  const pave = new THREE.Color(0x565e63); // asphalt promenade
-  const inner = new THREE.Color(0x6d7478); // concrete inland
+  const seawall = new THREE.Color(0x39454c); // dark wet seawall at the waterline
+  const edge = new THREE.Color(0x76828a); // quay edge (cool, not pale tan)
+  const pave = new THREE.Color(0x4c565e); // asphalt promenade
+  const inner = new THREE.Color(0x5d686e); // concrete under tower rows 1-2
+  const fade = new THREE.Color(0x6b767c); // inland blend toward satellite grey
   const c = new THREE.Color();
   const ribbon = (pts, inland) => {
     // pts: shoreline points; inland: unit-ish [dx, dz] direction.
-    const rows = [[-0.015, edge], [0.07, pave], [0.20, inner]];
+    const rows = [[-0.055, seawall], [-0.01, edge], [0.08, pave], [0.24, inner], [0.44, fade]];
     const base = pos.length / 3;
     pts.forEach(([px, pz], i) => {
-      for (const [off, tone] of rows) {
-        const x = px + inland[0] * off, z = pz + inland[1] * off;
+      rows.forEach(([off, tone], r) => {
+        // Inland edge wanders with noise; inner rows barely move.
+        const wander = r === rows.length - 1
+          ? (clusterNoise(px, pz, 0.55) - 0.5) * 0.16
+          : (clusterNoise(px + 7.3, pz - 3.1, 0.4) - 0.5) * 0.02;
+        const o = off + wander;
+        const x = px + inland[0] * o, z = pz + inland[1] * o;
         pos.push(x, Math.max(groundY(x, z), 0.045) + 0.006, z);
-        const jitter = 0.9 + clusterNoise(x, z, 0.35) * 0.2;
+        const jitter = 0.84
+          + clusterNoise(x, z, 0.35) * 0.20
+          + clusterNoise(x - 11.7, z + 5.9, 0.11) * 0.12;
         c.copy(tone).multiplyScalar(jitter);
         col.push(c.r, c.g, c.b);
-      }
+      });
       if (i === 0) return;
-      const a = base + (i - 1) * 3, b = base + i * 3;
-      for (let r = 0; r < 2; r++) idx.push(a + r, b + r, a + r + 1, b + r, b + r + 1, a + r + 1);
+      const a = base + (i - 1) * rows.length, b = base + i * rows.length;
+      for (let r = 0; r < rows.length - 1; r++) {
+        idx.push(a + r, b + r, a + r + 1, b + r, b + r + 1, a + r + 1);
+      }
     });
   };
   const hkPts = [], klPts = [], wkPts = [];
@@ -761,14 +866,21 @@ function placeSkyline() {
   hkTowerMesh = makeBlockMesh(HK_MAX, 'asset-hk-skyline-towers', 0xffffff);
   hkTowerMesh.castShadow = true; hkTowerMesh.receiveShadow = true;
   hkPodiumMesh = new THREE.InstancedMesh(boxGeom.clone(),
-    new THREE.MeshStandardMaterial({ color: 0x9aa4aa, roughness: 0.85, map: podiumTex }), HK_MAX); // round 22: cool concrete podium
+    addBaseAO(new THREE.MeshStandardMaterial({ color: 0x9aa4aa, roughness: 0.85, map: podiumTex })), HK_MAX); // round 22 cool podium, round 25 base AO
   hkPodiumMesh.name = 'asset-hk-skyline-podiums';
   hideInstances(hkPodiumMesh, HK_MAX);
   hkPodiumMesh.receiveShadow = true;
   hkRoofMesh = new THREE.InstancedMesh(makeRoofDetailGeometry(), roofDetailMat, HK_MAX);
   hkRoofMesh.name = 'asset-hk-skyline-roofs';
   hideInstances(hkRoofMesh, HK_MAX);
-  hkGroup.add(hkTowerMesh, hkPodiumMesh, hkRoofMesh);
+  hkContactMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), makeContactMaterial(), HK_MAX);
+  hkContactMesh.name = 'asset-hk-contact-shadows';
+  hideInstances(hkContactMesh, HK_MAX);
+  hkContactMesh.renderOrder = 2; // over apron/district (1), under farm drapes elsewhere
+  hkGroup.add(hkTowerMesh, hkPodiumMesh, hkRoofMesh, hkContactMesh);
+  // Contact quads fade with the towers they ground (round 25);
+  // no `fade` flag — the material is transparent at every range.
+  detailFadeMats.push({ mat: hkContactMesh.material, near: 120, far: 165, meshes: [hkContactMesh] });
   // Round 18: roof LOD 40-70 -> 120-165. At Default (~121 u) the
   // camera mostly sees rooftops; round 17 faded them out by 70 u,
   // leaving facade-textured box tops at the same value as the
@@ -925,10 +1037,12 @@ function placeSkyline() {
   finishInstanced(hkTowerMesh, placed);
   finishInstanced(hkPodiumMesh, placed);
   finishInstanced(hkRoofMesh, placed);
+  finishInstanced(hkContactMesh, placed);
   // Aggregate extent of every zone + waterfront row (round 23).
   setInstancedBounds(hkTowerMesh, 0, 0.3, -1.2, 10.5);
   setInstancedBounds(hkPodiumMesh, 0, 0.3, -1.2, 10.5);
   setInstancedBounds(hkRoofMesh, 0, 0.3, -1.2, 10.5);
+  setInstancedBounds(hkContactMesh, 0, 0.3, -1.2, 10.5);
   sceneryCounts.hkSkyline = placed;
   placeHKILandmarks();
 }
@@ -950,112 +1064,188 @@ function findLandSpot(cx, cz, maxR) {
   return null;
 }
 
-// Round 22: opts.glass is a dedicated makeTowerGlass pair
-// (12 bays x 12 floors); white tint + low metalness so the glass
-// colour survives lighting (metalness 0.42-0.5 with no env map
-// rendered ICC black and IFC grey — the lighthouse read).
-function taperedTower(name, spot, totalH, baseW, topRatio, segments, crownH, tint, opts = {}) {
+// Round 25 landmark shaft: ONE flat-faced RECTANGULAR frustum
+// (wider than deep, like both real towers), built as non-indexed
+// quads so every face has a true flat normal. This replaces the
+// 4-sided cylinders whose smooth radial normals shaded a square
+// plan like a cone, stacked in 10 segments that each repeated
+// the full floor-count texture. UVs are continuous: u 0..1 per
+// face, v 0..1 over the whole shaft, so the glass repeat is the
+// real bay/floor count exactly once. Vertex colours bake a
+// per-face value step (form reads with shadows off / flat light)
+// plus base AO darkening into the podium. opts.glass is a
+// dedicated makeTowerGlass pair; white tint + low metalness so
+// the glass colour survives lighting (round 22).
+function taperedTower(name, spot, totalH, baseW, topRatio, rings, crownH, tint, opts = {}) {
   const profilePow = opts.profilePow ?? 1; // >1: straighter shaft, taper gathers near the crown
+  const depthRatio = opts.depthRatio ?? 0.75; // rectangular plan, not square
   const widthAt = (f) => baseW * (1 - (1 - topRatio) * Math.pow(f, profilePow));
+  const depthAt = (f) => widthAt(f) * depthRatio;
   const g = new THREE.Group();
   g.name = name;
   const mat = makeFacadeMaterial({ tint, roughness: opts.roughness ?? 0.24, metalness: opts.metalness ?? 0.08 });
+  mat.vertexColors = true; // baked face value + base AO (shaft/crown geometry carries colour)
   const glass = opts.glass ?? facadeTex;
+  const podiumH = 0.035;
+  const shaftH = totalH - crownH - podiumH;
   mat.map = glass.diffuse.clone();
   mat.map.needsUpdate = true;
-  mat.map.repeat.set(opts.facadeRepeatX ?? 1.6, (totalH * 800) / 3 / 12); // real floor count / 12-floor tile
+  // Real counts once: bays across one face / 12-bay tile,
+  // shaft floors (800 m/u, 3 m/floor) / 12-floor tile.
+  mat.map.repeat.set(opts.facadeRepeatX ?? 1.3, (shaftH * 800) / 3 / 12);
   mat.emissiveMap = glass.emissive.clone();
   mat.emissiveMap.needsUpdate = true;
   mat.emissiveMap.repeat.copy(mat.map.repeat);
-  // Podium: wide low base block (Elements / IFC mall massing), so
-  // the tower rises from a city block, not from a point.
-  const podiumH = 0.035;
+  // Podium: wide low rectangular base block (Elements / IFC mall
+  // massing), so the tower rises from a city block, not a point.
+  const podiumW = baseW * (opts.podiumScale ?? 1.7);
+  const podiumD = baseW * depthRatio * 1.9;
   const podium = new THREE.Mesh(
-    new THREE.BoxGeometry(baseW * 1.75, podiumH, baseW * 1.55),
-    new THREE.MeshStandardMaterial({ color: 0x9aa4aa, roughness: 0.85, map: podiumTex })); // round 22 cool podium
+    new THREE.BoxGeometry(podiumW, podiumH, podiumD),
+    new THREE.MeshStandardMaterial({ color: 0x8f9aa0, roughness: 0.85, map: podiumTex }));
   podium.position.y = podiumH / 2;
   podium.receiveShadow = true;
   g.add(podium);
-  const shaftH = totalH - crownH - podiumH;
-  let y = podiumH;
-  for (let i = 0; i < segments; i++) {
-    const f0 = i / segments, f1 = (i + 1) / segments;
-    const w0 = widthAt(f0);
-    const w1 = widthAt(f1);
-    const segH = shaftH / segments;
-    const geom = new THREE.CylinderGeometry(w1 / Math.SQRT2, w0 / Math.SQRT2, segH, 4, 1);
-    geom.rotateY(Math.PI / 4);
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.position.y = y + segH / 2;
-    mesh.castShadow = true;
-    g.add(mesh);
-    y += segH;
+  // Fake contact shadow under the podium (round 25).
+  const contact = new THREE.Mesh(new THREE.PlaneGeometry(podiumW * 1.9, podiumD * 2.1), makeContactMaterial());
+  contact.rotation.x = -Math.PI / 2;
+  contact.position.y = 0.004;
+  contact.renderOrder = 2;
+  g.add(contact);
+  // Shaft frustum. Face corner pairs wound outward; shade is the
+  // baked value step between faces.
+  const faces = [
+    { shade: 1.0, corner: (hw, hd) => [[-hw, hd], [hw, hd]] }, // +z
+    { shade: 0.90, corner: (hw, hd) => [[hw, hd], [hw, -hd]] }, // +x
+    { shade: 0.79, corner: (hw, hd) => [[hw, -hd], [-hw, -hd]] }, // -z
+    { shade: 0.86, corner: (hw, hd) => [[-hw, -hd], [-hw, hd]] } // -x
+  ];
+  const pos = [], uv = [], col = [];
+  const vert = (x, y, z, u, v, shade) => {
+    pos.push(x, y, z);
+    uv.push(u, v);
+    const ao = 0.60 + 0.40 * sstep(0, 0.15, v); // base AO into podium
+    const s = shade * ao;
+    col.push(s, s, s);
+  };
+  for (const face of faces) {
+    for (let i = 0; i < rings; i++) {
+      const f0 = i / rings, f1 = (i + 1) / rings;
+      const [a0, b0] = face.corner(widthAt(f0) / 2, depthAt(f0) / 2);
+      const [a1, b1] = face.corner(widthAt(f1) / 2, depthAt(f1) / 2);
+      const y0 = podiumH + shaftH * f0, y1 = podiumH + shaftH * f1;
+      vert(a0[0], y0, a0[1], 0, f0, face.shade);
+      vert(b0[0], y0, b0[1], 1, f0, face.shade);
+      vert(b1[0], y1, b1[1], 1, f1, face.shade);
+      vert(a0[0], y0, a0[1], 0, f0, face.shade);
+      vert(b1[0], y1, b1[1], 1, f1, face.shade);
+      vert(a1[0], y1, a1[1], 0, f1, face.shade);
+    }
   }
+  // Flat top cap so the shaft is never a hollow tube under a
+  // recessed crown (IFC step 1 is narrower than the shaft top).
+  {
+    const hw = widthAt(1) / 2, hd = depthAt(1) / 2, y = podiumH + shaftH;
+    vert(-hw, y, -hd, 0, 1, 1.0); vert(-hw, y, hd, 0, 1, 1.0); vert(hw, y, hd, 1, 1, 1.0);
+    vert(-hw, y, -hd, 0, 1, 1.0); vert(hw, y, hd, 1, 1, 1.0); vert(hw, y, -hd, 1, 1, 1.0);
+  }
+  const shaftGeom = new THREE.BufferGeometry();
+  shaftGeom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  shaftGeom.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  shaftGeom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  shaftGeom.computeVertexNormals(); // non-indexed => flat face normals
+  const shaft = new THREE.Mesh(shaftGeom, mat);
+  shaft.castShadow = true;
+  g.add(shaft);
   if (opts.fins) {
-    // Round 20 IFC articulation: four pale corner fins leaning in
-    // with the taper + three slim band rings, so the shaft reads
-    // as a finned glass obelisk, not ICC's plain tapered block.
+    // IFC articulation: four pale corner fins leaning in with the
+    // rectangular taper (separate x/z tilts) + two slim band
+    // rings, so the shaft reads finned, not ICC's plain taper.
     const finMat = new THREE.MeshStandardMaterial({
-      color: 0xd9e6ec, roughness: 0.35, metalness: 0.12, // round 22 low metalness
+      color: 0xe2edf2, roughness: 0.35, metalness: 0.12,
       emissive: 0x9fc0d4, emissiveIntensity: 0.12
     });
-    const topW = widthAt(1);
-    const tilt = Math.atan2((baseW - topW) / 2, shaftH);
-    const midHalf = (baseW + topW) / 4;
+    const tiltZ = Math.atan2((baseW - widthAt(1)) / 2, shaftH);
+    const tiltX = Math.atan2((depthAt(0) - depthAt(1)) / 2, shaftH);
+    const midHW = (baseW + widthAt(1)) / 4;
+    const midHD = (depthAt(0) + depthAt(1)) / 4;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.007, shaftH * 1.01, 0.007), finMat);
-        fin.position.set(sx * midHalf, podiumH + shaftH / 2, sz * midHalf);
-        fin.rotation.z = sx * tilt;
-        fin.rotation.x = -sz * tilt;
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.008, shaftH * 1.01, 0.008), finMat);
+        fin.position.set(sx * midHW, podiumH + shaftH / 2, sz * midHD);
+        fin.rotation.z = sx * tiltZ;
+        fin.rotation.x = -sz * tiltX;
         g.add(fin);
       }
     }
-    for (const f of [0.34, 0.67, 0.9]) {
-      const w = widthAt(f) + 0.005;
-      const band = new THREE.Mesh(new THREE.BoxGeometry(w, 0.006, w), finMat);
+    for (const f of [0.34, 0.67]) {
+      const band = new THREE.Mesh(
+        new THREE.BoxGeometry(widthAt(f) + 0.006, 0.006, depthAt(f) + 0.006), finMat);
       band.position.y = podiumH + shaftH * f;
       g.add(band);
     }
-    sceneryCounts.drawCallsApprox += 7;
+    sceneryCounts.drawCallsApprox += 6;
   }
-  // Crown (round 22): stepped caps in the SAME glass as the shaft
-  // with only a thin pale rim slab — the round-19/21 pale solid
-  // cap + big red beacon on a dark shaft was exactly a lighthouse.
-  // Silhouette distinction now comes from taper/crown shape:
-  // ICC flat wide glass crown, IFC recessed crown + mast.
+  // Crown: wide stepped FLAT glass steps (ICC) or recessed steps
+  // + mast (IFC), in the shaft glass — never a narrow pale cap.
+  // Step widths are factors of the shaft-top width, heights
+  // factors of the crown zone; a thin pale rim slab caps the top
+  // step only. Box geometry gets a constant vertex tint so it can
+  // share the vertex-coloured shaft material.
   const crownMat = new THREE.MeshStandardMaterial({
     color: opts.crownColor ?? 0xd6dee2, roughness: 0.45, metalness: 0.10,
     emissive: opts.crownEmissive ?? 0x8fa8bc, emissiveIntensity: opts.crownGlow ?? 0.10
   });
-  // opts.mast: caps occupy the lower 74% of the crown and a slim
-  // mast carries the beacon to totalH (IFC); without it the caps
-  // fill the crown exactly as round 19 (ICC).
-  const capFrac = opts.mast ? 0.74 : 1;
-  const crownW = baseW * topRatio * 0.92 * (opts.crownScale ?? 1); // round 21: ICC flat wide crown
-  const cap = new THREE.Mesh(new THREE.BoxGeometry(crownW, crownH * 0.62 * capFrac, crownW), mat);
-  cap.position.y = y + crownH * 0.31 * capFrac;
-  cap.castShadow = true;
-  g.add(cap);
-  const rim = new THREE.Mesh(new THREE.BoxGeometry(crownW * 1.04, 0.005, crownW * 1.04), crownMat);
-  rim.position.y = y + crownH * 0.62 * capFrac;
+  const tintBox = (w, h, d, shade) => {
+    const geom = new THREE.BoxGeometry(w, h, d);
+    const n = geom.getAttribute('position').count;
+    const colors = new Float32Array(n * 3).fill(shade);
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return geom;
+  };
+  // Crown glass clone with its own repeat (~12 floors over the
+  // crown zone) — sharing the shaft repeat would compress 140
+  // floors into each shallow step as stripe moire.
+  const crownGlassMat = mat.clone();
+  crownGlassMat.map = glass.diffuse.clone();
+  crownGlassMat.map.needsUpdate = true;
+  crownGlassMat.map.repeat.set(opts.facadeRepeatX ?? 1.3, 1);
+  crownGlassMat.emissiveMap = glass.emissive.clone();
+  crownGlassMat.emissiveMap.needsUpdate = true;
+  crownGlassMat.emissiveMap.repeat.copy(crownGlassMat.map.repeat);
+  glowMats.push(crownGlassMat); // night window glow follows the shaft
+  const steps = opts.crownSteps ?? [[1.0, 0.6], [0.85, 0.4]];
+  const capFrac = opts.mast ? 0.72 : 1; // mast carries the rest (IFC)
+  let cy = podiumH + shaftH;
+  let topStepW = widthAt(1);
+  for (const [wF, hF] of steps) {
+    const w = widthAt(1) * wF;
+    const h = crownH * capFrac * hF;
+    const step = new THREE.Mesh(tintBox(w, h, w * depthRatio, 0.97), crownGlassMat);
+    step.position.y = cy + h / 2;
+    step.castShadow = true;
+    g.add(step);
+    cy += h;
+    topStepW = w;
+  }
+  const rim = new THREE.Mesh(
+    new THREE.BoxGeometry(topStepW * 1.03, 0.005, topStepW * depthRatio * 1.03), crownMat);
+  rim.position.y = cy + 0.0025;
   g.add(rim);
-  const cap2 = new THREE.Mesh(new THREE.BoxGeometry(crownW * 0.63, crownH * 0.38 * capFrac, crownW * 0.63), mat);
-  cap2.position.y = y + crownH * (0.62 + 0.19) * capFrac;
-  g.add(cap2);
+  cy += 0.005;
   if (opts.mast) {
-    const mastH = crownH * (1 - capFrac);
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.0022, 0.0035, mastH, 6), crownMat);
-    mast.position.y = y + crownH * capFrac + mastH / 2;
+    const mastH = Math.max(0.01, totalH - cy);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.0022, 0.0038, mastH, 6), crownMat);
+    mast.position.y = cy + mastH / 2;
     g.add(mast);
     sceneryCounts.drawCallsApprox += 1;
   }
-  const beacon = new THREE.Mesh(new THREE.SphereGeometry(opts.beaconR ?? 0.007, 6, 6), // round 22: tiny, not a lighthouse lamp
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(opts.beaconR ?? 0.007, 6, 6),
     new THREE.MeshBasicMaterial({ color: 0xff4455 }));
   beacon.position.y = totalH + 0.01;
   g.add(beacon);
   g.position.set(spot.x, spot.y - 0.008, spot.z);
-  g.rotation.y = opts.rotY ?? 0; // round 21: align to waterfront, not axis grid
+  g.rotation.y = opts.rotY ?? 0; // align to waterfront, not axis grid
   hkGroup.add(g);
   landmarkGroups.push(g);
   scenery.push({
@@ -1063,34 +1253,31 @@ function taperedTower(name, spot, totalH, baseW, topRatio, segments, crownH, tin
     alive: true, landmarkGroup: g, height: totalH
   });
   beaconPositions.push(spot.x, spot.y + totalH + 0.008, spot.z);
-  sceneryCounts.drawCallsApprox += segments + 2;
+  sceneryCounts.drawCallsApprox += steps.length + 5; // podium, contact, shaft, rim, beacon + steps
   return g;
 }
 
 function placeHKILandmarks() {
   const iccSpot = findLandSpot(-2.5, -0.55, 1.2); // West Kowloon waterfront
-  // Round 22 ICC identity: saturated teal-blue glass (iccGlass,
-  // white tint), smooth 10-segment taper to 0.52 of base, flat
-  // WIDE glass crown (crownScale 1.25, crownH 0.04) with thin
-  // pale rim, no fins/mast, tiny beacon, rotated to the West
-  // Kowloon waterfront. Height 0.60 u and 0.16 u shaft / 0.28 u
-  // podium unchanged (documented px-minimum exception).
-  if (iccSpot) taperedTower('asset-hk-icc', iccSpot, 0.60, 0.16, 0.52, 10, 0.04, 0xffffff, {
-    glass: iccGlass, beaconR: 0.007, rotY: 0.10, crownScale: 1.25,
-    roughness: 0.20, metalness: 0.08, facadeRepeatX: 1.7,
+  // Round 25 ICC identity: saturated teal glass, rectangular plan
+  // (0.17 x 0.126 u) tapering gently to 0.68 of base, three wide
+  // stepped flat glass crown steps, no fins/mast, tiny beacon.
+  // Height 0.60 u unchanged (documented px-minimum exception).
+  if (iccSpot) taperedTower('asset-hk-icc', iccSpot, 0.60, 0.17, 0.68, 7, 0.045, 0xffffff, {
+    glass: iccGlass, beaconR: 0.007, rotY: 0.10, depthRatio: 0.74,
+    crownSteps: [[1.02, 0.42], [0.90, 0.33], [0.78, 0.25]],
+    roughness: 0.20, metalness: 0.08, facadeRepeatX: 1.3,
     crownColor: 0xcfe2ea, crownEmissive: 0x7fa8c4, crownGlow: 0.10
   });
   const ifcSpot = findLandSpot(-0.25, 2.05, 1.2); // Central waterfront
-  // Round 22 IFC identity: silvery blue-grey glass (ifcGlass,
-  // white tint — the old 0x93bcd2 tint x dark facade x metalness
-  // 0.5 was the grey lighthouse), 10-segment curved taper
-  // gathering near the crown (top 0.46 of base), corner fins +
-  // band rings, recessed glass crown with slim mast, tiny
-  // beacon. Height 0.52 u, 0.15 u shaft / 0.26 u podium
-  // unchanged (documented px-minimum exception).
-  if (ifcSpot) taperedTower('asset-hk-ifc', ifcSpot, 0.52, 0.15, 0.46, 10, 0.065, 0xffffff, {
-    glass: ifcGlass, profilePow: 1.35, fins: true, mast: true, beaconR: 0.007, rotY: -0.06,
-    roughness: 0.18, metalness: 0.08, facadeRepeatX: 1.9,
+  // Round 25 IFC identity: silvery glass, rectangular plan
+  // (0.16 x 0.125 u), curved taper to 0.62 of base gathering near
+  // the crown, corner fins + band rings, recessed stepped crown
+  // with slim mast, tiny beacon. Height 0.52 u unchanged.
+  if (ifcSpot) taperedTower('asset-hk-ifc', ifcSpot, 0.52, 0.16, 0.62, 7, 0.07, 0xffffff, {
+    glass: ifcGlass, profilePow: 1.25, fins: true, mast: true, beaconR: 0.007, rotY: -0.06,
+    depthRatio: 0.78, crownSteps: [[0.94, 0.55], [0.80, 0.45]],
+    roughness: 0.18, metalness: 0.08, facadeRepeatX: 1.4,
     crownColor: 0xe8f0f2, crownEmissive: 0xa8c8dc, crownGlow: 0.12
   });
 }
@@ -1407,7 +1594,7 @@ function placeDistrictTints() {
 function placeHillRelief() {
   const HALF = 15, STEP = 0.16; // round 22: finer drape (was 0.25)
   const n = Math.round((HALF * 2) / STEP);
-  const pos = [], col = [], alp = [], idx = [];
+  const pos = [], col = [], alp = [], uv = [], idx = [];
   const alphas = new Float32Array((n + 1) * (n + 1));
   const gully = new THREE.Color(0x24351f); // round 22: deeper gully green
   const steep = new THREE.Color(0x3d5234);
@@ -1418,7 +1605,9 @@ function placeHillRelief() {
     for (let i = 0; i <= n; i++) {
       const x = -HALF + i * STEP, z = -HALF + j * STEP;
       const y = groundY(x, z);
-      const slope = groundSlope(x, z, 0.3);
+      const gx = (groundY(x + 0.3, z) - groundY(x - 0.3, z)) / 0.6;
+      const gz = (groundY(x, z + 0.3) - groundY(x, z - 0.3)) / 0.6;
+      const slope = Math.hypot(gx, gz);
       const lap = (groundY(x + 0.35, z) + groundY(x - 0.35, z)
         + groundY(x, z + 0.35) + groundY(x, z - 0.35)) / 4 - y;
       const ridgeF = sstep(0.004, 0.03, -lap);
@@ -1431,14 +1620,21 @@ function placeHillRelief() {
       const breakup = 0.45 + 0.55 * sstep(0.22, 0.82,
         0.45 * clusterNoise(x, z, 1.1) + 0.30 * clusterNoise(x - 17.3, z + 6.7, 0.45)
         + 0.25 * clusterNoise(x + 8.4, z + 19.2, 0.18));
-      const a = Math.min(0.38,
-        (0.24 * sstep(0.10, 0.55, slope) + 0.10 * sstep(0.16, 0.55, y)
-          + 0.09 * ridgeF + 0.12 * gullyF) * gate * breakup);
+      const a = Math.min(0.42,
+        (0.27 * sstep(0.10, 0.55, slope) + 0.11 * sstep(0.16, 0.55, y)
+          + 0.10 * ridgeF + 0.14 * gullyF) * gate * breakup);
       alphas[j * (n + 1) + i] = a;
       pos.push(x, y + 0.008, z);
+      // Rotated UVs so the speckle tile never aligns with the
+      // terrain grid or streets (no quilt).
+      uv.push((x * 0.83 + z * 0.55) / 0.55, (-x * 0.55 + z * 0.83) / 0.55);
       c.copy(steep).lerp(rock, sstep(0.45, 0.9, slope) * 0.55)
         .lerp(ridge, ridgeF * 0.7).lerp(gully, gullyF * 0.8);
-      const jitter = 0.88 + clusterNoise(x + 31.1, z - 12.9, 0.3) * 0.24;
+      // Round 25 baked NW hillshade: NW-facing slopes (height
+      // rising to the SE, gx/gz > 0) brighten, SE faces darken —
+      // relief reads even with shadows off and flat light.
+      const hillshade = clamp(1 + (gx * 0.8 + gz * 0.55) * 0.55, 0.55, 1.5);
+      const jitter = (0.88 + clusterNoise(x + 31.1, z - 12.9, 0.3) * 0.24) * hillshade;
       col.push(Math.min(1, c.r * jitter), Math.min(1, c.g * jitter), Math.min(1, c.b * jitter));
       alp.push(a);
     }
@@ -1456,10 +1652,11 @@ function placeHillRelief() {
   geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geom.setAttribute('aAlpha', new THREE.Float32BufferAttribute(alp, 1));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geom.setIndex(idx);
   geom.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true, transparent: true, depthWrite: false,
+    map: hillTex, vertexColors: true, transparent: true, depthWrite: false,
     roughness: 1, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
   });
