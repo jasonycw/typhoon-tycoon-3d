@@ -25,18 +25,6 @@ Real live screenshots captured 2026-12-11 during live verification — the dayli
 ![Start screen](assets/screenshots/start-screen.jpg)
 *The start screen — goal, controls and the Round 15 build marker with the satellite texture status.*
 
-### Videos
-
-Short clips from the same Round 13 live verification run (frame bursts captured during play, assembled with `tools/make-clip.sh` — MP4 linked, GIF embedded):
-
-![Laser tower firing](assets/videos/laser-firing.gif)
-*[laser-firing.mp4](assets/videos/laser-firing.mp4) (2.0 s, 3 frames at 1.5 fps, 1920×958) — laser beams firing at typhoons, with "TYPHOON DISSIPATED +80 HSI" toasts. The burst's 8-frame run also held a Year 8 banner frame and four Game Over frames; only the three clean laser frames are in the clip.*
-
-![Typhoons approaching Hong Kong](assets/videos/typhoon-approach.gif)
-*[typhoon-approach.mp4](assets/videos/typhoon-approach.mp4) (2.7 s, 8 frames at 3 fps, 1920×958) — typhoons converging on Hong Kong through the day/night cycle; the later frames of the run are Game Over overlays and are not in the clip.*
-
-Still to capture live: the Gerstner ocean day and night, a repel tower diverting a storm around its ring, night lighting (moon, lit buildings, typhoons dimming after dark), the cinematic orbit over the harbour, and a full storm season at 2× speed.
-
 ## Features
 
 - **Real 3D region on real satellite imagery** — the entire original 2D map as a 432 × 270-unit terrain: Hong Kong at the centre (Hong Kong Island, Kowloon, New Territories, Lantau and the outlying islands, with the real coastline, Victoria Harbour as a proper channel, and real peaks — Victoria Peak, Tai Mo Shan, Lantau Peak, Lion Rock — at ×4 vertical exaggeration), mainland China to the north and west with ridged relief, the Pearl River estuary to the west, and Taiwan ~250 units east. The ground texture is **real satellite imagery** (Esri World Imagery, 345 zoom-9 tiles stitched and thin-plate-spline warped onto the map). The original map distorts reality, so the warp misplaces the coastline by up to ~76 map px in places; at load the texture is corrected to the height field, so confident deep-sea texels are repainted with local land colour wherever they sit on raised land — sea texture never sits on land.
@@ -178,9 +166,8 @@ assets/
   map-texture.png     — superseded painted texture (rounds 1–3), kept for reference
   map-mask.js         — land/sea bitmask derived from map.png
   screenshots/        — live screenshots from the Round 13 and Round 15 verifications (see Screenshots above)
-  videos/             — live clips from the Round 13 verification (see Videos above)
 tools/
-  make-clip.sh        — assemble a folder of captured frames into an MP4 + GIF with ffmpeg (see Videos above)
+  make-clip.sh        — convert/validate continuous capture video into MP4 + GIF (rejects low-fps slideshows)
 ```
 
 ## Running locally
