@@ -7,6 +7,7 @@ import { playIntro, snapToPreset } from './systems/camera-controls.js';
 import { getTerrainMesh } from './world/map.js';
 import { setOceanDebug } from './world/sky.js';
 import { BUILD_HASH, BUILD_LABEL } from './core/version.js';
+import { CAPTURE_SCENES, initCaptureMode } from './systems/capture.js';
 
 // Build marker: window.__BUILD for debugging, plus a small version string
 // on the start screen (index.html #buildVersion; the hardcoded text there
@@ -103,7 +104,22 @@ const shot = new URLSearchParams(location.search).get('shot');
 // by startGame() either way. With ?test=repel but no ?shot= the game
 // still autostarts (default camera) so the check is one URL load.
 const testRepel = new URLSearchParams(location.search).get('test') === 'repel';
-if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' || shot === 'airport') {
+
+// ---------- ?capture= continuous clip recording (round 16) ----------
+// ?capture=cinematic|laser|repel|typhoon|daynight autostarts the game,
+// stages the named scene via game.js's window.__setupCaptureScene hook
+// (see systems/capture.js for the contract) and records the WebGL canvas
+// continuously at up to 60 fps for 8 s, auto-downloading
+// typhoon-<scene>.webm. This replaces the frame-burst slideshow clips.
+// Takes precedence over ?shot=/?test= autostart (it starts the game
+// itself; repel also gets the testRepel grant). An unknown capture value
+// is ignored and the game boots normally, exactly as without the
+// parameter. ?ocean= below still applies — recording starts async, after
+// scene staging, so the ocean mode is set before the first recorded frame.
+const captureScene = new URLSearchParams(location.search).get('capture');
+if (CAPTURE_SCENES.includes(captureScene)) {
+  initCaptureMode({ scene: captureScene, startGame, snapToPreset, testRepel });
+} else if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' || shot === 'airport') {
   startGame({ testRepel });
   snapToPreset(shot);
 } else if (testRepel) {

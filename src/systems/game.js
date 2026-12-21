@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clock, renderer, scene, camera, controls } from '../core/three-setup.js';
 import { CONFIG } from '../core/config.js';
 import { state, getStructConfig } from '../core/state.js';
-import { enemies, updateEnemies, sharedEnemyMats, sharedEnemyGeoms, segCircleTimeIn } from './enemies.js';
+import { enemies, updateEnemies, sharedEnemyMats, sharedEnemyGeoms, segCircleTimeIn, spawnEnemy } from './enemies.js';
 import { towers, buildings, updateTowers, removeTowerBeam, updatePower, updateBuildings, sharedTowerGeoms } from './towers.js';
 import { effects, updateEffects, clearEffects, spawnImpactRing } from './effects.js';
 import { updateScenery, updateTreeRegrowth, resetScenery } from './scenery.js';
@@ -14,8 +14,8 @@ import { placeDefaultBuildings, placeStructure, updatePlacement, clearPreviewGho
 import './placement.js'; // DOM listeners registered at module level
 import { startBGM } from './audio.js';
 import { setStormMood, updateSky, updateLightning } from '../world/sky.js';
-import { initSeasons, updateSeasons, resetSeasons, getPlayingWallSeconds } from './seasons.js';
-import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, endIntro } from './camera-controls.js';
+import { initSeasons, updateSeasons, resetSeasons, getPlayingWallSeconds, setCaptureDayTime } from './seasons.js';
+import { initCameraControls, updateCameraTween, applyShake, decayShake, addShake, endIntro, goPreset } from './camera-controls.js';
 import { createMap } from '../world/map.js';
 import { createSky } from '../world/sky.js';
 import { setupScenery } from './scenery.js';
@@ -450,6 +450,7 @@ export function startGame(opts = {}) {
         }
       }
       if (child.geometry && !sharedEnemyGeoms.has(child.geometry)) child.geometry.dispose();
+      if (child.isInstancedMesh) child.dispose();
     });
   }
   enemies.length = 0;
@@ -567,9 +568,119 @@ function applyTestRepel() {
   window.__TEST_REPEL = true; // live confirmation the grant ran
 }
 
+
+// ==================== ROUND 16 CAPTURE SCENES ====================
+// Deterministic scenes for ?capture=cinematic|laser|repel|typhoon|daynight.
+// capture.js starts the game, calls this hook, waits for
+// __CAPTURE_SCENE_READY, then records the canvas continuously with
+// captureStream + MediaRecorder. Normal play never calls this: without
+// ?capture= the hook is inert and no gameplay number is changed.
+function captureCamera(x, y, z, tx, ty, tz) {
+  endIntro();
+  camera.position.set(x, y, z);
+  controls.target.set(tx, ty, tz);
+  camera.lookAt(controls.target);
+}
+function capturePlace(type, x, z) {
+  if (!placeStructure(x, z, type, { free: true })) return null;
+  const s = [...towers, ...buildings].at(-1);
+  if (s) {
+    s.constructing = false;
+    s.online = true;
+    s.mesh.scale.setScalar(1);
+  }
+  return s;
+}
+function captureStorm(x, z, hp = 900) {
+  spawnEnemy();
+  const e = enemies.at(-1);
+  if (!e) return null;
+  e.x = x; e.z = z; e.prevX = x; e.prevZ = z;
+  e.hp = hp; e.maxHp = hp; e.age = 0;
+  e.mesh.position.x = x; e.mesh.position.z = z;
+  if (e.hpBar) { e.hpBar.group.position.x = x; e.hpBar.group.position.z = z; }
+  return e;
+}
+window.__setupCaptureScene = (sceneName) => {
+  const scenes = ['cinematic', 'laser', 'repel', 'typhoon', 'daynight'];
+  if (!scenes.includes(sceneName)) return false;
+  state.year = 2; // Summer palette for capture scenes
+  state.gameTime = 120;
+  state.hsi = 20000;
+  state.timeScale = 1;
+  if (sceneName === 'cinematic') {
+    setCaptureDayTime(4); // 08:00
+    goPreset('cinematic');
+  } else if (sceneName === 'laser') {
+    setCaptureDayTime(23); // 17:30, beams read against dusk sea
+    capturePlace('PowerPlant', 6, -8);
+    capturePlace('LaserTower', 18, 28);
+    capturePlace('LaserTower', -22, 30);
+    captureStorm(42, 42, 1100);
+    captureStorm(-48, 48, 900);
+    captureCamera(0, 42, 68, 0, 1, 12);
+  } else if (sceneName === 'repel') {
+    setCaptureDayTime(8); // 10:00
+    // capture.js starts repel with the ?test=repel grant already applied.
+    capturePlace('RepelTower', 45, 15);
+    captureStorm(105, 28, 1200);
+    captureStorm(96, -8, 1000);
+    captureCamera(18, 58, 82, 18, 0, 4);
+  } else if (sceneName === 'typhoon') {
+    setCaptureDayTime(10); // 11:00
+    captureStorm(72, 58, 1300);
+    captureStorm(-78, 72, 1000);
+    captureStorm(28, 112, 850);
+    captureCamera(0, 75, 95, 0, 0.4, 0);
+  } else if (sceneName === 'daynight') {
+    setCaptureDayTime(22.5); // 17:15 -> night falls during the clip
+    captureStorm(64, 66, 1000);
+    captureCamera(18, 20, 42, 0, 1, 0);
+  }
+  updatePower();
+  window.__CAPTURE_SCENE_READY = sceneName;
+  return true;
+};
+
 document.getElementById('startBtn').addEventListener('click', startGame);
 document.getElementById('restartBtn').addEventListener('click', startGame);
 document.getElementById('winRestartBtn').addEventListener('click', startGame);
+
+
+// Runtime geometry bounds audit (Round 16): parent/live check can call
+// window.__assetBounds() after ?shot=default or a capture scene and compare
+// measured Box3 sizes with asset-audit-round16.md. This measures actual
+// scene geometry, not source constants.
+window.__assetBounds = () => {
+  const out = [];
+  const box = new THREE.Box3();
+  const size = new THREE.Vector3();
+  const centre = new THREE.Vector3();
+  scene.traverse((obj) => {
+    if (!obj.name || !(obj.name.startsWith('asset-') || obj.name.startsWith('structure-'))) return;
+    const excluded = [];
+    obj.traverse((child) => {
+      if (child.userData?.excludeFromBounds && child.visible) {
+        child.visible = false;
+        excluded.push(child);
+      }
+    });
+    box.setFromObject(obj);
+    for (const child of excluded) child.visible = true;
+    if (box.isEmpty()) return;
+    box.getSize(size);
+    box.getCenter(centre);
+    out.push({
+      name: obj.name,
+      size: [size.x, size.y, size.z].map(v => +v.toFixed(4)),
+      centre: [centre.x, centre.y, centre.z].map(v => +v.toFixed(3)),
+      minY: +box.min.y.toFixed(4),
+      maxY: +box.max.y.toFixed(4),
+      userData: obj.userData || {}
+    });
+  });
+  return out;
+};
 
 // ==================== DEBUG ====================
 window.__debug = {

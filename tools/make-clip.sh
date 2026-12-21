@@ -1,36 +1,173 @@
 #!/usr/bin/env bash
-# make-clip.sh — assemble a folder of captured frames into an MP4 + GIF.
+# make-clip.sh — turn a CONTINUOUS capture into a README MP4 + GIF.
 #
-# The live verification browser takes frame bursts during play (one
-# screenshot every N seconds); this script turns a folder of those frames
-# into a shareable clip for the README's Videos section.
+# Round 16 rewrite. The old version assembled screenshot bursts played
+# back at 10x, which produced PPT slideshows (3 frames at 1.5 fps,
+# 8 frames at 3 fps). That path is gone: this script only accepts real
+# continuous video (or a genuinely high-rate frame sequence), refuses
+# low-fps / short / duplicate-frame sources, and validates its own
+# output with tools/validate-clip.sh before keeping it. Nothing is
+# padded with duplicated frames and nothing is interpolated.
 #
 # Usage:
-#   tools/make-clip.sh <frames-dir> <fps> <output-basename> [glob]
-#     frames-dir:      directory holding the frames (e.g. clips/ocean-night/frames)
-#     fps:             playback fps (e.g. 10 — a 1 fps burst played at 10x)
-#     output-basename: e.g. clips/ocean-night  ->  clips/ocean-night.mp4 + .gif
-#     glob:            frame pattern, default "*.jpg" (use "*.png" for PNG bursts)
+#   # Continuous video from ?capture=<scene> (see tools/capture-README.md):
+#   tools/make-clip.sh <input.webm|mp4|mov> <output-basename> [options]
+#     e.g. tools/make-clip.sh ~/Downloads/typhoon-laser.webm assets/videos/laser
+#          -> assets/videos/laser.mp4 (60 fps) + assets/videos/laser.gif (24 fps)
 #
-# Requires ffmpeg (already on the build machine: ffmpeg 8.1.2).
-# The GIF is downscaled to 960 px wide with a 256-colour palette so it
-# stays small enough for a README; the MP4 keeps full resolution.
+#   # Frame sequence (legacy positional form, now gated):
+#   tools/make-clip.sh <frames-dir> <fps> <output-basename> [glob]
+#     fps must be >= 30 and the sequence must hold >= 6 s of frames.
+#     A 1 fps screenshot burst is rejected, not sped up.
+#
+# Options (video form):
+#   --start SEC         trim start (default 0)
+#   --duration SEC      clip length 6-10 s (default 8; a 6-8 s source is
+#                       used whole, never padded; longer is trimmed)
+#   --width PX          MP4 max width (default 1280; GIF is 960)
+#   --contact-sheet     also write <output-basename>-contact.jpg
+#                       (8 frames, 1 per second, tiled 4x2) as evidence
+#
+# Source requirements (all enforced, exit non-zero otherwise):
+#   duration >= 6 s, frame rate >= 30 fps, and the finished MP4/GIF must
+#   pass validate-clip.sh: 6-10 s, MP4 >= 30 fps / GIF >= 24 fps,
+#   > 90% unique decoded frames, <= 10% near-exact frozen time.
+#   MP4 is 60 fps when the source is >= 59 fps, otherwise the source
+#   rate (upconverting 30 -> 60 would duplicate half the frames and
+#   fail the uniqueness gate — by design).
+#
+# Requires ffmpeg/ffprobe.
 set -euo pipefail
 
-DIR="$1"
-FPS="${2:-10}"
-OUT="$3"
-GLOB="${4:-*.jpg}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VALIDATE="$SCRIPT_DIR/validate-clip.sh"
 
-if [ ! -d "$DIR" ]; then echo "no such directory: $DIR" >&2; exit 1; fi
+usage() { sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+die() { echo "make-clip: $*" >&2; exit 1; }
+
+[ "$#" -ge 2 ] || { usage >&2; exit 2; }
+
+START=0
+DURATION=8
+WIDTH=1280
+CONTACT=0
+INPUT=""
+OUT=""
+FRAMES_DIR=""
+FRAMES_FPS=""
+FRAMES_GLOB="*.png"
+
+if [ -d "$1" ]; then
+  # Legacy frames-dir form: <dir> <fps> <output-basename> [glob]
+  [ "$#" -ge 3 ] || { usage >&2; exit 2; }
+  FRAMES_DIR="$1"; FRAMES_FPS="$2"; OUT="$3"; FRAMES_GLOB="${4:-*.png}"
+else
+  INPUT="$1"; OUT="$2"; shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --start)    START="${2:?--start needs seconds}"; shift 2 ;;
+      --duration) DURATION="${2:?--duration needs seconds}"; shift 2 ;;
+      --width)    WIDTH="${2:?--width needs pixels}"; shift 2 ;;
+      --contact-sheet) CONTACT=1; shift ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+fi
+
+awk -v d="$DURATION" 'BEGIN { exit !(d >= 6 && d <= 10) }' \
+  || die "--duration must be 6-10s (got $DURATION); clips are 6-10s, unpadded"
+
 mkdir -p "$(dirname "$OUT")"
+TMPDIR_CLIP="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_CLIP"' EXIT
+SRC_MP4="$TMPDIR_CLIP/source.mp4"
 
-ffmpeg -y -v error -framerate "$FPS" -pattern_type glob -i "$DIR/$GLOB" \
-  -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" \
-  -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$OUT.mp4"
+# ---- obtain a continuous source MP4, enforcing fps/duration gates ----
+if [ -n "$FRAMES_DIR" ]; then
+  awk -v f="$FRAMES_FPS" 'BEGIN { exit !(f >= 30) }' \
+    || die "frames-dir fps $FRAMES_FPS < 30: that is a screenshot burst, not a video. Record continuously with ?capture=<scene> (tools/capture-README.md)."
+  count="$(find "$FRAMES_DIR" -maxdepth 1 -name "$FRAMES_GLOB" | wc -l)"
+  awk -v c="$count" -v f="$FRAMES_FPS" 'BEGIN { exit !(c / f >= 6) }' \
+    || die "frames-dir holds $count frames at ${FRAMES_FPS}fps = under 6s; need >= 6s of continuous frames"
+  echo "make-clip: frames-dir $FRAMES_DIR: $count frames at ${FRAMES_FPS}fps"
+  ffmpeg -y -v error -framerate "$FRAMES_FPS" -pattern_type glob \
+    -i "$FRAMES_DIR/$FRAMES_GLOB" -t "$DURATION" \
+    -vf "scale='min($WIDTH,iw)':-2" \
+    -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an "$SRC_MP4"
+  SRC_FPS="$FRAMES_FPS"
+else
+  [ -f "$INPUT" ] || die "no such input: $INPUT"
+  src_duration="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$INPUT")"
+  src_fps_raw="$(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=avg_frame_rate -of csv=p=0 "$INPUT" | head -n 1)"
+  header_fps="$(awk -v r="$src_fps_raw" 'BEGIN { split(r, a, "/"); print (a[2] > 0) ? a[1] / a[2] : 0 }')"
+  # MediaRecorder WebM often has no duration metadata and an unreliable
+  # frame-rate header, so derive both from counted decoded frames:
+  # duration falls back to stream duration, then frames/header-fps;
+  # fps is always effective (counted frames / duration), never the header.
+  case "$src_duration" in
+    ''|*[!0-9.]*)
+      src_duration="$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=duration -of csv=p=0 "$INPUT" | head -n 1)"
+      ;;
+  esac
+  src_frames="$(ffprobe -v error -count_frames -select_streams v:0 \
+    -show_entries stream=nb_read_frames -of csv=p=0 "$INPUT" | head -n 1)"
+  case "$src_duration" in
+    ''|*[!0-9.]*)
+      src_duration="$(awk -v f="${src_frames:-0}" -v fps="$header_fps" \
+        'BEGIN { print (fps > 0 && fps <= 120) ? f / fps : 0 }')"
+      ;;
+  esac
+  SRC_FPS="$(awk -v f="${src_frames:-0}" -v d="$src_duration" \
+    'BEGIN { print (d > 0) ? f / d : 0 }')"
+  echo "make-clip: source $INPUT duration=${src_duration}s counted_frames=${src_frames} avg_frame_rate=$src_fps_raw (effective ${SRC_FPS} fps)"
+  awk -v d="$src_duration" 'BEGIN { exit !(d >= 5.95) }' \
+    || die "source is ${src_duration}s < 6s; record a full 6-10s take (padding with duplicate frames is forbidden)"
+  awk -v f="$SRC_FPS" 'BEGIN { exit !(f >= 30) }' \
+    || die "source is ${SRC_FPS} fps < 30 fps: that is a slideshow/PPT, not continuous capture. Re-record with ?capture=<scene> (tools/capture-README.md)."
+  # Trim, never pad: shorter-than-requested sources are used whole.
+  use_duration="$(awk -v d="$src_duration" -v s="$START" -v want="$DURATION" \
+    'BEGIN { avail = d - s; print (avail < want) ? avail : want }')"
+  awk -v d="$use_duration" 'BEGIN { exit !(d >= 5.95) }' \
+    || die "only ${use_duration}s left after --start $START; need >= 6s"
+  DURATION="$use_duration"
+  ffmpeg -y -v error -ss "$START" -i "$INPUT" -t "$DURATION" \
+    -vf "scale='min($WIDTH,iw)':-2" \
+    -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an "$SRC_MP4"
+fi
 
-ffmpeg -y -v error -i "$OUT.mp4" \
-  -vf "fps=10,scale=960:-2:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256[p];[s1][p]paletteuse" \
-  "$OUT.gif"
+# ---- encode MP4 (60 fps if source allows, else source rate) + GIF 24 ----
+MP4_FPS="$(awk -v f="$SRC_FPS" 'BEGIN { print (f >= 59) ? 60 : int(f) }')"
+echo "make-clip: encoding MP4 at ${MP4_FPS}fps, GIF at 24fps, ${DURATION}s"
+ffmpeg -y -v error -i "$SRC_MP4" \
+  -vf "fps=$MP4_FPS,scale=trunc(iw/2)*2:trunc(ih/2)*2" \
+  -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an \
+  -movflags +faststart "$TMPDIR_CLIP/out.mp4"
+ffmpeg -y -v error -i "$SRC_MP4" \
+  -vf "fps=24,scale='min(960,iw)':-2:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5" \
+  "$TMPDIR_CLIP/out.gif"
 
+# ---- gate: only validated clips reach the output paths ----
+echo "make-clip: validating (fps / duration / >90% unique frames / frozen time)"
+if ! "$VALIDATE" "$TMPDIR_CLIP/out.mp4" "$TMPDIR_CLIP/out.gif"; then
+  die "output failed validation — refusing to write $OUT.mp4/.gif (slideshow or frozen take; re-record with the tab focused)"
+fi
+
+mv "$TMPDIR_CLIP/out.mp4" "$OUT.mp4"
+mv "$TMPDIR_CLIP/out.gif" "$OUT.gif"
 echo "wrote $OUT.mp4 and $OUT.gif"
+
+if [ "$CONTACT" -eq 1 ]; then
+  ffmpeg -y -v error -i "$OUT.mp4" \
+    -vf "fps=1,scale=320:-2,tile=4x2:margin=4:padding=4" -frames:v 1 \
+    "$OUT-contact.jpg"
+  echo "wrote $OUT-contact.jpg (contact sheet: 1 frame/sec, tiled 4x2)"
+fi
+
+for f in "$OUT.mp4" "$OUT.gif"; do
+  ffprobe -v error -select_streams v:0 \
+    -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames \
+    -show_entries format=duration \
+    -of default=noprint_wrappers=1 "$f" | sed "s|^|$f |"
+done

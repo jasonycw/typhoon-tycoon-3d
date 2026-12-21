@@ -298,6 +298,14 @@ export function resetSeasons() {
   _cur.fogFar = s.fogFar;
 }
 
+/** Capture-only: set the day clock to an absolute cycle second
+ * (0 = 06:00, 24 = 18:00, 36 = midnight). Normal play never calls this. */
+export function setCaptureDayTime(seconds) {
+  _dayBase = ((seconds % DAY_LENGTH) + DAY_LENGTH) % DAY_LENGTH;
+  dayTime = _dayBase;
+  _dayAnchor = performance.now();
+}
+
 /** Per-frame tick: advance the cycle, blend the season, push env to sky.js.
  * The `dt` argument (game.js's clamped frame delta) is deliberately NOT
  * used for the clock: see the TIMING note at the top of this file. The
