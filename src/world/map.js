@@ -451,14 +451,20 @@ function ridgedRelief(x, z) {
   const o1 = 1 - Math.abs(2 * reliefNoise((x * 0.94 + z * 0.34) * 0.025 + 7, (-x * 0.34 + z * 0.94) * 0.025 + 5) - 1); // ~40 u
   const o2 = 1 - Math.abs(2 * reliefNoise((x * 0.71 - z * 0.70) * 0.055 + 13.7, (x * 0.70 + z * 0.71) * 0.055 + 7.3) - 1); // ~18 u
   const o3 = 1 - Math.abs(2 * reliefNoise((x * 0.86 + z * 0.51) * 0.133 - 4.2, (-x * 0.51 + z * 0.86) * 0.133 + 9.6) - 1); // ~7.5 u
-  const r = 0.55 * o1 + 0.27 * o2 + 0.18 * o3;
+  // Round 20: fourth octave ~5.2 u (own rotation) so broad
+  // mainland/Lantau-facing slopes break into spurs and gullies
+  // instead of one smooth mound face. The 1.5 u distant mesh
+  // still samples it ~3.5x/cycle; weights renormalised and the
+  // variance expansion below raised to compensate.
+  const o4 = 1 - Math.abs(2 * reliefNoise((x * 0.64 - z * 0.77) * 0.192 + 2.8, (x * 0.77 + z * 0.64) * 0.192 - 11.4) - 1); // ~5.2 u
+  const r = 0.48 * o1 + 0.24 * o2 + 0.16 * o3 + 0.12 * o4;
   const blended = 0.5 * r + 0.5 * r * r * (3 - 2 * r);
   // Variance restore (measured): three averaged octaves drop the
   // relief sd 0.233 -> 0.167 and flatten Taiwan (mean height
   // 3.01 -> 2.05 in a grid sample); expanding x1.35 around the
   // measured mean 0.469 restores sd ~0.225 at the same mean, so
   // crests/valleys keep round-18 amplitude with new shapes.
-  return Math.max(0, Math.min(1, 0.469 + (blended - 0.469) * 1.35));
+  return Math.max(0, Math.min(1, 0.469 + (blended - 0.469) * 1.42)); // round 20: 1.35 -> 1.42 for o4
 }
 
 // City flattening discs (cx, cz, radius, centre amp multiplier): the ground
@@ -553,18 +559,23 @@ function blobHeight(x, z) {
     if (d2 < 3.61) h += p[4] * Math.exp(-d2) * (1 - smoothstep(1.2, 1.9, Math.sqrt(d2)));
   }
   // ROUND 19 hill detail: pure Gaussians made every HK island a
-  // smooth cone/mound with stretched texture. Add two rotated
-  // ridged-noise octaves (~2.4 u / ~1.6 u, sampled by the 0.4 u
-  // local mesh) scaled by e/(e+0.35) where e = height above sea:
-  // |detail| <= 0.15*e/(e+0.35) < e, so the sign of (h - SEA) —
-  // the coastline, harbour and channels — is preserved exactly,
-  // detail vanishes at the waterline, and summits move by <7%.
+  // smooth cone/mound with stretched texture. Add rotated
+  // ridged-noise octaves scaled by e/(e+0.35) where e = height
+  // above sea: |detail| <= 0.17*e/(e+0.35) < e, so detail
+  // vanishes at the waterline and cannot raise sea (e <= 0) into
+  // land; the LAND_EPS contour shifts only marginally (measured
+  // round 20: zero placement-grid cells change land/sea), and
+  // summits move by <8%. Round 20 adds a third ~1.0 u octave
+  // (the 0.4 u local mesh samples it 2.5x/cycle: spur/gully
+  // texture on Lantau/NT slopes at airport/port/bridge range,
+  // minified away at Default) and lifts amplitude 0.30 -> 0.34.
   const e = h - SEA;
   if (e > 0) {
     const u = x * 0.83 + z * 0.55, v = -x * 0.55 + z * 0.83;
-    const n1 = 1 - Math.abs(2 * reliefNoise(u * 0.42 + 3.1, v * 0.42 - 1.7) - 1);
-    const n2 = 1 - Math.abs(2 * reliefNoise(u * 0.625 - 6.4, v * 0.625 + 2.9) - 1);
-    h += ((0.62 * n1 + 0.38 * n2) - 0.5) * 0.30 * e / (e + 0.35);
+    const n1 = 1 - Math.abs(2 * reliefNoise(u * 0.42 + 3.1, v * 0.42 - 1.7) - 1); // ~2.4 u
+    const n2 = 1 - Math.abs(2 * reliefNoise(u * 0.68 - 6.4, v * 0.68 + 2.9) - 1); // ~1.5 u
+    const n3 = 1 - Math.abs(2 * reliefNoise((x * 0.51 - z * 0.86) * 1.0 + 8.7, (x * 0.86 + z * 0.51) * 1.0 - 3.3) - 1); // ~1.0 u, own rotation
+    h += ((0.50 * n1 + 0.30 * n2 + 0.20 * n3) - 0.5) * 0.34 * e / (e + 0.35);
   }
   return h - SEA;
 }
@@ -1013,9 +1024,29 @@ function buildGridGeometry(xs, zs) {
       // albedo (black-disc fix), crests/NW faces carry the cue.
       const shade = 1 + Math.max(-0.11, Math.min(0.16,
         (h - rMean) * (local ? 0.55 : 0.30) + (gx + gz) * 0.5 * (local ? 0.30 : 0.55)));
-      colors[p - 3] = col[0] * shade;
-      colors[p - 2] = col[1] * shade;
-      colors[p - 1] = col[2] * shade;
+      // ROUND 20 hill texture mottle: smooth rotated value noise
+      // at ~3.4 u / ~9 u (pure function of x/z, so shared edge
+      // vertices agree; cells are far above vertex spacing on
+      // both meshes, so no quilt/checker and no axis stripes),
+      // gated to land above the coastal bench and stronger on
+      // slopes. +/-5% luminance with a faint warm-dry / cool-
+      // hollow hue split breaks the uniform stretched-satellite
+      // mound face; lowland, coast and urban flats are untouched
+      // (gate ~0), so the satellite still dominates.
+      const slopeMag = Math.hypot(gx, gz);
+      const mottleGate = smoothstep(0.10, 0.38, h) * (0.30 + 0.70 * smoothstep(0.05, 0.28, slopeMag));
+      let mottle = 1, warm = 0;
+      if (mottleGate > 0.01) {
+        const mu = x * 0.83 + z * 0.55, mv = -x * 0.55 + z * 0.83;
+        const mA = reliefNoise(mu / 3.4 + 5.2, mv / 3.4 - 2.6);
+        const mB = reliefNoise(mu / 9.0 - 7.9, mv / 9.0 + 4.4);
+        const m = 0.62 * mA + 0.38 * mB; // 0..1, mean ~0.5
+        mottle = 1 + (m - 0.5) * 0.10 * mottleGate;
+        warm = (mA - 0.5) * 0.05 * mottleGate; // dry crests warm, hollows cool
+      }
+      colors[p - 3] = col[0] * shade * mottle * (1 + warm);
+      colors[p - 2] = col[1] * shade * mottle;
+      colors[p - 1] = col[2] * shade * mottle * (1 - warm);
       uvs[u++] = Math.max(0, Math.min(1, (MAP_PX + x / MAP_SCALE) / 960));
       uvs[u++] = Math.max(0, Math.min(1, 1 - (MAP_PY + z / MAP_SCALE) / 600));
     }
