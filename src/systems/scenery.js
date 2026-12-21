@@ -31,9 +31,10 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 //
 // Instance dimension ranges (for the bounds audit; a whole
 // InstancedMesh Box3 is the aggregate extent, not one instance):
-//   HK block footprint 0.065-0.115 u, total height 0.065-0.23 u
-//     (few harbour-centre towers 0.24-0.30 u); ICC 0.60 u on a
-//     0.14 u shaft / 0.24 u podium, IFC 0.52 u on 0.13 / 0.22 u.
+//   HK block footprint 0.065-0.115 u, total height 0.075-0.265 u
+//     (few harbour-centre towers 0.24-0.32 u); ICC 0.60 u on a
+//     0.16 u shaft / 0.28 u podium, IFC 0.52 u on 0.15 / 0.26 u
+//     (documented readability exception, see round 21 note).
 //   Regional block footprint 0.05-0.11 u, height 0.011-0.083 u.
 //   Taipei 101 podium 0.06 u, shaft ~0.033 u, total 0.21 u.
 //   Village cluster 0.08-0.16 u across; core height <=0.019 u,
@@ -59,6 +60,27 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 //   IFC gets its own massing (curved taper, corner fins, band
 //   rings, recessed crown + mast beacon, silvery glass); ICC is
 //   byte-for-byte the round-19 tower (opts default to it).
+// ROUND 21 (Jason: ?shot=hk skyline tiny boxes on a tan patch,
+//   ICC a lighthouse, IFC invisible, hills smooth mounds):
+//   harbour camera moved closer (camera-controls.js) AND the
+//   skyline itself strengthened — harbour-zone density up, height
+//   distribution centred higher (still <=0.32 u, below ICC/IFC),
+//   facade glass darkened against a lighter frame, instance/roof
+//   tints darkened so blocks separate from the ground by value.
+//   ICC/IFC keep x1.5 heights (0.60/0.52 u); footprints stay the
+//   documented readability exception (shaft 0.16/0.15 u, podium
+//   ~0.28/0.26 u — true ~60 m plates would be 0.05 u needles).
+//   ICC now distinct from IFC: deep teal, flat wide stepped crown,
+//   no mast/fins, rotated to the West Kowloon waterfront; IFC
+//   silvery, finned, mast. District tint alpha cut again in the
+//   core (HK 0.30 -> 0.18, Kowloon 0.28 -> 0.17) and cooled, so
+//   the satellite texture — not a tan patch — is the urban ground.
+//   Hills: a slope/curvature relief drape over the HK core
+//   (placeHillRelief) darkens gullies/steep faces and pales
+//   ridges at alpha <=0.26 with noise breakup (no quilt, no
+//   stripes, alpha 0 on water/flat urban), fading out by 150 u
+//   so Default/Region are essentially unchanged; core groves
+//   denser/taller with stronger canopy speckle.
 
 export const sceneryGroup = new THREE.Group();
 sceneryGroup.name = 'asset-scenery';
@@ -250,15 +272,15 @@ function makeFacadeTextures() {
     // warm bronze-grey, occasional pale reflective or solid panel
     // bay) and per-floor frame tone, so a wall of blocks is not one
     // uniform dark-grey grid. Instance tints multiply this further.
-    ctx.fillStyle = '#c4c9cc'; ctx.fillRect(0, 0, 256, 256);
-    const glass = ['#33424f', '#42586a', '#2f4048', '#51626e', '#3d545e', '#5d5a4e'];
+    ctx.fillStyle = '#d2d7d9'; ctx.fillRect(0, 0, 256, 256); // round 21: lighter frame
+    const glass = ['#22313e', '#2e4356', '#1f3038', '#3a4f5e', '#2a444e', '#47443a']; // round 21: darker glass
     for (let fy = 0; fy < 8; fy++) {
       ctx.fillStyle = fy % 3 === 0 ? 'rgba(255,252,244,0.16)' : 'rgba(70,80,88,0.13)';
       ctx.fillRect(0, fy * 32, 256, 32); // floor band tone
       for (let bx = 0; bx < 8; bx++) {
         const x = bx * 32, y = fy * 32, r = lit[fy * 8 + bx];
         ctx.fillStyle = r > 0.93 ? '#aeb8ba' // solid panel bay
-          : r > 0.84 ? '#7d929c' // pale reflective glass
+          : r > 0.84 ? '#6d8894' // pale reflective glass
             : glass[Math.floor(r * 37) % glass.length];
         ctx.fillRect(x + 4, y + 5, 24, 21);
         ctx.fillStyle = 'rgba(255,255,255,0.22)';
@@ -268,7 +290,7 @@ function makeFacadeTextures() {
           ctx.fillRect(x + 15, y + 5, 2, 21);
         }
       }
-      ctx.fillStyle = 'rgba(30,38,46,0.55)';
+      ctx.fillStyle = 'rgba(18,26,34,0.72)'; // round 21: stronger slab line
       ctx.fillRect(0, fy * 32 + 29, 256, 3); // floor slab line
     }
   });
@@ -320,7 +342,7 @@ const canopyTex = canvasTex(128, 128, (ctx) => {
   ctx.fillStyle = '#7f9070'; ctx.fillRect(0, 0, 128, 128); // round 20: muted canopy base (groves blend into hills)
   for (let i = 0; i < 2600; i++) {
     const r = Math.random();
-    ctx.fillStyle = r < 0.4 ? 'rgba(44,68,34,0.42)' : r < 0.75 ? 'rgba(92,122,64,0.38)' : 'rgba(152,166,112,0.32)';
+    ctx.fillStyle = r < 0.4 ? 'rgba(36,58,28,0.55)' : r < 0.75 ? 'rgba(92,122,64,0.42)' : 'rgba(158,172,116,0.36)'; // round 21: deeper canopy speckle
     ctx.fillRect(Math.random() * 128, Math.random() * 128, 3, 3);
   }
 });
@@ -400,18 +422,20 @@ function finishInstanced(mesh, count) {
 // Round 18: widened and darkened (was all 0x97-0xba pale) so blocks
 // separate from the pale district ground by value and hue
 // (blue-grey glass vs warm concrete) at Default/HK.
-const URBAN_TINTS = [0x8fa8b8, 0x74909e, 0xbfae94, 0xa8b8a4, 0xcabfa8, 0x7d94a8,
-  0xb59a84, 0x9db4ae, 0xd0c8b8, 0x8698a8, 0xa89a8c, 0x93a89e];
+// Round 21: darkened ~15% and cooled — pale tints x mid facade
+// washed out against the pale/tan ground at the HK camera.
+const URBAN_TINTS = [0x7d9ab0, 0x648294, 0xa8987e, 0x94a894, 0xb2a68e, 0x6b849c,
+  0xa1846e, 0x88a298, 0xb8b0a0, 0x728696, 0x948678, 0x7f968a];
 // Round 19 rooftop palette (per-instance colour on the roof meshes):
 // from above a city is mostly roofs, and one flat 0x565e66 for every
 // block was the "grey boxes" read. Muted concrete / warm / teal /
 // brown-grey variation, still no saturated confetti.
-const ROOF_TINTS_URBAN = [0x6b7278, 0x7a7f7c, 0x8a7f72, 0x5f6d72, 0x9a948a,
-  0x74665c, 0x667a76, 0x857a6a, 0x707a84, 0x94887c];
+const ROOF_TINTS_URBAN = [0x596066, 0x686e6a, 0x776c5e, 0x4f5c62, 0x877f74,
+  0x63564c, 0x546862, 0x726556, 0x5e6872, 0x7f7466]; // round 21: darker roofs
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 // ---------- Hong Kong skyline (dense instanced blocks, destructible) ----------
-const HK_MAX = 3000;
+const HK_MAX = 3800; // round 21: headroom so denser harbour zones cannot starve the NT zones
 const hkGroup = new THREE.Group();
 hkGroup.name = 'asset-hk-skyline';
 sceneryGroup.add(hkGroup);
@@ -469,7 +493,7 @@ function placeSkyline() {
   hkTowerMesh = makeBlockMesh(HK_MAX, 'asset-hk-skyline-towers', 0xffffff);
   hkTowerMesh.castShadow = true; hkTowerMesh.receiveShadow = true;
   hkPodiumMesh = new THREE.InstancedMesh(boxGeom.clone(),
-    new THREE.MeshStandardMaterial({ color: 0xb0aa9c, roughness: 0.85, map: podiumTex }), HK_MAX);
+    new THREE.MeshStandardMaterial({ color: 0x8f8a7e, roughness: 0.85, map: podiumTex }), HK_MAX); // round 21: darker, not tan
   hkPodiumMesh.name = 'asset-hk-skyline-podiums';
   hideInstances(hkPodiumMesh, HK_MAX);
   hkPodiumMesh.receiveShadow = true;
@@ -494,8 +518,8 @@ function placeSkyline() {
   // and height fall off from the harbour / zone centre and with
   // terrain height, so the Peak and ridges stay green.
   const zones = [
-    { x0: -6.2, x1: 6.8, z0: 1.75, z1: 4.7, angle: -0.12, cx: 0, cz: 2.2, rx: 6.5, rz: 1.6, dens: 0.92, hBoost: 1 },
-    { x0: -4.6, x1: 5.2, z0: -6.2, z1: -0.15, angle: 0.05, cx: 0.2, cz: -1.4, rx: 4.6, rz: 3.2, dens: 0.85, hBoost: 0.92 },
+    { x0: -6.2, x1: 6.8, z0: 1.75, z1: 4.7, angle: -0.12, cx: 0, cz: 2.2, rx: 6.5, rz: 1.6, dens: 0.98, hBoost: 1 }, // round 21 dens 0.92 -> 0.98
+    { x0: -4.6, x1: 5.2, z0: -6.2, z1: -0.15, angle: 0.05, cx: 0.2, cz: -1.4, rx: 4.6, rz: 3.2, dens: 0.94, hBoost: 0.95 }, // round 21 dens 0.85 -> 0.94
     { x0: -7.6, x1: -5.2, z0: -7.2, z1: -4.8, angle: 0.3, cx: -6.4, cz: -6, rx: 1.3, rz: 1.3, dens: 0.7, hBoost: 0.55 }, // Tsuen Wan side
     { x0: -1.2, x1: 1.6, z0: -9.2, z1: -6.6, angle: -0.2, cx: 0.2, cz: -7.9, rx: 1.5, rz: 1.4, dens: 0.7, hBoost: 0.55 }, // Sha Tin side
     { x0: 3.8, x1: 6.2, z0: -10.2, z1: -7.8, angle: 0.15, cx: 5, cz: -9, rx: 1.3, rz: 1.3, dens: 0.65, hBoost: 0.5 } // Tseung Kwan O side
@@ -518,7 +542,7 @@ function placeSkyline() {
         // core (floor 0.10 -> 0.04, curve steepened) so outlying
         // blocks gather into urban pockets instead of sprinkling
         // singly over the hills inside the zone ellipse.
-        const clusterF = Math.max(rn < 0.45 ? 0.72 : 0.04, sstep(0.36, 0.82, cl) * 1.45);
+        const clusterF = Math.max(rn < 0.45 ? 0.85 : 0.04, sstep(0.36, 0.82, cl) * 1.45); // round 21: harbour core continuous
         const dens = zn.dens * clamp(1.15 - rn * rn * 0.85, 0.04, 1) * clusterF;
         if (Math.random() > dens) continue;
         const y = groundY(x, z);
@@ -535,14 +559,18 @@ function placeSkyline() {
         // blocks are typically 25-60 floors (75-180 m = 0.09-0.225 u
         // at x1.5); the distribution now centres there, still inside
         // the x1.5 contract (max 0.30 u = 240 m, below ICC/IFC).
-        let h = 0.065 + 0.165 * Math.pow(Math.random(), 1.7) * centre * zn.hBoost;
+        // Round 21: centred higher (floor 0.075, pow 1.45) so the
+        // harbour skyline reads as towers at the closer HK camera,
+        // not village boxes; cap 0.32 u = 256 m, still well below
+        // IFC 0.52 / ICC 0.60.
+        let h = 0.075 + 0.19 * Math.pow(Math.random(), 1.45) * centre * zn.hBoost;
         // Round 20: height clusters with density — isolated blocks
         // outside a cluster core stay low, tall offices only rise
         // inside one, so the silhouette reads as gathered centres
         // (Central/Kowloon) rather than uniform spikes.
-        if (cl < 0.42) h = Math.min(h, 0.115);
-        if (cl > 0.55 && Math.random() < 0.02 * centre) h = rand(0.24, 0.30); // few taller offices
-        h = clamp(h, 0.065, 0.30);
+        if (cl < 0.42) h = Math.min(h, 0.13);
+        if (cl > 0.55 && Math.random() < 0.035 * centre) h = rand(0.24, 0.32); // few taller offices
+        h = clamp(h, 0.075, 0.32);
         const w = rand(0.065, 0.115);
         const d = rand(0.065, 0.115);
         const hasPodium = Math.random() < 0.65;
@@ -559,7 +587,7 @@ function placeSkyline() {
         setBlock(hkTowerMesh, placed, x, b.y + b.podiumH, z,
           w * b.inset, Math.max(0.012, h - b.podiumH - b.roofH), d * b.inset,
           b.rot, (h * 800) / 3, pick(URBAN_TINTS));
-        _c.setHex(pick([0xbab6aa, 0xaca89c, 0xc2beb2, 0xa29e94, 0x9c968c, 0xcac2b0]));
+        _c.setHex(pick([0xa8a496, 0x989488, 0xb0ac9e, 0x8e8a80, 0x868078, 0xb6ae9c])); // round 21: darker/cooler podiums
         hkPodiumMesh.setColorAt(placed, _c);
         _c.setHex(pick(ROOF_TINTS_URBAN));
         hkRoofMesh.setColorAt(placed, _c);
@@ -674,10 +702,11 @@ function taperedTower(name, spot, totalH, baseW, topRatio, segments, crownH, tin
   // mast carries the beacon to totalH (IFC); without it the caps
   // fill the crown exactly as round 19 (ICC).
   const capFrac = opts.mast ? 0.74 : 1;
-  const cap = new THREE.Mesh(new THREE.BoxGeometry(baseW * topRatio * 0.92, crownH * 0.62 * capFrac, baseW * topRatio * 0.92), crownMat);
+  const crownW = baseW * topRatio * 0.92 * (opts.crownScale ?? 1); // round 21: ICC flat wide crown
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(crownW, crownH * 0.62 * capFrac, crownW), crownMat);
   cap.position.y = y + crownH * 0.31 * capFrac;
   g.add(cap);
-  const cap2 = new THREE.Mesh(new THREE.BoxGeometry(baseW * topRatio * 0.58, crownH * 0.38 * capFrac, baseW * topRatio * 0.58), crownMat);
+  const cap2 = new THREE.Mesh(new THREE.BoxGeometry(crownW * 0.63, crownH * 0.38 * capFrac, crownW * 0.63), crownMat);
   cap2.position.y = y + crownH * (0.62 + 0.19) * capFrac;
   g.add(cap2);
   if (opts.mast) {
@@ -692,6 +721,7 @@ function taperedTower(name, spot, totalH, baseW, topRatio, segments, crownH, tin
   beacon.position.y = totalH + 0.01;
   g.add(beacon);
   g.position.set(spot.x, spot.y - 0.008, spot.z);
+  g.rotation.y = opts.rotY ?? 0; // round 21: align to waterfront, not axis grid
   hkGroup.add(g);
   landmarkGroups.push(g);
   scenery.push({
@@ -708,15 +738,27 @@ function placeHKILandmarks() {
   // Deeper blue-teal glass + stronger taper than round 18's pale
   // 0xafc4d2/0.72 (invisible among pale blocks): ICC tapers to
   // 0.58 of its base, IFC to 0.52 under a taller stepped crown.
-  if (iccSpot) taperedTower('asset-hk-icc', iccSpot, 0.60, 0.16, 0.58, 6, 0.035, 0x7fa8c0);
+  // Round 21 ICC identity (distinct from IFC): deep teal glass,
+  // smooth 8-segment taper to 0.58, flat WIDE stepped crown
+  // (crownScale 1.3, crownH 0.045), no fins/mast, larger beacon,
+  // rotated to the West Kowloon waterfront. Height 0.60 u and
+  // 0.16 u shaft / 0.28 u podium unchanged (documented exception).
+  if (iccSpot) taperedTower('asset-hk-icc', iccSpot, 0.60, 0.16, 0.58, 8, 0.045, 0x5f8fae, {
+    beaconR: 0.013, rotY: 0.10, crownScale: 1.3,
+    roughness: 0.28, metalness: 0.42, facadeRepeatX: 2.6,
+    crownColor: 0xcfe0e8, crownEmissive: 0x7fa8c4, crownGlow: 0.14
+  });
   const ifcSpot = findLandSpot(-0.25, 2.05, 1.2); // Central waterfront
   // Round 20 IFC identity (ICC above untouched): silvery-blue
   // glass (lighter/rougher-polished than ICC's deep teal), finer
   // mullions, 10-segment curved taper gathering near the crown
   // (top 0.46 of base), corner fins + band rings, recessed crown
   // with mast and a larger beacon. Height/footprint unchanged.
-  if (ifcSpot) taperedTower('asset-hk-ifc', ifcSpot, 0.52, 0.15, 0.46, 10, 0.065, 0xa8c8da, {
-    profilePow: 1.35, fins: true, mast: true, beaconR: 0.014,
+  // Round 21: tint deepened 0xa8c8da -> 0x93bcd2 (was invisible
+  // against sky/pale blocks) and rotated to the Central shore;
+  // height 0.52 u, 0.15 u shaft / 0.26 u podium unchanged.
+  if (ifcSpot) taperedTower('asset-hk-ifc', ifcSpot, 0.52, 0.15, 0.46, 10, 0.065, 0x93bcd2, {
+    profilePow: 1.35, fins: true, mast: true, beaconR: 0.014, rotY: -0.06,
     roughness: 0.22, metalness: 0.5, facadeRepeatX: 3.0,
     crownColor: 0xe4eef2, crownEmissive: 0xa8c8dc, crownGlow: 0.16
   });
@@ -872,8 +914,11 @@ function placeTaipei101() {
 // fabric already in the texture.
 const districtTex = canvasTex(512, 512, (ctx) => {
   ctx.fillStyle = '#939ca2'; ctx.fillRect(0, 0, 512, 512);
-  const tones = ['#a8b0b6', '#98a4ae', '#b4b8b2', '#8b98a4', '#aca49a',
-    '#9aa8a2', '#b8b2a6', '#93a0ac', '#a29a8e', '#7e8c96', '#6d8563', '#a08b74'];
+  // Round 21: warm/tan tones removed — with the core alpha cut
+  // below, the satellite texture is the urban ground and this is
+  // only a cool grey whisper over it, never a tan patch.
+  const tones = ['#a8b0b6', '#98a4ae', '#aeb6b4', '#8b98a4', '#9aa6ac',
+    '#9aa8a2', '#aeb4ae', '#93a0ac', '#9aa4a6', '#7e8c96', '#6d8563', '#8a9aa2'];
   // Irregular overlapping blobs, drawn wrapped so the tile has no
   // seam and no period the eye can lock onto.
   const blob = (x, y, rx, ry, rot, col, alpha) => {
@@ -905,11 +950,11 @@ districtTex.anisotropy = 8;
 const DISTRICTS = [
   // cx, cz, rx, rz, angle, alpha, uvScale (u per texture tile), step,
   // lift, tint, h0/h1 (height fade), slope0/slope1, noiseCell
-  { cx: 0.3, cz: 2.95, rx: 6.2, rz: 1.05, angle: -0.06, alpha: 0.30, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xb9c2c6, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 1.3 }, // HK Island north shore
-  { cx: 0.2, cz: -2.2, rx: 4.2, rz: 2.7, angle: 0.05, alpha: 0.28, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xb7c0c4, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 1.3 }, // Kowloon
-  { cx: -6.4, cz: -6, rx: 1.15, rz: 1.05, angle: 0.3, alpha: 0.22, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xb9c2c6, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 0.9 }, // Tsuen Wan
-  { cx: 0.2, cz: -7.9, rx: 1.3, rz: 1.15, angle: -0.2, alpha: 0.22, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xb9c2c6, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 0.9 }, // Sha Tin (height gate keeps it off Tai Mo Shan)
-  { cx: 5, cz: -9, rx: 1.15, rz: 1.05, angle: 0.15, alpha: 0.22, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xb9c2c6, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 0.9 }, // Tseung Kwan O
+  { cx: 0.3, cz: 2.95, rx: 6.2, rz: 1.05, angle: -0.06, alpha: 0.18, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xaebac0, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 1.3 }, // HK Island north shore (round 21 alpha 0.30 -> 0.18)
+  { cx: 0.2, cz: -2.2, rx: 4.2, rz: 2.7, angle: 0.05, alpha: 0.17, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xacb8be, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 1.3 }, // Kowloon (round 21 alpha 0.28 -> 0.17)
+  { cx: -6.4, cz: -6, rx: 1.15, rz: 1.05, angle: 0.3, alpha: 0.15, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xaebac0, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 0.9 }, // Tsuen Wan
+  { cx: 0.2, cz: -7.9, rx: 1.3, rz: 1.15, angle: -0.2, alpha: 0.15, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xaebac0, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 0.9 }, // Sha Tin (height gate keeps it off Tai Mo Shan)
+  { cx: 5, cz: -9, rx: 1.15, rz: 1.05, angle: 0.15, alpha: 0.15, uv: 3.4, step: 0.22, lift: 0.007, tint: 0xaebac0, h0: 0.30, h1: 0.50, s0: 0.16, s1: 0.34, nc: 0.9 }, // Tseung Kwan O
   { cx: 0, cz: -12, rx: 9.5, rz: 4.6, angle: 0.08, alpha: 0.24, uv: 7.5, step: 0.55, lift: 0.014, tint: 0xb4c0c8, h0: 0.55, h1: 0.85, s0: 0.20, s1: 0.45, nc: 3.0 }, // Shenzhen
   { cx: -55, cz: -55, rx: 8, rz: 8, angle: -0.15, alpha: 0.22, uv: 7.5, step: 0.55, lift: 0.014, tint: 0xc2bba8, h0: 0.95, h1: 1.45, s0: 0.20, s1: 0.45, nc: 3.0 }, // Guangzhou
   { cx: -31, cz: 2, rx: 7.5, rz: 5.8, angle: 0.2, alpha: 0.22, uv: 7.5, step: 0.55, lift: 0.014, tint: 0xb8c0ba, h0: 0.70, h1: 1.05, s0: 0.20, s1: 0.45, nc: 3.0 }, // Zhuhai
@@ -940,7 +985,7 @@ function placeDistrictTints() {
         // slope (s0/s1), and irregular noise breakup so the edge
         // is never a clean ellipse and satellite shows through
         // inside the footprint.
-        const breakup = 0.35 + 0.65 * sstep(0.28, 0.78,
+        const breakup = 0.25 + 0.75 * sstep(0.28, 0.78, // round 21: more satellite showing through
           0.62 * clusterNoise(x, z, d.nc) + 0.38 * clusterNoise(x + 21.4, z - 8.9, d.nc * 0.42));
         const a = d.alpha * (1 - sstep(0.55, 1.0, rn))
           * sstep(LAND_Y, LAND_Y + 0.05, gy)
@@ -1003,6 +1048,93 @@ function placeDistrictTints() {
   mesh.frustumCulled = false;
   mesh.receiveShadow = true;
   sceneryGroup.add(mesh);
+  sceneryCounts.drawCallsApprox += 1;
+}
+
+
+// ---------- hill relief drape (round 21) ----------
+// Jason: HK hills read as smooth mounds. The terrain mesh itself
+// (map.js, not this file) is coarse, so relief detail is added
+// here as a terrain-conforming drape over the HK core only
+// (x/z +-15, step 0.25): per-vertex alpha/colour from slope,
+// height and curvature (Laplacian) of the RENDERED mesh —
+// gullies and steep faces darken, ridge crests pale — broken up
+// by two octaves of cluster noise. No periodic function anywhere,
+// so no quilt/stripes; alpha is 0 on water (land gate) and on
+// flat urban ground (slope/height gate), max 0.26, so the
+// satellite texture stays dominant and placement land/sea is
+// untouched (this is paint, not height). Fades 90 -> 150 u, so
+// the Default (~121 u) view is only faintly textured and Region
+// is unchanged; full strength at HK/airport/port/bridge range.
+function placeHillRelief() {
+  const HALF = 15, STEP = 0.25;
+  const n = Math.round((HALF * 2) / STEP);
+  const pos = [], col = [], alp = [], idx = [];
+  const alphas = new Float32Array((n + 1) * (n + 1));
+  const gully = new THREE.Color(0x2f3d2c);
+  const steep = new THREE.Color(0x46543c);
+  const ridge = new THREE.Color(0xa9ae85);
+  const c = new THREE.Color();
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      const x = -HALF + i * STEP, z = -HALF + j * STEP;
+      const y = groundY(x, z);
+      const slope = groundSlope(x, z, 0.3);
+      const lap = (groundY(x + 0.35, z) + groundY(x - 0.35, z)
+        + groundY(x, z + 0.35) + groundY(x, z - 0.35)) / 4 - y;
+      const ridgeF = sstep(0.004, 0.03, -lap);
+      const gullyF = sstep(0.004, 0.03, lap);
+      const gate = Math.max(sstep(0.08, 0.28, slope), sstep(0.30, 0.60, y) * 0.8)
+        * sstep(LAND_Y, LAND_Y + 0.08, y);
+      const breakup = 0.55 + 0.45 * sstep(0.25, 0.8,
+        0.62 * clusterNoise(x, z, 1.1) + 0.38 * clusterNoise(x - 17.3, z + 6.7, 0.45));
+      const a = Math.min(0.26,
+        (0.16 * sstep(0.12, 0.55, slope) + 0.07 * sstep(0.18, 0.55, y)
+          + 0.06 * ridgeF + 0.08 * gullyF) * gate * breakup);
+      alphas[j * (n + 1) + i] = a;
+      pos.push(x, y + 0.008, z);
+      c.copy(steep).lerp(ridge, ridgeF * 0.75).lerp(gully, gullyF * 0.75);
+      const jitter = 0.94 + clusterNoise(x + 31.1, z - 12.9, 0.6) * 0.12;
+      col.push(Math.min(1, c.r * jitter), Math.min(1, c.g * jitter), Math.min(1, c.b * jitter));
+      alp.push(a);
+    }
+  }
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const ai = j * (n + 1) + i;
+      if (alphas[ai] < 0.01 && alphas[ai + 1] < 0.01 &&
+          alphas[ai + n + 1] < 0.01 && alphas[ai + n + 2] < 0.01) continue;
+      const a = ai, b = ai + 1, cc = ai + n + 1, e = cc + 1;
+      idx.push(a, cc, b, b, cc, e);
+    }
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geom.setAttribute('aAlpha', new THREE.Float32BufferAttribute(alp, 1));
+  geom.setIndex(idx);
+  geom.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true, transparent: true, depthWrite: false,
+    roughness: 1, metalness: 0,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'attribute float aAlpha;\nvarying float vAlpha;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\n vAlpha = aAlpha;');
+    shader.fragmentShader = 'varying float vAlpha;\n' + shader.fragmentShader
+      .replace('#include <color_fragment>',
+        '#include <color_fragment>\n diffuseColor.a *= vAlpha;');
+  };
+  mat.customProgramCacheKey = () => 'scenery-hill-relief';
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.name = 'asset-hill-relief';
+  mesh.renderOrder = 1;
+  mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
+  sceneryGroup.add(mesh);
+  detailFadeMats.push({ mat, near: 90, far: 150, meshes: [mesh] });
   sceneryCounts.drawCallsApprox += 1;
 }
 
@@ -1462,7 +1594,7 @@ function placeFarmland() {
 // detail-1 blobs, regional detail-0. A merged trunk cluster is a
 // separate instanced mesh that fades out beyond ~80 u (trunks are
 // sub-pixel past that; the canopy mass carries the read).
-const GROVE_CORE_MAX = 900;
+const GROVE_CORE_MAX = 1150; // round 21: denser core canopy on the hills
 const GROVE_REG_MAX = 2100;
 const TREE_KINDS = ['broadleaf', 'conifer', 'palm', 'willow', 'umbrella', 'bamboo'];
 const groveGroup = new THREE.Group();
@@ -1499,13 +1631,13 @@ function makeCanopyGeometry(detail, seed, nBlobs = 6) {
       let x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v);
       // Displacement keyed on rounded position so duplicated vertices
       // of the non-indexed polyhedron move together (no cracks).
-      const n = 0.82 + hashNoise(
+      const n = 0.76 + hashNoise( // round 21: more irregular silhouette
         Math.round((x + bx) * 40) + seed * 10,
         Math.round((y + by) * 40),
-        Math.round((z + bz) * 40)) * 0.36;
+        Math.round((z + bz) * 40)) * 0.48;
       x *= n; z *= n; y *= n * 0.72; // flattened canopy mass
       pos.setXYZ(v, x + bx, y + by, z + bz);
-      const shade = 0.82 + hashNoise(v, i, seed) * 0.36;
+      const shade = 0.70 + hashNoise(v, i, seed) * 0.55; // round 21: stronger facet variation
       colors[v * 3] = Math.min(1, base.r * shade * 1.10);
       colors[v * 3 + 1] = Math.min(1, base.g * shade * 1.10);
       colors[v * 3 + 2] = Math.min(1, base.b * shade * 1.10);
@@ -1609,8 +1741,8 @@ export function spawnTree(wx, wz, withGrowth, kindHint) {
     ? kindHint : pickTreeKind(groundY(wx, wz));
   const kindIndex = core ? groveCoreCount++ : groveRegCount++;
   const i = treeCount++;
-  const w = core ? rand(0.10, 0.24) : rand(0.08, 0.20);
-  const h = core ? rand(0.015, 0.034) : rand(0.006, 0.015);
+  const w = core ? rand(0.10, 0.26) : rand(0.08, 0.20);
+  const h = core ? rand(0.018, 0.040) : rand(0.006, 0.015); // round 21: core canopy mass taller
   treeData[i] = {
     x: wx, z: wz, y: groundY(wx, wz) - 0.004, w, h,
     depth: rand(0.75, 1.0), core, kind, kindIndex,
@@ -1710,12 +1842,13 @@ export function setupScenery() {
   placeSkyline(); // HK blocks + ICC/IFC
   placeDistantSkylines(); // regional cities + Taipei 101
   placeDistrictTints(); // urban ground patches (Default/Region read)
+  placeHillRelief(); // round 21: slope/curvature hill texture, HK core
   placeVillages();
   placeFarmland();
   // Groves last so they avoid village clusters. Denser than the old
   // 610 lollipop trees because each instance is now a canopy mass
   // that textures the land instead of standing as a toy.
-  scatterTreesInBox(-14, 14, -14, 14, 650, 22000, false, 'Hong Kong / NT');
+  scatterTreesInBox(-14, 14, -14, 14, 880, 32000, false, 'Hong Kong / NT'); // round 21: 650 -> 880
   scatterTreesInBox(-150, -15, -95, 50, 1150, 40000, false, 'Guangdong forests');
   scatterTreesInBox(243, 263, -95, -40, 420, 14000, false, 'Taiwan slopes');
   scatterTreesInBox(-14, 14, -14, 14, 90, 6000, true, 'HK coast palms');

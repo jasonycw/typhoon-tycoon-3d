@@ -22,11 +22,27 @@ import { MAP_OFFSET_X, MAP_OFFSET_Z } from '../world/map.js';
 export const DEFAULT_CAM_POS = new THREE.Vector3(0, 75, 95);
 export const DEFAULT_TARGET = new THREE.Vector3(0, 0.4, 0);
 
-// The intro's opening harbour shot, shared by goPreset('cinematic'),
-// the intro spline start, and snapToPreset('hk'): low over the harbour's
-// east end (12, 4.5, 1), looking WEST down the channel at (-5, 1.6, 1).
-export const HARBOUR_POS = new THREE.Vector3(12, 4.5, 1);
-export const HARBOUR_TGT = new THREE.Vector3(-5, 1.6, 1);
+// The intro's opening harbour shot, shared by goPreset('low'),
+// the intro spline start, and snapToPreset('hk').
+// ROUND 21: the round-20 ?shot=hk failed live — at (12, 4.5, 1) ->
+// (-5, 1.6, 1) (dist 17.3, target 1.6 up) the skyline sat in the
+// bottom third as tiny boxes, IFC ~5% of screen height and ICC a
+// lighthouse speck. Closer and aimed at the skyline itself:
+// (6.5, 2.6, 0.9) -> (-3.5, 0.35, 0.4), dist 10.3, polar 77 deg,
+// still looking WEST down the channel with both shores in frame.
+// Pinhole FOV 45, 16:9 (verified numerically): IFC NDC x -0.29,
+// top y -0.16 / base y -0.33 (~8.5% of screen height, ~92 px at
+// 1080p); ICC x +0.15, top y +0.03 / base y -0.12; Central and
+// Kowloon foreground blocks at x -0.43/+0.38; and the background
+// still carries the port (x +0.68), airport (+0.39), HKBCF
+// (+0.23), west island (+0.17) and the bridge/terminus
+// (-0.27/-0.52), all inside frame. At 4:3 the port reaches
+// x +0.91, everything else inside. Portrait: FIT.hk below pulls
+// back to dist ~14.3 with the wider FOV — IFC x -0.46, ICC
+// x +0.25, airport +0.77 (port/terminus crop, background only).
+// Camera height 2.6 clears every skyline top (~0.5) by >2 u.
+export const HARBOUR_POS = new THREE.Vector3(6.5, 2.6, 0.9);
+export const HARBOUR_TGT = new THREE.Vector3(-3.5, 0.35, 0.4);
 // True top-down pose: camera directly above HK centre, polar angle 0,
 // distance 39.6 (target y 0.4). See goPreset('top').
 export const TOP_POS = new THREE.Vector3(0, 40, 0);
@@ -62,8 +78,15 @@ export const AIRPORT_TGT = new THREE.Vector3(-7.55, 0, -4.05);
 // quay ends NDC x -0.40..0.46, backland east edge y 0.35, ship
 // length ~135 px and crane height ~55 px at 1080p (pinhole FOV 45,
 // verified numerically).
-export const PORT_POS = new THREE.Vector3(-5.02, 2.45, -3.02);
-export const PORT_TGT = new THREE.Vector3(-3.18, 0.06, -4.72);
+// ROUND 21: pulled back a touch (dist 3.46 -> 3.93) — the quay's
+// south end / berthed ship sat at NDC y -0.69/-0.64, crowding the
+// bottom edge; now quay ends y +0.40/-0.59, backland east edge
+// x +0.27, crane tops y +0.32 at 16:9 (pinhole FOV 45, verified
+// numerically), still a close-up. Portrait FIT.port below now
+// pulls back instead of pushing in (scale 0.76 -> 1.04 at phone
+// aspect), so backland x +0.64 there instead of +0.87.
+export const PORT_POS = new THREE.Vector3(-5.35, 2.7, -2.85);
+export const PORT_TGT = new THREE.Vector3(-3.15, 0.06, -4.75);
 // HZMB bridge view (R20 reframe): R19 pose put the terminus at
 // NDC x -0.97, hard on the left frame edge, so the link stubs
 // loomed as a giant cross. Target shifted west / camera pulled
@@ -71,8 +94,20 @@ export const PORT_TGT = new THREE.Vector3(-3.18, 0.06, -4.72);
 // inside frame (-0.84/-0.94), towers 15-18 u out so the 0.062
 // deck ribbon is ~5 px and tower fans ~18 px tall at 1080p
 // (pinhole FOV 45, verified numerically).
-export const BRIDGE_POS = new THREE.Vector3(-16.6, 10.2, 17.4);
-export const BRIDGE_TGT = new THREE.Vector3(-20.1, 0, 5.0);
+// ROUND 21: pulled back / target shifted SW (dist 16.4 -> 19.1)
+// because the terminus still sat at NDC x -0.81 at 16:9 — off
+// frame at 4:3 (x -1.08) — with the Macau link end (-26.8, 12.45)
+// hard on the edge. Now (pinhole FOV 45, verified numerically):
+// 16:9 terminus (-26.2, 11.5) x -0.60, Zhuhai link end
+// (-28.15, 9.65) x -0.64, Macau link end x -0.70, west island
+// x +0.64, towers x +0.37/+0.12/-0.17; 4:3 worst is the Macau
+// link end at x -0.93, west island +0.85. Portrait FIT.bridge
+// below pulls back further (scale 1.46 -> 1.87 at phone aspect):
+// terminus x -0.75, west island +0.89. Deck ribbon ~4 px and
+// tower fans ~14 px at 1080p — smaller than round 20, but the
+// whole crossing plus both link roads fit at every aspect.
+export const BRIDGE_POS = new THREE.Vector3(-16.2, 12.0, 19.8);
+export const BRIDGE_TGT = new THREE.Vector3(-20.6, 0, 5.6);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the
@@ -103,10 +138,15 @@ const BASE_FOV = 45;
 const FIT = { // [k, fit cap, min distance scale]
   default: [0.62, 1.45, 0],
   top: [0.95, 2.1, 0],
-  hk: [0.8, 1.8, 1],
+  // Round 21: hk/port/bridge k raised so portrait pulls BACK to
+  // keep both shores / the whole crossing framed at the closer
+  // landscape poses (phone-aspect scales: hk 1.11 -> 1.39, port
+  // 0.76 -> 1.04, bridge 1.46 -> 1.87). Landscape >= 1.2 aspect
+  // is unchanged (fit clamps to 1 there for all three).
+  hk: [1.0, 2.2, 1],
   airport: [1.0, 2.3, 0],
-  port: [0.55, 1.6, 0],
-  bridge: [1.05, 2.4, 0],
+  port: [0.75, 2.0, 0],
+  bridge: [1.35, 3.0, 0],
   region: [1.25, 2.7, 0],
   cinematic: [0.85, 1.9, 0.95]
 };
@@ -336,15 +376,11 @@ export function goPreset(name) {
     flyTo(p.pos, p.tgt, 1.8);
   } else if (name === 'low') {
     // ROUND 13 — LOW is now the harbour close-up, not a generic low
-    // oblique: the intro's verified opening shot, low over the harbour's
-    // east end (12, 4.5, 1) looking WEST down the channel at (-5, 1.6, 1)
-    // — water down the middle of frame, skyline on both sides. (The old
-    // (-13, 4.2, 13) -> (0, 0.4, 0) pose looked at HK from the south-west
-    // with the island between the camera and the harbour, so the water
-    // the button promised was mostly hidden.) Sightline clearance 1.73
-    // min, polar 1.402 rad inside the 1.45 clamp, distance 17.2 inside
-    // 10-600 (intro spline check, /tmp/introcheck/check.mjs; re-verified
-    // in /tmp/camcheck/check.mjs).
+    // oblique: the intro's opening shot, low over the harbour's east
+    // end looking WEST down the channel — water down the middle of
+    // frame, skyline on both sides. Round 21 moved it closer
+    // (HARBOUR_POS above: dist 10.3, polar 1.35 rad inside the 1.45
+    // clamp) after the round-20 ?shot=hk read as tiny boxes.
     const p = framedPose('hk', HARBOUR_POS, HARBOUR_TGT);
     flyTo(p.pos, p.tgt, 1.8);
   } else if (name === 'region') {
@@ -413,9 +449,10 @@ export function cancelTween() {
  * hold at each waypoint, so the camera stopped dead twice mid-flight and
  * the "~6.8 s" claim was really ~8.0 s):
  *
- *   1. CLOSE over Victoria Harbour: the camera sits low (y 4.5) over the
- *      water at the harbour's east end (12, 4.5, 1), looking WEST down the
- *      channel at (-5, 1.6, 1) — harbour water down the middle of frame,
+ *   1. CLOSE over Victoria Harbour: the camera sits low (y 2.6, round
+ *      21) over the water at the harbour's east end (6.5, 2.6, 0.9),
+ *      looking WEST down the channel at (-3.5, 0.35, 0.4) — harbour
+ *      water down the middle of frame,
  *      the HK Island skyline on the left, Kowloon on the right. (Round 3
  *      started at (10, 4, 14), south-east over open sea with HK Island
  *      between the camera and the harbour: its sightline to (0, 0, 0)
@@ -472,7 +509,7 @@ export function cancelTween() {
  * load. The intro is now a HOLD + FLIGHT (same spline path, only the
  * time parameterisation changed, so the clearance / polar / distance
  * verification above still holds):
- *   0.0–1.5 s  HOLD on the harbour close-up (12, 4.5, 1) -> (-5, 1.6, 1)
+ *   0.0–1.5 s  HOLD on the harbour close-up (HARBOUR_POS -> HARBOUR_TGT)
  *   1.5–3.2 s  pull-back climbs out of the harbour; region at ~3.2 s
  *   3.2–6.0 s  slow swoop from the region reveal to the default view
  *   6.0 s      settled exactly on DEFAULT_CAM_POS / DEFAULT_TARGET
@@ -488,14 +525,14 @@ export function cancelTween() {
  * left armed to snap the camera later.
  */
 const INTRO_POS_POINTS = [
-  new THREE.Vector3(12, 4.5, 1), // low over the eastern harbour, looking west down the channel
+  new THREE.Vector3(6.5, 2.6, 0.9), // low over the eastern harbour, looking west down the channel (round 21 HARBOUR_POS)
   new THREE.Vector3(8, 7, 10), // drift south, rise gently
   new THREE.Vector3(24, 55, 70), // pull back south-east, climbing
   REGION_CAM_POS.clone(), // the reveal: the whole region
   DEFAULT_CAM_POS.clone() // settle on the default play view
 ];
 const INTRO_TGT_POINTS = [
-  new THREE.Vector3(-5, 1.6, 1), // down the harbour channel
+  new THREE.Vector3(-3.5, 0.35, 0.4), // down the harbour channel (round 21 HARBOUR_TGT)
   new THREE.Vector3(0, 1.2, 3), // HK Island / harbour centre
   new THREE.Vector3(18, 0, 18), // region south
   REGION_TARGET.clone(),
@@ -506,7 +543,7 @@ const INTRO_TGT_POINTS = [
 // the motion, so the harbour close-up lasted well under a second and
 // the live check's first screenshot (taken seconds after load) was
 // already a wide region view. The sequence is now unmissable:
-//   0.0–1.5 s  HOLD on the harbour close-up (12, 4.5, 1) -> (-5, 1.6, 1)
+//   0.0–1.5 s  HOLD on the harbour close-up (HARBOUR_POS -> HARBOUR_TGT)
 //   1.5–3.2 s  pull-back climbs out of the harbour (region at ~3.2 s)
 //   3.2–6.0 s  slow swoop from the region reveal down to the default view
 //   6.0 s      settled exactly on DEFAULT_CAM_POS / DEFAULT_TARGET
