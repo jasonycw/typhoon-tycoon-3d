@@ -6,7 +6,7 @@ import { getStructConfig } from '../core/state.js';
 // Night readability (audit §11): structures stay readable under
 // moonlight by silhouette; emissive is reserved for windows, lamps
 // and accents — never whole glowing bodies or discs. Per structure:
-//   1. a small accent glow sprite (0.34 u; round 17 shrank it from
+//   1. a small accent glow sprite (0.32 u; round 17 shrank it from
 //      0.8 u after the live check read them as huge glowing balls)
 //      just above the structure's centre — a position marker, not a
 //      halo that swallows the building;
@@ -17,6 +17,12 @@ import { getStructConfig } from '../core/state.js';
 //      texture). Materials animated per frame in towers.js (beacons,
 //      cores, mast/antenna lights, dish core, freeze crystal) are
 //      excluded so the boost never fights their blink/pulse.
+// Round 20: against the darkened blue night terrain these were
+// nearly invisible (marker opacity 0.22, pool 0.09, windows x2.2),
+// so all three are raised — marker 0.32 u at 0.34, pool 0.72x
+// footprint at 0.14, lit windows x2.6 at full night — warm points
+// and windows carrying the read, still far below the round-13
+// glowing discs. Day is untouched (opacities 0, boost x1).
 // The round-13 version used a 2.6 u sprite at 0.85 opacity and a
 // 4.0 u diameter pool — at the rebuilt 1.6-2.4 u structure scale that
 // is a glowing disc bigger than the building. Markers attach lazily,
@@ -56,7 +62,7 @@ export function initNightLights() {
   if (_glowTex) return;
   _glowTex = makeGlowTexture();
   _poolMat = new THREE.MeshBasicMaterial({
-    map: _glowTex, color: 0xffc46b, transparent: true, opacity: 0,
+    map: _glowTex, color: 0xffbe5c, transparent: true, opacity: 0,
     depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
   });
 }
@@ -75,7 +81,7 @@ function ensureNightMarkers(s) {
   const sprite = new THREE.Sprite(spriteMat);
   sprite.name = 'nightMarker';
   sprite.position.set(0, centerY + 0.35, 0);
-  sprite.scale.setScalar(0.27); // round 18: marker point, not a ball
+  sprite.scale.setScalar(0.32); // round 20: visible point, not a ball (was 0.27)
   sprite.renderOrder = 5;
   s.mesh.add(sprite);
   _markerMats.push(spriteMat);
@@ -85,7 +91,7 @@ function ensureNightMarkers(s) {
   pool.rotation.x = -Math.PI / 2;
   // Sea towers: just above the deck (top 0.20). Land: on the ground.
   pool.position.y = SEA_BUILT.has(s.type) ? 0.22 : 0.05;
-  pool.scale.setScalar(radius * 0.62);
+  pool.scale.setScalar(radius * 0.72); // round 20: was 0.62
   pool.renderOrder = 4;
   s.mesh.add(pool);
 
@@ -117,7 +123,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.22;
-  _poolMat.opacity = nightF * 0.09;
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.2);
+  for (const m of _markerMats) m.opacity = nightF * 0.34;
+  _poolMat.opacity = nightF * 0.14;
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 1.6);
 }

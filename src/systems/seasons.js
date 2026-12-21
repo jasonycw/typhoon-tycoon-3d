@@ -71,6 +71,18 @@ import { initNightLights, updateNightLights } from './night-lights.js';
 //
 // NIGHT READABILITY (round 13 — Jason: night was unplayable, no moon,
 // no moonlight, buildings unlit, typhoons brighter than the map):
+//   * ROUND 20 REBALANCE: rounds 17/18 overshot — at 21:00 the
+//     terrain read as bright green daytime satellite (moon 0.95 +
+//     hemi 0.80 + ambient 0.50 over lifted palette colours, plus a
+//     0.20 emissive albedo floor), the sea was black, and the city
+//     points were ~1 px and invisible. Night is now darker AND
+//     bluer on land (moon 0.68 / hemi 0.58 / ambient 0.34, deeper
+//     blue palette, a blue terrain tint, emissive floor 0.09)
+//     while the sea and warm city lights are lifted in sky.js /
+//     below, so coast, water and lit windows carry the read
+//     instead of a glowing green landmass. Day values are
+//     untouched: every formula below reduces to the old day value
+//     at dayF = 1 / nightF = 0.
 //   * MOONLIGHT: the old code kept the directional light on the true sun
 //     path all night, so after sunset it sat BELOW the horizon and lit
 //     nothing — night ran on hemi/ambient only, which is why the terrain
@@ -119,10 +131,23 @@ export const SEASONS = [
 // reads as night: total night irradiance stays ~1/4 of day and the
 // hue is blue moonlight, not daylight.
 const NIGHT = {
-  skyTop: new THREE.Color(0x16264a), skyHor: new THREE.Color(0x33496e),
-  fog: new THREE.Color(0x22344f), hemiSky: new THREE.Color(0x54688c),
-  hemiGround: new THREE.Color(0x243528), ambient: new THREE.Color(0x66799c),
-  moon: new THREE.Color(0xc2d6f5), moonDisc: new THREE.Color(0xe8eefc)
+  // Round 20: deeper blue, less green. skyTop/skyHor are consumed by
+  // the raw sky-dome shader (linear values displayed as-is), so they
+  // sit brighter in hex than the lit-material colours to read as a
+  // deep-blue night sky rather than black; hemi/ambient/moon feed
+  // standard materials and are cut in linear terms vs round 18
+  // (hemiSky green 0.14 -> 0.09, ambient green 0.19 -> 0.12).
+  skyTop: new THREE.Color(0x1d3460), skyHor: new THREE.Color(0x3d5a86),
+  fog: new THREE.Color(0x1e3049), hemiSky: new THREE.Color(0x42557c),
+  hemiGround: new THREE.Color(0x1a2a30), ambient: new THREE.Color(0x4d6188),
+  moon: new THREE.Color(0xa9c2e8), moonDisc: new THREE.Color(0xe8eefc),
+  // Terrain diffuse tint at full night (see the tint block in
+  // updateSeasons): multiplies the satellite map in linear space
+  // (~0.13 / 0.25 / 0.69), cutting the green channel hardest so
+  // vegetation goes blue-teal under moonlight instead of staying
+  // daytime green. It also tames the fixed warm fill light
+  // (three-setup.js, not ours to dim) on the terrain.
+  terrain: new THREE.Color(0x6688d8)
 };
 const DAY = {
   hemiGround: new THREE.Color(0x3d5a3a), ambient: new THREE.Color(0x8899bb)
@@ -294,12 +319,12 @@ export function initSeasons(scene) {
   geom.boundingSphere = new THREE.Sphere(new THREE.Vector3(46.4, 0, 29.7), 300);
   const sprite = makeGlowSprite();
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: 0xffc46b, size: 0.13, sizeAttenuation: true, map: sprite,
+    color: 0xffd27a, size: 0.20, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: 0xffb84d, size: 0.34, sizeAttenuation: true, map: sprite,
+    color: 0xffbe55, size: 0.48, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
     blending: THREE.AdditiveBlending
   });
@@ -428,19 +453,21 @@ export function updateSeasons(dt) {
 
   // Sun / moon light: day sun 2.4 * season factor, night MOONLIGHT
   // from the moon direction (see the disc block below, which sets
-  // _env.sunDir to discDir at night). Round 17 floors: moonlight
-  // 0.85 / hemi 0.75 / ambient 0.52 at full night (round 13's
-  // 0.5 / 0.55 / 0.38 still left terrain near-black live). Total
-  // night light (0.85 + 0.75 + 0.52) vs day (2.4 + 0.85 + 0.35):
-  // night is moonlit-readable and still unmistakably night.
+  // _env.sunDir to discDir at night). Round 20 night values:
+  // moonlight 0.68 / hemi 0.58 / ambient 0.34 (round 18's
+  // 0.95 / 0.80 / 0.50 over lifted colours rendered as daytime).
+  // With the blue terrain tint + 0.09 emissive floor below, land
+  // sits dark blue-teal; readability comes from the lifted sea,
+  // coast foam and warm city lights, not from flooding the map.
+  // Every line still hits its exact old day value at dayF = 1.
   _env.sunIntensity = sunUp
-    ? 0.95 + (2.4 * _cur.sunI - 0.95) * dayF
-    : 0.95;
+    ? 0.68 + (2.4 * _cur.sunI - 0.68) * dayF
+    : 0.68;
   _env.sunColor.copy(NIGHT.moon).lerp(_cur.sun, dayF);
-  _env.hemiIntensity = 0.80 + (0.85 - 0.80) * dayF;
+  _env.hemiIntensity = 0.58 + (0.85 - 0.58) * dayF;
   _env.hemiSky.copy(NIGHT.hemiSky).lerp(_cur.hemiSky, dayF);
   _env.hemiGround.copy(NIGHT.hemiGround).lerp(DAY.hemiGround, dayF);
-  _env.ambientIntensity = 0.50 - 0.15 * dayF;
+  _env.ambientIntensity = 0.34 + 0.01 * dayF; // day env 0.35, as before (sky.js floor lifts it)
   _env.ambientColor.copy(NIGHT.ambient).lerp(DAY.ambient, dayF);
 
   // Sky + fog: night palette -> season palette by dayF, then dusk warmth.
@@ -498,28 +525,40 @@ export function updateSeasons(dt) {
 
   setEnvironment(_env);
 
-  // --- terrain tint (season only; night darkening comes from the lights) ---
-  // Round 5: applied at half strength toward white (see TERRAIN TINT
-  // STRENGTH above) — the full season colour would crush the satellite
-  // texture's channels in linear space.
+  // --- terrain tint: season by day, blue moonlight tint at night ---
+  // Round 5: season tint applied at half strength toward white (see
+  // TERRAIN TINT STRENGTH above) — the full season colour would
+  // crush the satellite texture's channels in linear space.
+  // Round 20: that near-white tint is then lerped to NIGHT.terrain
+  // by nightF, so the diffuse satellite itself goes blue-teal at
+  // night (material.color multiplies the map; the emissive floor
+  // below is NOT multiplied by it, hence lowering it separately).
+  // At nightF = 0 this is exactly the old day tint.
   const terrain = getTerrainMesh();
   if (terrain) {
-    terrain.material.color.copy(_cur.terrain).lerp(_WHITE, 0.55);
+    terrain.material.color.copy(_cur.terrain).lerp(_WHITE, 0.55)
+      .lerp(NIGHT.terrain, nightF);
     // Albedo floor (map.js): emissiveMap is the satellite texture
     // itself, so this lifts land/coast proportionally to their own
-    // colour at any moon angle. Guarded on emissiveMap existing so
-    // the pre-load / failed-load terrain never glows flat.
+    // colour at any moon angle. Round 20: full-night floor
+    // 0.20 -> 0.09 — at 0.20 the unlit emissive alone kept the
+    // satellite at daytime brightness regardless of the lights.
+    // Day stays 0.05. Guarded on emissiveMap existing so the
+    // pre-load / failed-load terrain never glows flat.
     if (terrain.material.emissiveMap) {
-      terrain.material.emissiveIntensity = 0.05 + nightF * 0.15;
+      terrain.material.emissiveIntensity = 0.05 + nightF * 0.04;
     }
   }
 
   // --- city lights fade in with the night ---
-  // Round 18: points, not balls — core 0.13 u / halo 0.34 u (was
-  // 0.16 / 0.50; the halo was a 9 px ball at HK distance), core
-  // opacity up so the points themselves carry the read.
-  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 0.95;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.07;
+  // Round 20: round 18's points (core 0.13 u / halo 0.34 u at
+  // 0.07) were ~1 px cores at play distance — invisible against
+  // the then-bright terrain. Against the darkened blue land they
+  // now carry the night read: core 0.20 u at full opacity, halo
+  // 0.48 u at 0.14, both warmer. Still points with a soft glow,
+  // not the round-17 balls (0.45 / 1.6 u).
+  if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 1.0;
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.14;
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);
