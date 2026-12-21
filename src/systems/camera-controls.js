@@ -55,19 +55,24 @@ export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
 // the right of frame at 16:9 (verified numerically, pinhole FOV 45).
 export const AIRPORT_POS = new THREE.Vector3(-7.55, 5.3, 0.75);
 export const AIRPORT_TGT = new THREE.Vector3(-7.55, 0, -4.05);
-// Port close-up (R19): from SW over the water looking NE at the
-// coast-aligned quay (centre (-3.13,-4.69), rot 0.68), so berth edge
-// + berthed ships are foreground, cranes mid-frame, yard/land behind.
-// Distance 3.8, polar ~40 deg; quay corners |NDC| <= (0.41, 0.21),
-// crane apex ~45 px at 1080p (verified numerically).
-export const PORT_POS = new THREE.Vector3(-5.26, 2.9, -2.96);
-export const PORT_TGT = new THREE.Vector3(-3.13, 0.05, -4.69);
-// HZMB bridge view (R19, closer: dist 19.1 -> 16.4): main span +
-// west island + terminus in frame (NDC x -0.88..0.62 at 16:9),
-// towers 14-17 u out so the 0.062 deck ribbon is ~5 px and tower
-// fans ~18 px tall at 1080p (verified numerically).
-export const BRIDGE_POS = new THREE.Vector3(-14.6, 11.2, 15.6);
-export const BRIDGE_TGT = new THREE.Vector3(-18.7, 0, 4.35);
+// Port close-up (R19, closer/lower R20): from SW over the water
+// looking NE at the coast-aligned quay (centre (-3.13,-4.69),
+// rot 0.68), so berth edge + berthed ships are foreground, cranes
+// mid-frame, yard/backland/land behind. Distance 3.5 (was 4.0);
+// quay ends NDC x -0.40..0.46, backland east edge y 0.35, ship
+// length ~135 px and crane height ~55 px at 1080p (pinhole FOV 45,
+// verified numerically).
+export const PORT_POS = new THREE.Vector3(-5.02, 2.45, -3.02);
+export const PORT_TGT = new THREE.Vector3(-3.18, 0.06, -4.72);
+// HZMB bridge view (R20 reframe): R19 pose put the terminus at
+// NDC x -0.97, hard on the left frame edge, so the link stubs
+// loomed as a giant cross. Target shifted west / camera pulled
+// SW: west island NDC x 0.67, terminus -0.81, link-road ends
+// inside frame (-0.84/-0.94), towers 15-18 u out so the 0.062
+// deck ribbon is ~5 px and tower fans ~18 px tall at 1080p
+// (pinhole FOV 45, verified numerically).
+export const BRIDGE_POS = new THREE.Vector3(-16.6, 10.2, 17.4);
+export const BRIDGE_TGT = new THREE.Vector3(-20.1, 0, 5.0);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the
