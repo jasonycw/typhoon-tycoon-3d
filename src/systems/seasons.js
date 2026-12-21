@@ -144,15 +144,15 @@ const NIGHT = {
   // as moonlight, not returning daylight green.
   skyTop: new THREE.Color(0x24406e), skyHor: new THREE.Color(0x476894),
   fog: new THREE.Color(0x2a425f), hemiSky: new THREE.Color(0x51688f),
-  hemiGround: new THREE.Color(0x243a3e), ambient: new THREE.Color(0x5c739e),
-  moon: new THREE.Color(0xb4cbf0), moonDisc: new THREE.Color(0xe8eefc),
+  hemiGround: new THREE.Color(0x22384a), ambient: new THREE.Color(0x5c739e), // round 25: ground bounce bluer, less teal-green
+  moon: new THREE.Color(0xaec6f2), moonDisc: new THREE.Color(0xe8eefc), // round 25: bluer moonlight, same intensity midpoint
   // Terrain diffuse tint at full night (see the tint block in
   // updateSeasons): multiplies the satellite map in linear space
   // (~0.13 / 0.25 / 0.69), cutting the green channel hardest so
   // vegetation goes blue-teal under moonlight instead of staying
   // daytime green. It also tames the fixed warm fill light
   // (three-setup.js, not ours to dim) on the terrain.
-  terrain: new THREE.Color(0x82a4e2) // round 21: was 0x6688d8 (linear G 0.25 -> 0.38, B still dominant)
+  terrain: new THREE.Color(0x7a9fe0) // round 25: green held down vs round 21's 0x82a4e2 — blue moonlit, not teal daylight
 };
 const DAY = {
   hemiGround: new THREE.Color(0x3d5a3a), ambient: new THREE.Color(0x8899bb)
@@ -369,13 +369,15 @@ export function initSeasons(scene) {
   // Round 23: core x2.1 at 0.38 u, halo x1.55 at 0.86 u, fog off
   // (see CITY_LIGHT_COUNT) — brighter warm windows, size barely
   // moves, still far below the round-17 balls.
+  // Round 25: core brighter and slightly SMALLER (x2.7, 0.36 u),
+  // halo smaller (0.78 u) — strength in the point, not the ball.
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: new THREE.Color(0xffc95e).multiplyScalar(2.1), size: 0.38, sizeAttenuation: true, map: sprite,
+    color: new THREE.Color(0xffc95e).multiplyScalar(2.7), size: 0.36, sizeAttenuation: true, map: sprite,
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01, fog: false,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: new THREE.Color(0xffa63d).multiplyScalar(1.55), size: 0.86, sizeAttenuation: true, map: sprite,
+    color: new THREE.Color(0xffa63d).multiplyScalar(1.8), size: 0.78, sizeAttenuation: true, map: sprite, // round 25: brighter, tighter halo
     transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01, fog: false,
     blending: THREE.AdditiveBlending
   });
@@ -619,7 +621,7 @@ export function updateSeasons(dt) {
   // 0.48 u at 0.14, both warmer. Still points with a soft glow,
   // not the round-17 balls (0.45 / 1.6 u).
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 1.0;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.34; // round 23: was 0.27; tighter sprite keeps it a skirt, not a ball
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.30; // round 25: halo opacity down, core carries the read
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);

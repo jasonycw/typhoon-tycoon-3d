@@ -1172,6 +1172,14 @@ export function createMap(scene) {
   // white ring. Modelled result: Po Toi interior ~(14,38,40) —
   // greener and lighter than deep sea, darker than the shallows.
   // Gated by uTerrainNightF (seasons.js), so day is bit-identical.
+  // ROUND 25 — islands still read as flat black discs live. The
+  // floor/rim rise another step and go bluer, but the real fix is
+  // modulation: vColor.g only spans ~0.82-1.16, so clamping it
+  // directly gave an almost uniform lift (a flat disc). The
+  // hillshade deviation from 0.95 is now amplified x2.4
+  // (0.60-1.50) and a gentle height lift separates interior from
+  // coast, while the rim band narrows so low islands are not one
+  // uniform rim. Still dark-texel gated; day bit-identical.
   // ROUND 23 — round 22's floor was too timid: live night still read
   // the south islands as black discs (modelled (14,38,40) vs shallow
   // sea (13,55,88) — darker in every channel that carries the read).
@@ -1216,14 +1224,15 @@ export function createMap(scene) {
             float nightLum = dot(nightAlbedo, vec3(0.299, 0.587, 0.114));
             float darkGate = 1.0 - smoothstep(0.05, 0.17, nightLum); // round 23: widened
             float landGate = smoothstep(0.01, 0.09, vTerrainH); // round 23: low islands fully floored
-            float rimGate = smoothstep(0.01, 0.05, vTerrainH)
-              * (1.0 - smoothstep(0.14, 0.34, vTerrainH)); // round 23: wider coast rim
+            float rimGate = smoothstep(0.01, 0.045, vTerrainH)
+              * (1.0 - smoothstep(0.10, 0.24, vTerrainH)); // round 25: narrower rim, interior stays distinct
             float nightShade = 1.0;
             #ifdef USE_COLOR
-              nightShade = clamp(vColor.g, 0.72, 1.28); // round 23: stronger relief shading
+              nightShade = clamp(1.0 + (vColor.g - 0.95) * 2.4, 0.60, 1.50); // round 25: amplify hillshade deviation
             #endif
-            vec3 nightFloor = vec3(0.014, 0.030, 0.044) * darkGate * landGate; // round 23: ~2x, bluer
-            vec3 nightRim = vec3(0.012, 0.024, 0.038) * rimGate * (0.35 + 0.65 * darkGate); // round 23
+            float heightLift = 0.82 + 0.36 * smoothstep(0.04, 0.85, vTerrainH); // round 25: interior > coast
+            vec3 nightFloor = vec3(0.019, 0.040, 0.060) * darkGate * landGate * heightLift; // round 25: stronger, bluer
+            vec3 nightRim = vec3(0.015, 0.030, 0.048) * rimGate * (0.35 + 0.65 * darkGate); // round 25
             totalEmissiveRadiance += (nightFloor + nightRim) * nightShade * uTerrainNightF;
           }`
         )
@@ -1299,23 +1308,34 @@ export function createMap(scene) {
     scene.add(ring);
   }
 
-  // Glowing HK target marker at the centre
+  // HK target marker at the harbour centre (the point typhoons
+  // home on). Round 25: the solid orange cylinder + ring read as
+  // an unexplained orange disc floating in the harbour in every
+  // ?shot= / ?capture= frame, and no capture scene stages it, so
+  // both are hidden whenever shot/capture params are present.
+  // Normal play keeps a subtle version (smaller, translucent) as
+  // the gameplay target cue.
+  const _params = new URLSearchParams(window.location.search);
+  const _stagedView = _params.has('shot') || _params.has('capture');
   const targetGlow = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.15, 0.32, 0.06, 16),
-    new THREE.MeshBasicMaterial({ color: 0xff5722 })
+    new THREE.CylinderGeometry(0.10, 0.20, 0.05, 16),
+    new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.55, depthWrite: false })
   );
-  targetGlow.position.set(0, 0.12, 0);
+  targetGlow.position.set(0, 0.10, 0);
+  targetGlow.name = 'hkTargetDisc';
+  targetGlow.visible = !_stagedView;
   scene.add(targetGlow);
   const targetRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.55, 0.68, 48),
+    new THREE.RingGeometry(0.42, 0.52, 48),
     new THREE.MeshBasicMaterial({
-      color: 0xff7043, transparent: true, opacity: 0.55,
+      color: 0xff7043, transparent: true, opacity: 0.35,
       side: THREE.DoubleSide, depthWrite: false
     })
   );
   targetRing.rotation.x = -Math.PI / 2;
   targetRing.position.y = 0.07;
   targetRing.name = 'hkTargetRing';
+  targetRing.visible = !_stagedView;
   scene.add(targetRing);
 
   // Initialise the whole-region grid from the height field (row-major,

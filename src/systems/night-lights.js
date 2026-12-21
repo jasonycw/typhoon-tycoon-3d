@@ -34,6 +34,9 @@ import { getStructConfig } from '../core/state.js';
 // x5.4 at full night. fog:false on marker/pool so distance fog
 // stops washing the warm points toward blue (same culprit as the
 // city points in seasons.js). Day untouched (opacity 0, boost x1).
+// Round 25: windows x6.4 and marker colour x2.0 at 0.75 opacity,
+// marker size held at 0.40 u and the ground pool held — stronger
+// points/windows, no bigger balls or discs.
 // The round-13 version used a 2.6 u sprite at 0.85 opacity and a
 // 4.0 u diameter pool — at the rebuilt 1.6-2.4 u structure scale that
 // is a glowing disc bigger than the building. Markers attach lazily,
@@ -86,7 +89,7 @@ function ensureNightMarkers(s) {
   const radius = getStructConfig(s.type)?.radius ?? 0.9;
 
   const spriteMat = new THREE.SpriteMaterial({
-    map: _glowTex, color: new THREE.Color(color).multiplyScalar(1.7), transparent: true, opacity: 0, fog: false, // round 23: brighter point, not a bigger ball
+    map: _glowTex, color: new THREE.Color(color).multiplyScalar(2.0), transparent: true, opacity: 0, fog: false, // round 25: brighter point, same size
     depthWrite: false, blending: THREE.AdditiveBlending
   });
   const sprite = new THREE.Sprite(spriteMat);
@@ -134,7 +137,7 @@ export function updateNightLights(nightF) {
   if (!_glowTex) return; // initNightLights not called yet
   for (const s of towers) ensureNightMarkers(s);
   for (const s of buildings) ensureNightMarkers(s);
-  for (const m of _markerMats) m.opacity = nightF * 0.68; // round 23: was 0.58
+  for (const m of _markerMats) m.opacity = nightF * 0.75; // round 25: was 0.68
   _poolMat.opacity = nightF * 0.34; // round 23: was 0.27
-  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 4.4); // round 23: windows x4.2 -> x5.4 at full night; x1 by day
+  for (const b of _emissiveBoosts) b.mat.emissiveIntensity = b.base * (1 + nightF * 5.4); // round 25: windows x5.4 -> x6.4 at full night; x1 by day
 }

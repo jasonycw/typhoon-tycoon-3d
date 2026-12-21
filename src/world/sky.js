@@ -1159,13 +1159,16 @@ export function createSky(sceneRef) {
         // mix 0.60) alongside map.js's doubled island floor/rim.
         // Foam colour/sea/moon column unchanged — coast definition
         // only, still a soft pulse-averaged edge, not a white ring.
-        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.38, uNightF), dLand + foamWob * 0.35); // round 23 night band
+        // Round 25: band narrows back to 1.22 u at mix 0.62 — a
+        // crisper shoreline line instead of a wide pale halo ring
+        // around a dark island; map.js now carries the interior.
+        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.22, uNightF), dLand + foamWob * 0.35); // round 25 night band
         float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
         foamPulse = mix(foamPulse, 0.75, aaFoam);
         float foamAmt = foamBand * (0.55 + 0.35 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         // ?ocean=nofoam (round 7): no coast foam band.
-        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.60, uNightF)); // round 23 night mix
+        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.62, uNightF)); // round 25 night mix
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`

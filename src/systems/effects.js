@@ -87,8 +87,8 @@ if (typeof document !== 'undefined') {
 // included. The repel tower's own range/wave ring is a different
 // object (spawnShockwaveRing below, coloured, unit ring scaled to
 // 45/55) and is NOT touched, so repel capture still shows its ring
-// deliberately; the small orange hkTargetRing (r 0.55-0.68, named,
-// y = 0.07) also stays as the HK marker.
+// deliberately; the orange HK target disc/ring are map.js's own
+// (round 25: hidden in ?shot=/?capture=, subtle in normal play).
 // map.js is not edited: the rings are matched by exact signature
 // (direct scene child, RingGeometry inner/outer radii, white,
 // y ~= 0.06, x = z = 0, lying flat) so nothing else can match, and
