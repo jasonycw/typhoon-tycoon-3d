@@ -1172,6 +1172,20 @@ export function createMap(scene) {
   // white ring. Modelled result: Po Toi interior ~(14,38,40) —
   // greener and lighter than deep sea, darker than the shallows.
   // Gated by uTerrainNightF (seasons.js), so day is bit-identical.
+  // ROUND 23 — round 22's floor was too timid: live night still read
+  // the south islands as black discs (modelled (14,38,40) vs shallow
+  // sea (13,55,88) — darker in every channel that carries the read).
+  // The additive floor roughly doubles and goes bluer (B > G > R, so
+  // moonlit teal, never day-green), the darkness gate widens
+  // (0.05-0.17) so mid-dark island texels get a partial lift, the
+  // land gate opens lower (0.01-0.09) so low island interiors are
+  // fully floored, the coast rim widens/brightens, and the hillshade
+  // modulation range widens (0.72-1.28) so the lifted island still
+  // shades as a landform instead of a flat disc. Global lights, sea
+  // and the round-21 midpoint are untouched; bright urban texels
+  // (lum > 0.17) still get nothing. Modelled Po Toi interior now
+  // ~(22,52,66): lighter than deep sea, teal against the blue
+  // shallows, still far below any daytime value.
   terrainMat = new THREE.MeshStandardMaterial({
     // Round 19: faint cool diffuse multiplier (linear ~0.89) takes
     // the last pale-yellow wash off the mainland; the emissive
@@ -1200,16 +1214,16 @@ export function createMap(scene) {
               nightAlbedo = texture2D(emissiveMap, vEmissiveMapUv).rgb;
             #endif
             float nightLum = dot(nightAlbedo, vec3(0.299, 0.587, 0.114));
-            float darkGate = 1.0 - smoothstep(0.035, 0.11, nightLum);
-            float landGate = smoothstep(0.02, 0.15, vTerrainH);
-            float rimGate = smoothstep(0.02, 0.07, vTerrainH)
-              * (1.0 - smoothstep(0.10, 0.24, vTerrainH));
+            float darkGate = 1.0 - smoothstep(0.05, 0.17, nightLum); // round 23: widened
+            float landGate = smoothstep(0.01, 0.09, vTerrainH); // round 23: low islands fully floored
+            float rimGate = smoothstep(0.01, 0.05, vTerrainH)
+              * (1.0 - smoothstep(0.14, 0.34, vTerrainH)); // round 23: wider coast rim
             float nightShade = 1.0;
             #ifdef USE_COLOR
-              nightShade = clamp(vColor.g, 0.80, 1.16);
+              nightShade = clamp(vColor.g, 0.72, 1.28); // round 23: stronger relief shading
             #endif
-            vec3 nightFloor = vec3(0.008, 0.018, 0.021) * darkGate * landGate;
-            vec3 nightRim = vec3(0.007, 0.013, 0.018) * rimGate * (0.35 + 0.65 * darkGate);
+            vec3 nightFloor = vec3(0.014, 0.030, 0.044) * darkGate * landGate; // round 23: ~2x, bluer
+            vec3 nightRim = vec3(0.012, 0.024, 0.038) * rimGate * (0.35 + 0.65 * darkGate); // round 23
             totalEmissiveRadiance += (nightFloor + nightRim) * nightShade * uTerrainNightF;
           }`
         )

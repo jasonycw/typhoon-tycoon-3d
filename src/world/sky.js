@@ -1154,13 +1154,18 @@ export function createSky(sceneRef) {
         // land-side rim. uNightF = 0 by day, so the day foam is
         // bit-identical; the moon column (spec, above) is
         // untouched and stays smooth.
-        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.30, uNightF), dLand + foamWob * 0.35);
+        // Round 23: islands still read as black discs live, so the
+        // night foam edge strengthens a step more (band 1.38 u,
+        // mix 0.60) alongside map.js's doubled island floor/rim.
+        // Foam colour/sea/moon column unchanged — coast definition
+        // only, still a soft pulse-averaged edge, not a white ring.
+        float foamBand = 1.0 - smoothstep(0.15, mix(1.15, 1.38, uNightF), dLand + foamWob * 0.35); // round 23 night band
         float foamPulse = 0.5 + 0.5 * sin(uTime * 0.9 + vPos.x * 0.8 + vPos.z * 0.6);
         foamPulse = mix(foamPulse, 0.75, aaFoam);
         float foamAmt = foamBand * (0.55 + 0.35 * foamPulse);
         foamAmt *= 1.0 + 0.8 * storm;
         // ?ocean=nofoam (round 7): no coast foam band.
-        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.52, uNightF));
+        if (uOceanDebug != 5.0) col = mix(col, uFoam, clamp(foamAmt, 0.0, 1.0) * mix(0.42, 0.60, uNightF)); // round 23 night mix
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
       }`

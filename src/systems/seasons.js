@@ -255,16 +255,22 @@ function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 // points themselves stay small (see initSeasons) — brightness
 // comes from colour > 1, not from bigger glow balls.
 // Counts: Shenzhen 220, Guangzhou 140, Zhuhai 110, Taipei 150, HK 280 = 900.
-export const CITY_LIGHT_COUNT = 900;
+// Round 23: still faint live, so density up again (1200: HK 400,
+// Shenzhen 280, Guangzhou 170, Zhuhai 130, Taipei 220) and — the
+// quiet culprit — fog:false on both layers below: PointsMaterial
+// fog mixed the additive warm points toward the blue night fog,
+// washing distant cities (Taipei especially) out entirely. Warm
+// points stay warm at any distance; opacity is still 0 by day.
+export const CITY_LIGHT_COUNT = 1200;
 let _lightsCoreMat = null;
 let _lightsHaloMat = null;
 
 const CITY_LIGHT_DEFS = [
-  { cx: 0, cz: -12, rx: 12, rz: 6, count: 220 },    // Shenzhen
-  { cx: -55, cz: -55, rx: 10, rz: 10, count: 140 }, // Guangzhou
-  { cx: -31, cz: 2, rx: 9, rz: 7, count: 110 },     // Zhuhai / Macau
-  { cx: 257, cz: -70, rx: 5, rz: 14, count: 150 },  // Taipei
-  { hk: true, count: 280 }                          // Hong Kong harbour shores
+  { cx: 0, cz: -12, rx: 12, rz: 6, count: 280 },    // Shenzhen
+  { cx: -55, cz: -55, rx: 10, rz: 10, count: 170 }, // Guangzhou
+  { cx: -31, cz: 2, rx: 9, rz: 7, count: 130 },     // Zhuhai / Macau
+  { cx: 257, cz: -70, rx: 5, rz: 14, count: 220 },  // Taipei
+  { hk: true, count: 400 }                          // Hong Kong harbour shores
 ];
 // HK lit-district nodes along the two harbour shores (x, z): the
 // island north shore and the Kowloon south shore, west to east.
@@ -310,7 +316,7 @@ function sampleCityLights() {
       // (x1.5 city towers are 0.045..0.28 tall in the core, lower
       // regionally); the slightly higher ceiling keeps more points
       // clear of the low blocks that depth-hid them.
-      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.04 + Math.pow(Math.random(), 1.4) * 0.20;
+      const y = Math.max(groundHeight(wx, wz), 0.05) + 0.06 + Math.pow(Math.random(), 1.4) * 0.26; // round 23: clear low blocks
       pos[i * 3] = wx;
       pos[i * 3 + 1] = y;
       pos[i * 3 + 2] = wz;
@@ -360,14 +366,17 @@ export function initSeasons(scene) {
   // 0.72 -> 0.80 u at x1.2 with the tighter sprite falloff above,
   // so clusters glow warm without becoming round-17 balls
   // (0.45 / 1.6 u). Opacity still 0 by day.
+  // Round 23: core x2.1 at 0.38 u, halo x1.55 at 0.86 u, fog off
+  // (see CITY_LIGHT_COUNT) — brighter warm windows, size barely
+  // moves, still far below the round-17 balls.
   _lightsCoreMat = new THREE.PointsMaterial({
-    color: new THREE.Color(0xffc95e).multiplyScalar(1.45), size: 0.34, sizeAttenuation: true, map: sprite,
-    transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
+    color: new THREE.Color(0xffc95e).multiplyScalar(2.1), size: 0.38, sizeAttenuation: true, map: sprite,
+    transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01, fog: false,
     blending: THREE.AdditiveBlending
   });
   _lightsHaloMat = new THREE.PointsMaterial({
-    color: new THREE.Color(0xffa63d).multiplyScalar(1.2), size: 0.80, sizeAttenuation: true, map: sprite,
-    transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01,
+    color: new THREE.Color(0xffa63d).multiplyScalar(1.55), size: 0.86, sizeAttenuation: true, map: sprite,
+    transparent: true, opacity: 0, depthWrite: false, alphaTest: 0.01, fog: false,
     blending: THREE.AdditiveBlending
   });
   const core = new THREE.Points(geom, _lightsCoreMat);
@@ -610,7 +619,7 @@ export function updateSeasons(dt) {
   // 0.48 u at 0.14, both warmer. Still points with a soft glow,
   // not the round-17 balls (0.45 / 1.6 u).
   if (_lightsCoreMat) _lightsCoreMat.opacity = nightF * 1.0;
-  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.27; // round 22: was 0.22 (round 21); tighter sprite keeps it a skirt, not a ball
+  if (_lightsHaloMat) _lightsHaloMat.opacity = nightF * 0.34; // round 23: was 0.27; tighter sprite keeps it a skirt, not a ball
 
   // --- lit buildings (round 13): markers + light pools + window boost ---
   updateNightLights(nightF);
