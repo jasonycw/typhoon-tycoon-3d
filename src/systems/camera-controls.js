@@ -44,8 +44,21 @@ export const TOP_TGT = new THREE.Vector3(0, 0.4, 0);
 // max|NDC x| ~0.88. controls.minDistance is lowered to 2.5 in
 // initCameraControls so OrbitControls does not clamp this 7.0 pose
 // back out to the old 10 minimum.
-export const AIRPORT_POS = new THREE.Vector3(-8.2, 5.52, 0.34);
-export const AIRPORT_TGT = new THREE.Vector3(-8.2, 0, -3.97);
+// ROUND 18: closer (6.4 vs 7.0), steeper (polar 42 vs 38 deg, markings
+// and terminal roof read from above), target shifted 0.3 east so the
+// Kwai Chung port enters the right of frame at 16:9 (port NDC x
+// ~0.74-0.95, island max|NDC| ~(0.60, 0.44); verified numerically).
+// Portrait still fits via framedPose('airport').
+export const AIRPORT_POS = new THREE.Vector3(-7.9, 4.76, 0.31);
+export const AIRPORT_TGT = new THREE.Vector3(-7.9, 0, -3.97);
+// Port close-up (R18, verification/readability): quay+cranes+ship fill
+// the frame height (max|NDC| ~(0.14, 0.55) at 16:9), polar 42 deg.
+export const PORT_POS = new THREE.Vector3(-3.7, 3.12, -1.94);
+export const PORT_TGT = new THREE.Vector3(-3.7, 0, -4.75);
+// HZMB bridge view (R18): main cable-stayed span + both artificial
+// islands in frame (endpoints |NDC x| <= ~0.9 at 16:9), from SE.
+export const BRIDGE_POS = new THREE.Vector3(-15.9, 13.2, 17.9);
+export const BRIDGE_TGT = new THREE.Vector3(-18.7, 0, 4.35);
 
 // REGION OVERVIEW preset — frames the whole 432 x 270 region
 // (x -169.6..+262.4, z -105.3..+164.7, centre MAP_OFFSET 46.4/29.7) with the
@@ -78,6 +91,8 @@ const FIT = { // [k, fit cap, min distance scale]
   top: [0.95, 2.1, 0],
   hk: [0.8, 1.8, 1],
   airport: [1.0, 2.3, 0],
+  port: [0.55, 1.6, 0],
+  bridge: [1.05, 2.4, 0],
   region: [1.25, 2.7, 0],
   cinematic: [0.85, 1.9, 0.95]
 };
@@ -326,6 +341,12 @@ export function goPreset(name) {
   } else if (name === 'airport') {
     const p = framedPose('airport', AIRPORT_POS, AIRPORT_TGT);
     flyTo(p.pos, p.tgt, 1.8);
+  } else if (name === 'port') {
+    const p = framedPose('port', PORT_POS, PORT_TGT);
+    flyTo(p.pos, p.tgt, 1.8);
+  } else if (name === 'bridge') {
+    const p = framedPose('bridge', BRIDGE_POS, BRIDGE_TGT);
+    flyTo(p.pos, p.tgt, 1.8);
   } else {
     // Default play view (round 5: the live "Reset doesn't return" was the
     // same slow-motion flight + damping residual as Top — this endpoint
@@ -355,6 +376,10 @@ export function snapToPreset(name) {
     kind = 'hk'; pos = HARBOUR_POS; tgt = HARBOUR_TGT;
   } else if (name === 'airport') {
     kind = 'airport'; pos = AIRPORT_POS; tgt = AIRPORT_TGT;
+  } else if (name === 'port') {
+    kind = 'port'; pos = PORT_POS; tgt = PORT_TGT;
+  } else if (name === 'bridge') {
+    kind = 'bridge'; pos = BRIDGE_POS; tgt = BRIDGE_TGT;
   }
   const framed = framedPose(kind, pos, tgt);
   camera.position.copy(framed.pos);

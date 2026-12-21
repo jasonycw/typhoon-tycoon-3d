@@ -27,7 +27,7 @@ const _v1 = new THREE.Vector3();
 // config radius) live in config.js, untouched — the config radius is
 // the placement/collision radius and is now deliberately >= the mesh.
 //   LaserTower   platform dia 1.40, turret 0.38 wide, barrels 0.44 long,
-//                head centre y = 0.82, total height ~1.21
+//                head centre y = 0.67 (R18 scale), total height ~0.99
 //   FreezeTower  platform dia 1.40, crystal centre y = 0.78, total ~1.19
 //   RepelTower   platform dia 1.40, dish dia 0.90, head y = 0.76, ~1.20
 //   PowerPlant   footprint 1.51 x 1.31, chimney top ~1.12
@@ -38,8 +38,8 @@ const _v1 = new THREE.Vector3();
 // Muzzle / beam-origin heights are exported from effects.js
 // (LASER_HEAD_Y) or kept as the constants below so mesh and effects
 // can never drift apart again.
-const FREEZE_CRYSTAL_Y = 0.78;
-const REPEL_HEAD_Y = 0.76;
+const FREEZE_CRYSTAL_Y = 0.64; // 0.78 x R18 tower visual scale 0.82
+const REPEL_HEAD_Y = 0.62; // 0.76 x 0.82
 const LASER_BARREL_Z = 0.34; // barrel centre ahead of turret centre
 
 // ==================== SHARED GEOMETRIES & MATERIALS ====================
@@ -113,7 +113,7 @@ const repelPulseGeom = new THREE.TorusGeometry(0.24, 0.028, 8, 32);
 // the visible boundary of the deflection zone, drawn on the water. Its
 // outer edge is EXACTLY the gameplay range (45, or 55 with CheungKong);
 // band is 0.27 u at range 45.
-const repelRangeGeom = new THREE.RingGeometry(0.994, 1.0, 96);
+const repelRangeGeom = new THREE.RingGeometry(0.997, 1.0, 96); // band 0.135 u at range 45, outer edge exact
 export const sharedTowerGeoms = new Set([...Object.values(G), unitCylinderGeom, repelPulseGeom, repelRangeGeom]);
 
 const M = {
@@ -246,6 +246,39 @@ function makeSeaPlatform(accentMat) {
   deck.position.y = 0.135; // top at 0.16
   group.add(deck);
   addTorusFlat(group, accentMat, G.rim, 0, 0.11, 0);
+  return group;
+}
+
+// ROUND 18 — structures still dominated the city at R17 sizes, and the
+// starter PowerPlant dwarfed downtown. Meshes are built at R17 size
+// then wrapped in an inner group at a per-type visual scale (outer
+// group scale is owned by the construction animation in game.js).
+// Footprints/heights: towers x0.82 (platform dia 1.15, laser top
+// ~0.99, head y 0.67), PowerPlant x0.72 (1.09x0.94, chimney top 0.81),
+// Nuclear/University/Research x0.80, CheungKong x0.85 (top ~1.47).
+// Gameplay radius/range/placement are config values, untouched; the
+// repel range ring stays on the OUTER group so its radius stays exact.
+const VISUAL_SCALE = {
+  LaserTower: 0.82, FreezeTower: 0.82, RepelTower: 0.82,
+  PowerPlant: 0.72, NuclearPlant: 0.80, University: 0.80,
+  ResearchCenter: 0.80, CheungKong: 0.85
+};
+function applyVisualScale(group, type) {
+  const s = VISUAL_SCALE[type] ?? 1;
+  if (s === 1) return group;
+  const inner = new THREE.Group();
+  inner.name = `structure-${type}-visual`;
+  inner.scale.setScalar(s);
+  const keepOut = group.userData.repelRangeRing || null;
+  for (const child of [...group.children]) {
+    if (child !== keepOut) inner.add(child);
+  }
+  group.add(inner);
+  if (group.userData.centerOffset) group.userData.centerOffset.multiplyScalar(s);
+  if (group.userData.smokePositions) {
+    for (const p of group.userData.smokePositions) p.multiplyScalar(s);
+  }
+  group.userData.visualScale = s;
   return group;
 }
 
@@ -389,7 +422,7 @@ export function createTowerMesh(type) {
     // +10 boost shows: 45 -> 55). Thin ring, no filled disc.
     const rangeRing = new THREE.Mesh(
       repelRangeGeom,
-      new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })
     );
     rangeRing.name = 'repelRangeRing';
     rangeRing.userData.excludeFromBounds = true; // UI ring at gameplay range, not structure geometry
@@ -400,7 +433,8 @@ export function createTowerMesh(type) {
     group.userData.repelRangeRing = rangeRing;
   }
 
-  group.traverse((c) => { if (c.isMesh) c.castShadow = true; });
+  applyVisualScale(group, type);
+  group.traverse((c) => { if (c.isMesh && c !== group.userData.repelRangeRing) c.castShadow = true; });
   return group;
 }
 
@@ -593,6 +627,7 @@ export function createBuildingMesh(type) {
     group.userData.centerOffset = new THREE.Vector3(0, 0.85, 0);
   }
 
+  applyVisualScale(group, type);
   group.traverse((c) => { if (c.isMesh) c.castShadow = true; });
   return group;
 }
@@ -722,7 +757,7 @@ function fireLaser(tower) {
   // barrel tip 0.56 ahead of the head centre.
   const ty = laserAimY(target);
   _dir.set(target.x - tower.wx, ty - LASER_HEAD_Y, target.z - tower.wz);
-  const muzzle = _v1.copy(_dir).normalize().multiplyScalar(0.56);
+  const muzzle = _v1.copy(_dir).normalize().multiplyScalar(0.46); // barrel tip at R18 scale
   const mx = tower.wx + muzzle.x;
   const my = LASER_HEAD_Y + muzzle.y;
   const mz = tower.wz + muzzle.z;
@@ -836,9 +871,24 @@ export function updateTowers(dt) {
       // tower's actual range (so the CheungKong +10 shows) and breathing
       // gently so it reads without shouting.
       if (t.mesh.userData.repelRangeRing) {
+        // ROUND 18: ring only when relevant — fades in while a storm is
+        // inside or approaching the zone (nearest within 1.6x range),
+        // invisible in normal views (R17's permanent arcs crossed the
+        // airport/sea unexplained). Radius stays exactly t.range.
         const ring = t.mesh.userData.repelRangeRing;
         ring.scale.setScalar(t.range);
-        ring.material.opacity = 0.22 + Math.sin(state.gameTime * 2 + t.wx) * 0.07;
+        let nearD = Infinity;
+        for (const e of enemies) {
+          if (!e.alive) continue;
+          const d = Math.hypot(e.x - t.wx, e.z - t.wz);
+          if (d < nearD) nearD = d;
+        }
+        const target = nearD < t.range ? 0.16
+          : nearD < t.range * 1.6 ? 0.07 : 0;
+        const cur = ring.material.opacity;
+        const next = cur + (target - cur) * Math.min(1, dt * 3);
+        ring.material.opacity = next;
+        ring.visible = next > 0.004;
       }
     }
 
@@ -1017,8 +1067,8 @@ function updateFreezeBeam(tower, target, dt) {
   const group = new THREE.Group();
   scene.add(group);
   group.add(makeBeamLine(_beamStart, _beamEnd, 0xc8ffff, 0.9));
-  group.add(makeBeamTube(_beamStart, _beamEnd, 0.038, 0x35c4e8, 0.55)); // core dia 0.076
-  group.add(makeBeamTube(_beamStart, _beamEnd, 0.09, 0x7dd3fc, 0.16)); // glow dia 0.18
+  group.add(makeBeamTube(_beamStart, _beamEnd, 0.042, 0x35c4e8, 0.6)); // core dia 0.084
+  group.add(makeBeamTube(_beamStart, _beamEnd, 0.095, 0x7dd3fc, 0.15)); // glow dia 0.19
   tower._freezeLastStart.copy(_beamStart);
   tower._freezeLastEnd.copy(_beamEnd);
   tower._freezeTrailTimer = 0.08;

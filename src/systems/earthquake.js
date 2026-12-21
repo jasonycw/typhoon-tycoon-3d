@@ -78,7 +78,7 @@ function randomQuakePosition() {
 function createQuakeCircle(x, z, radius) {
   const fillGeom = new THREE.CircleGeometry(radius, 64);
   const fillMat = new THREE.MeshBasicMaterial({
-    color: 0xff1744, transparent: true, opacity: 0.08,
+    color: 0xff1744, transparent: true, opacity: 0.05,
     side: THREE.DoubleSide, depthWrite: false, depthTest: false
   });
   const fill = new THREE.Mesh(fillGeom, fillMat);
@@ -230,8 +230,10 @@ export function updateEarthquakes(dt) {
       const displayText = Math.ceil(q.countdown).toString();
       // Opacity pulse only — the ring stays at exactly the blast radius.
       const urgency = 1 - Math.min(1, q.countdown / q.maxCountdown);
-      q.meshes.innerMat.opacity = 0.07 + urgency * 0.06;
-      q.meshes.outerMat.opacity = 0.55 + urgency * 0.35;
+      // R18 cap: fill <= 0.09, ring <= 0.75 (was 0.13 / 0.90) so the
+      // warning never washes out the frame; radius unchanged/exact.
+      q.meshes.innerMat.opacity = 0.04 + urgency * 0.05;
+      q.meshes.outerMat.opacity = 0.45 + urgency * 0.30;
       if (q.countdown < 2) {
         const blink = 0.6 + Math.sin(q.elapsed * 20) * 0.4;
         q.meshes.innerMat.opacity *= blink;
@@ -251,9 +253,9 @@ export function updateEarthquakes(dt) {
         if (dist <= radius) destroyBuilding(b);
       }
       q.meshes.innerMat.color.setHex(0xffffff);
-      q.meshes.innerMat.opacity = 0.30;
+      q.meshes.innerMat.opacity = 0.18;
       q.meshes.outerMat.color.setHex(0xffffff);
-      q.meshes.outerMat.opacity = 0.85;
+      q.meshes.outerMat.opacity = 0.60;
     }
 
     q.elapsed += dt;

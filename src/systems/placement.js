@@ -327,13 +327,15 @@ function buildPreviewGhost(type) {
   // Range ring for towers — thin band centred exactly on the gameplay
   // range (e.g. repel 45), never rescaled by the screen-size rule.
   if (isTower && cfg.range) {
+    // Thin band centred exactly on cfg.range (R18: was +-0.05 @ 0.65,
+    // a bright arc across sea/airport while placing).
     const rr = new THREE.Mesh(
-      new THREE.RingGeometry(cfg.range - 0.05, cfg.range + 0.05, 96),
-      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
+      new THREE.RingGeometry(cfg.range - 0.02, cfg.range + 0.02, 96),
+      new THREE.MeshBasicMaterial({ color: 0x8ff4ff, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
     );
     rr.rotation.x = -Math.PI / 2;
     rr.position.y = 0.14;
-    rr.userData.baseOpacity = 0.65;
+    rr.userData.baseOpacity = 0.38;
     rr.renderOrder = 999;
     group.add(rr);
     previewRangeRing = rr; // true scale — rescalePreviewGhost() skips it
@@ -406,9 +408,9 @@ function updatePreview(event) {
 /** Show a tower's range ring for a few seconds (when inspecting a tower). */
 export function showRangeRing(wx, wz, range) {
   hideRangeRing();
-  rangeRingBaseOpacity = 0.55;
+  rangeRingBaseOpacity = 0.34;
   rangeRing = new THREE.Mesh(
-    new THREE.RingGeometry(range - 0.05, range + 0.05, 96),
+    new THREE.RingGeometry(range - 0.02, range + 0.02, 96),
     new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: rangeRingBaseOpacity, side: THREE.DoubleSide, depthWrite: false })
   );
   rangeRing.rotation.x = -Math.PI / 2;
@@ -416,7 +418,7 @@ export function showRangeRing(wx, wz, range) {
   const gy = groundHeight(wx, wz);
   rangeRing.position.set(wx, gy > 0 ? gy + 0.08 : 0.08, wz);
   scene.add(rangeRing);
-  rangeRingTimer = 3;
+  rangeRingTimer = 2.2;
 }
 
 function hideRangeRing() {
@@ -436,7 +438,10 @@ export function updatePlacement(dt) {
     rangeRingTimer -= dt;
     // Pulse the ring opacity (no per-frame allocations)
     if (rangeRing) {
-      rangeRing.material.opacity = rangeRingBaseOpacity * (0.7 + 0.3 * Math.sin(state.gameTime * 4));
+      // Fade out over the last 0.8 s instead of vanishing at full alpha.
+      const fade = Math.min(1, rangeRingTimer / 0.8);
+      rangeRing.material.opacity = rangeRingBaseOpacity * fade
+        * (0.8 + 0.2 * Math.sin(state.gameTime * 4));
     }
     if (rangeRingTimer <= 0) hideRangeRing();
   }

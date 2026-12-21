@@ -31,7 +31,7 @@ import { state } from '../core/state.js';
 // reuse module temps instead of allocating vectors.
 
 /** Laser turret head centre height — must match the mesh in towers.js. */
-export const LASER_HEAD_Y = 0.82;
+export const LASER_HEAD_Y = 0.67; // 0.82 x R18 tower visual scale 0.82
 
 const effectGeom = new THREE.SphereGeometry(1, 10, 8);
 const burstGeom = new THREE.SphereGeometry(1, 6, 5);
@@ -52,6 +52,29 @@ const shockwaveThinGeom = new THREE.RingGeometry(0.994, 1.0, 96);
 const smokeGeom = new THREE.SphereGeometry(1, 8, 6);
 // Shared geometries — never disposed per effect (see clearEffects/updateEffects)
 const _sharedGeoms = new Set([effectGeom, burstGeom, laserCoreGeom, laserGlowGeom, fireballGeom, impactRingGeom, shockwaveGeom, shockwaveThinGeom, smokeGeom]);
+
+// ROUND 18 — danger-vignette cap. The red HK-danger overlay
+// (#dangerOverlay/#dangerTint, style.css + enemies.js) flashed at
+// near-opaque red with a 240 px falloff and washed out the laser-night
+// capture. Those files are outside this round's ownership, so the cap
+// is applied inline here (inline style beats the stylesheet in every
+// flash/settled/critical state; enemies.js only swaps className):
+// edge alpha <= ~0.5, falloff <= 150 px, settled stays subtle via the
+// stylesheet's 0.55 overlay opacity. Coordinator may move this into
+// style.css and delete capDangerVignette().
+export function capDangerVignette() {
+  const tint = document.getElementById('dangerTint');
+  if (!tint) return false;
+  tint.style.boxShadow =
+    'inset 0 0 64px 16px rgba(255, 0, 40, 0.50), ' +
+    'inset 0 0 150px 34px rgba(255, 0, 40, 0.18)';
+  return true;
+}
+if (typeof document !== 'undefined') {
+  if (!capDangerVignette()) {
+    document.addEventListener('DOMContentLoaded', capDangerVignette, { once: true });
+  }
+}
 
 export const effects = [];
 export const smokeParticles = [];
@@ -206,8 +229,10 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   const len = _dir.length();
   if (len < 0.1) return;
   const cols = color || 0xffeb3b;
-  const coreR = Math.min(0.06, 0.042 + len * 0.00008);
-  const glowR = 0.11;
+  // Core kept at/above R17 thickness relative to the smaller turret:
+  // R17 beams read as thin lines to tiny towers at capture framing.
+  const coreR = Math.min(0.062, 0.045 + len * 0.00008);
+  const glowR = 0.12;
   const life = 0.45;
 
   const coreMat = new THREE.MeshBasicMaterial({
@@ -235,7 +260,7 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   effects.push({ mesh: hot, mat: hotMat, life, maxLife: life, geom: laserCoreGeom, _laserBeam: true, _baseOpacity: 0.98 });
 
   const glowMat = new THREE.MeshBasicMaterial({
-    color: cols, transparent: true, opacity: 0.40,
+    color: cols, transparent: true, opacity: 0.32,
     blending: THREE.AdditiveBlending, fog: false, depthWrite: false, depthTest: false
   });
   const glow = new THREE.Mesh(laserGlowGeom, glowMat);
@@ -244,7 +269,7 @@ export function spawnLaserBeam(x1, y1, z1, x2, y2, z2, color) {
   glow.quaternion.copy(core.quaternion);
   glow.renderOrder = 19;
   scene.add(glow);
-  effects.push({ mesh: glow, mat: glowMat, life, maxLife: life, geom: laserGlowGeom, _laserBeam: true, _baseOpacity: 0.40 });
+  effects.push({ mesh: glow, mat: glowMat, life, maxLife: life, geom: laserGlowGeom, _laserBeam: true, _baseOpacity: 0.32 });
 }
 
 /** Laser impact at the target point: amber flash (peak radius 0.52),
@@ -296,9 +321,9 @@ export function spawnLaserMuzzle(tower, target) {
   const dy = laserAimY(target) - LASER_HEAD_Y;
   const aimDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (aimDist <= 0.01) return;
-  const bx = tower.wx + 0.56 * dx / aimDist;
-  const by = LASER_HEAD_Y + 0.56 * dy / aimDist;
-  const bz = tower.wz + 0.56 * dz / aimDist;
+  const bx = tower.wx + 0.46 * dx / aimDist;
+  const by = LASER_HEAD_Y + 0.46 * dy / aimDist;
+  const bz = tower.wz + 0.46 * dz / aimDist;
   const haloMat = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.9, fog: false, depthWrite: false });
   const halo = new THREE.Mesh(effectGeom, haloMat);
   halo.scale.setScalar(0.13);
