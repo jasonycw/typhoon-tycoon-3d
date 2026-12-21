@@ -99,6 +99,7 @@ export const CAPTURE_HEIGHT = 1080;
 let captureViewport = null; // { width, height } while capturing
 let savedViewport = null;   // pre-capture pixelRatio + inline canvas style
 let currentQuality = 'high';
+let closeRangePixelCap = false; // round 23, see applyCloseRangePixelCap
 
 function layoutCaptureCanvas() {
   if (!captureViewport) return;
@@ -171,7 +172,9 @@ export function exitCaptureViewport() {
   // the saved pre-capture ratio.
   const qualityPr = currentQuality === 'low'
     ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, qualityPr));
+  const capPr = closeRangePixelCap
+    ? Math.min(qualityPr, CLOSE_RANGE_MAX_PIXEL_RATIO) : qualityPr;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, capPr));
   if (saved) {
     for (const [prop, value] of Object.entries(saved.style)) {
       canvas.style[prop] = value;
@@ -181,6 +184,31 @@ export function exitCaptureViewport() {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   return true;
+}
+
+// ==================== CLOSE-RANGE PIXEL CAP (round 23) ====================
+// The harbour close-up (?shot=hk, intro hold, Low preset; also
+// port/airport) stacks many tower layers over most of the frame
+// at a grazing angle — fill-bound, and it hung the live check
+// twice while wider shots loaded. At pixelRatio 2 that is 4x the
+// fragments of ratio 1 for the same skyline. Cap the ratio at
+// 1.25 while the camera is close (scenery.js drives this from
+// camera distance with hysteresis; camera-controls.js applies it
+// immediately on snap/preset so the first frozen frame is already
+// capped), restore the quality ratio for Default/Region. Capture
+// viewport (fixed 1920x1080 at ratio 1) is never touched.
+const CLOSE_RANGE_MAX_PIXEL_RATIO = 1.25;
+export function applyCloseRangePixelCap(close) {
+  if (closeRangePixelCap === close) return;
+  closeRangePixelCap = close;
+  if (captureViewport) return; // exitCaptureViewport re-applies via quality formula below
+  const qualityPr = currentQuality === 'low'
+    ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
+  const cap = close ? Math.min(qualityPr, CLOSE_RANGE_MAX_PIXEL_RATIO) : qualityPr;
+  const pr = Math.min(window.devicePixelRatio, cap);
+  if (Math.abs(renderer.getPixelRatio() - pr) < 0.001) return;
+  renderer.setPixelRatio(pr);
+  renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
 export function getCaptureViewport() {
@@ -217,7 +245,9 @@ export function applyQuality(quality) {
     renderer.setSize(captureViewport.width, captureViewport.height, false);
     layoutCaptureCanvas();
   } else {
-    const pr = quality === 'low' ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
+    const qualityPr = quality === 'low' ? PRESENTATION.maxPixelRatioLow : PRESENTATION.maxPixelRatioHigh;
+    const pr = closeRangePixelCap
+      ? Math.min(qualityPr, CLOSE_RANGE_MAX_PIXEL_RATIO) : qualityPr;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, pr));
   }
   renderer.shadowMap.enabled = quality !== 'low';

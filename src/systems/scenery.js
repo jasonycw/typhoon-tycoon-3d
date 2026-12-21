@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { scene, camera, controls } from '../core/three-setup.js';
+import { scene, camera, controls, applyCloseRangePixelCap } from '../core/three-setup.js';
 import { state } from '../core/state.js';
 import { terrainHeight, WORLD_MIN_X, WORLD_MAX_X, WORLD_MIN_Z, WORLD_MAX_Z } from '../world/map.js';
 import { effects } from './effects.js';
@@ -102,6 +102,24 @@ import { playBuildingDestroySound, playTreeDestroySound } from './audio.js';
 //   with a fine noise octave; core groves denser. Heights stay
 //   x1.5 (ICC 0.60 / IFC 0.52 u); footprints remain the
 //   documented px-minimum readability exception.
+// ROUND 23 (live ?shot=hk hung unresponsive twice; other shots
+//   loaded): the close grazing harbour camera is FILL-bound, not
+//   draw-call-bound. Both shores stack many tower layers over most
+//   of the frame at pixelRatio up to 2, and every facade fragment
+//   sampled 3 diffuse families + emissive, while roofs / houses /
+//   groves / trunks sat in the transparent pass at opacity 1 and
+//   the transparent hill/district/farm drapes sampled the shadow
+//   map. Core groves were ~400 tris/instance and cast shadows.
+//   Fixes below, skyline counts/heights unchanged: one-sample
+//   facade atlas, fade-only materials opaque until actually
+//   fading, no shadow sampling on faint drapes, detail-0 groves
+//   with no shadow casting, real bounding spheres so off-screen
+//   instanced cities cull, close-range pixel-ratio cap
+//   (three-setup.js), harbour camera a little farther back
+//   (camera-controls.js). Also: LOD now re-runs when camera
+//   distance changes, not only on dt — frozen ?shot= mode has
+//   dt 0, so the hk shot previously kept Default-distance fades
+//   (semi-transparent roofs/houses/hills = extra overdraw).
 
 export const sceneryGroup = new THREE.Group();
 sceneryGroup.name = 'asset-scenery';
@@ -383,6 +401,16 @@ function makeFacadeTextures(variant = 0) {
 const facadeTex = makeFacadeTextures(0);
 const facadeTexB = makeFacadeTextures(1);
 const facadeTexC = makeFacadeTextures(2);
+// Round 23: the three families packed side by side into one atlas
+// so the instanced shader takes ONE diffuse sample (was 3 diffuse
+// + emissive per fragment — the close HK shot is fill-bound).
+// Individual textures stay for the non-instanced landmark path.
+const facadeAtlas = canvasTex(768, 256, (ctx) => {
+  ctx.drawImage(facadeTex.diffuse.image, 0, 0);
+  ctx.drawImage(facadeTexB.diffuse.image, 256, 0);
+  ctx.drawImage(facadeTexC.diffuse.image, 512, 0);
+});
+facadeAtlas.wrapS = facadeAtlas.wrapT = THREE.ClampToEdgeWrapping;
 
 // Round 22 dedicated landmark glass: 12 bays x 12 floors of
 // saturated glass with pale mullions and wrapped diagonal sheen,
@@ -489,26 +517,26 @@ function makeFacadeMaterial({ instanced = false, tint = 0xffffff, roughness = 0.
   });
   if (instanced) {
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.mapB = { value: facadeTexB.diffuse };
-      shader.uniforms.mapC = { value: facadeTexC.diffuse };
+      shader.uniforms.mapAtlas = { value: facadeAtlas };
       shader.vertexShader = 'attribute vec3 aFacade;\nvarying vec3 vFacade;\n' +
         shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n vFacade = aFacade;');
       // Round 22: aFacade.z seed encodes family (floor(z*3)) +
-      // uv offset (fract(z*3)); all three families sampled and
-      // mixed (no non-uniform-control-flow derivative issues).
-      shader.fragmentShader = 'uniform sampler2D mapB;\nuniform sampler2D mapC;\nvarying vec3 vFacade;\n' + shader.fragmentShader
+      // uv offset (fract(z*3)). Round 23: ONE atlas sample —
+      // fract() wraps the tile inside its atlas cell (2% inset
+      // guards mip bleed into the neighbouring family); the
+      // emissive map keeps the un-inset uv so lit windows align.
+      shader.fragmentShader = 'uniform sampler2D mapAtlas;\nvarying vec3 vFacade;\n' + shader.fragmentShader
         .replace('#include <map_fragment>',
           'float facadeSeed = vFacade.z * 2.999;\n' +
           'float facadeFam = floor(facadeSeed);\n' +
           'vec2 facadeUv = vMapUv * vFacade.xy + vec2(fract(facadeSeed), 0.0);\n' +
-          'vec4 facadeCol = texture2D( map, facadeUv );\n' +
-          'facadeCol = mix(facadeCol, texture2D( mapB, facadeUv ), step(0.5, facadeFam) * step(facadeFam, 1.5));\n' +
-          'facadeCol = mix(facadeCol, texture2D( mapC, facadeUv ), step(1.5, facadeFam));\n' +
-          'diffuseColor *= facadeCol;')
+          'vec2 atlasUv = vec2((fract(facadeUv.x) * 0.96 + 0.02 + facadeFam) / 3.0,\n' +
+          '  fract(facadeUv.y) * 0.96 + 0.02);\n' +
+          'diffuseColor *= texture2D( mapAtlas, atlasUv );')
         .replace('#include <emissivemap_fragment>',
           'totalEmissiveRadiance *= texture2D( emissiveMap, facadeUv ).rgb;');
     };
-    mat.customProgramCacheKey = () => 'scenery-facade-instanced-v2';
+    mat.customProgramCacheKey = () => 'scenery-facade-instanced-v3-atlas';
   }
   glowMats.push(mat);
   return mat;
@@ -522,6 +550,17 @@ function hideInstances(mesh, count) {
   for (let i = 0; i < count; i++) mesh.setMatrixAt(i, _m);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false; // instances span the region; bounds would cull wrongly
+}
+
+// Round 23: give an instanced mesh a REAL bounding sphere (the
+// aggregate extent of its instances) and re-enable frustum
+// culling. hideInstances disables culling because the unit-box
+// geometry bounds would cull wrongly; with correct aggregate
+// bounds, off-screen cities (Guangzhou/Taipei from the HK shot)
+// skip vertex processing in both the main and shadow passes.
+function setInstancedBounds(mesh, cx, cy, cz, r) {
+  mesh.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), r);
+  mesh.frustumCulled = true;
 }
 
 // Instanced box mesh with per-instance facade repeat attribute.
@@ -597,8 +636,11 @@ function makeRoofDetailGeometry() {
 }
 // Round 19: white base x per-instance ROOF_TINTS_URBAN (see above);
 // LOD extended below.
+// Round 23: transparent only while the distance LOD is actually
+// fading (updateScenery flips it); at opacity 1 these belong in
+// the opaque pass with early-z, not the transparent pass.
 const roofDetailMat = new THREE.MeshStandardMaterial({
-  color: 0xffffff, roughness: 0.9, transparent: true
+  color: 0xffffff, roughness: 0.9
 });
 const detailFadeMats = []; // {mat, near, far, meshes:[...]}
 
@@ -722,7 +764,7 @@ function placeSkyline() {
   // leaving facade-textured box tops at the same value as the
   // district tint. Roofs now carry the Default city read and fade
   // only before Region, with the towers.
-  detailFadeMats.push({ mat: roofDetailMat, near: 120, far: 165, meshes: [hkRoofMesh] });
+  detailFadeMats.push({ mat: roofDetailMat, near: 120, far: 165, meshes: [hkRoofMesh], fade: true });
   // Individual blocks are sub-pixel confetti beyond ~190 u (Region);
   // the district ground tint + city-light points carry the urban
   // read there. Non-transparent mats: opacity is ignored, the
@@ -873,6 +915,10 @@ function placeSkyline() {
   finishInstanced(hkTowerMesh, placed);
   finishInstanced(hkPodiumMesh, placed);
   finishInstanced(hkRoofMesh, placed);
+  // Aggregate extent of every zone + waterfront row (round 23).
+  setInstancedBounds(hkTowerMesh, 0, 0.3, -1.2, 10.5);
+  setInstancedBounds(hkPodiumMesh, 0, 0.3, -1.2, 10.5);
+  setInstancedBounds(hkRoofMesh, 0, 0.3, -1.2, 10.5);
   sceneryCounts.hkSkyline = placed;
   placeHKILandmarks();
 }
@@ -1054,7 +1100,7 @@ const DISTANT_CITIES = [
   { name: 'Taipei', cx: 257, cz: -70, rx: 5, rz: 14, cap: 2200, step: 0.11, dens: 0.36, hMax: 0.068, angle: 0.35, tint: 0xb0bac0 }
 ];
 const cityRoofMat = new THREE.MeshStandardMaterial({
-  color: 0xffffff, roughness: 0.92, transparent: true // x per-instance ROOF_TINTS_URBAN
+  color: 0xffffff, roughness: 0.92 // x per-instance ROOF_TINTS_URBAN; opaque until fading (round 23)
 });
 
 function placeDistantSkylines() {
@@ -1104,11 +1150,13 @@ function placeDistantSkylines() {
     }
     finishInstanced(mesh, placed);
     finishInstanced(roof, placed);
+    setInstancedBounds(mesh, city.cx, 0.3, city.cz, Math.hypot(city.rx, city.rz) + 0.5);
+    setInstancedBounds(roof, city.cx, 0.3, city.cz, Math.hypot(city.rx, city.rz) + 0.5);
     blockMeshes.push(mesh);
     sceneryGroup.add(mesh, roof);
     sceneryCounts.cities[city.name] = placed;
   }
-  detailFadeMats.push({ mat: cityRoofMat, near: 110, far: 160, meshes: roofMeshes });
+  detailFadeMats.push({ mat: cityRoofMat, near: 110, far: 160, meshes: roofMeshes, fade: true });
   // Same far-LOD rule as HK: blocks hide past ~190 u, district
   // tint + city lights carry Shenzhen/Guangzhou/Zhuhai/Taipei.
   for (const m of blockMeshes) {
@@ -1220,7 +1268,7 @@ const districtTex = canvasTex(512, 512, (ctx) => {
       tones[Math.floor(Math.random() * tones.length)], 0.12 + Math.random() * 0.20);
   }
 });
-districtTex.anisotropy = 8;
+districtTex.anisotropy = 4; // round 23: was 8, fill cost at grazing angles
 
 const DISTRICTS = [
   // cx, cz, rx, rz, angle, alpha, uvScale (u per texture tile), step,
@@ -1321,7 +1369,10 @@ function placeDistrictTints() {
   mesh.name = 'asset-district-urban-tint';
   mesh.renderOrder = 1;
   mesh.frustumCulled = false;
-  mesh.receiveShadow = true;
+  // Round 23: no shadow sampling on faint transparent drapes —
+  // alpha <= 0.24 over terrain that already receives the shadow;
+  // the PCF taps per fragment were pure fill cost at close range.
+  mesh.receiveShadow = false;
   sceneryGroup.add(mesh);
   sceneryCounts.drawCallsApprox += 1;
 }
@@ -1413,7 +1464,7 @@ function placeHillRelief() {
   mesh.name = 'asset-hill-relief';
   mesh.renderOrder = 1;
   mesh.frustumCulled = false;
-  mesh.receiveShadow = true;
+  mesh.receiveShadow = false; // round 23: see district tint note
   sceneryGroup.add(mesh);
   detailFadeMats.push({ mat, near: 90, far: 150, meshes: [mesh] });
   sceneryCounts.drawCallsApprox += 1;
@@ -1463,7 +1514,7 @@ const SETTLEMENTS = [
 
 function makeVillageInstances() {
   houseWallMesh = new THREE.InstancedMesh(boxGeom.clone(),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, map: wallTex, transparent: true }), HOUSE_MAX);
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, map: wallTex }), HOUSE_MAX); // opaque until fading (round 23)
   houseWallMesh.name = 'asset-villages-walls';
   hideInstances(houseWallMesh, HOUSE_MAX);
   // Gabled prism roof: 3-sided cylinder, apex up. After rotations the
@@ -1472,7 +1523,7 @@ function makeVillageInstances() {
   prism.rotateX(Math.PI / 2);
   prism.rotateZ(Math.PI);
   houseRoofMesh = new THREE.InstancedMesh(prism,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, map: roofTex, transparent: true }), HOUSE_MAX);
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, map: roofTex }), HOUSE_MAX);
   houseRoofMesh.name = 'asset-villages-roofs';
   hideInstances(houseRoofMesh, HOUSE_MAX);
   villageGroup.add(houseWallMesh, houseRoofMesh);
@@ -1481,8 +1532,8 @@ function makeVillageInstances() {
   // 85 -> 140 u (full at HK/airport/port/bridge range, a whisper
   // at Default ~121 u, gone before Region); satellite settlement
   // texture carries the far read.
-  detailFadeMats.push({ mat: houseWallMesh.material, near: 85, far: 140, meshes: [houseWallMesh] });
-  detailFadeMats.push({ mat: houseRoofMesh.material, near: 85, far: 140, meshes: [houseRoofMesh] });
+  detailFadeMats.push({ mat: houseWallMesh.material, near: 85, far: 140, meshes: [houseWallMesh], fade: true });
+  detailFadeMats.push({ mat: houseRoofMesh.material, near: 85, far: 140, meshes: [houseRoofMesh], fade: true });
 }
 
 function setHouseMatrix(i, scale) {
@@ -1681,7 +1732,7 @@ function builderMesh(b, material, name) {
   const mesh = new THREE.Mesh(geom, material);
   mesh.name = name;
   mesh.frustumCulled = false;
-  mesh.receiveShadow = true;
+  mesh.receiveShadow = false; // round 23: see district tint note
   sceneryCounts.drawCallsApprox += 1;
   return mesh;
 }
@@ -1886,7 +1937,7 @@ const treeData = []; // {x,z,y,w,h,core,kind,kindIndex,alive,growT,rot}
 let treeCount = 0;
 let groveCoreCount = 0, groveRegCount = 0;
 const trunkMat = new THREE.MeshStandardMaterial({
-  color: 0x5a4636, roughness: 0.95, transparent: true
+  color: 0x5a4636, roughness: 0.95 // opaque until fading (round 23)
 });
 
 function hashNoise(x, y, z) {
@@ -1952,23 +2003,31 @@ function makeTrunkGeometry() {
 
 function makeGroveInstances() {
   const canopyMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, map: canopyTex, roughness: 0.95, flatShading: true, transparent: true
+    vertexColors: true, map: canopyTex, roughness: 0.95, flatShading: true // opaque until fading (round 23)
   });
-  groveCoreMesh = new THREE.InstancedMesh(makeCanopyGeometry(1, 1.7, 5), canopyMat, GROVE_CORE_MAX);
+  // Round 23: detail-1 blobs were 80 tris each (~400/instance,
+  // ~480k tris over the core groves, drawn again into the shadow
+  // map). Detail-0 with one extra blob is ~120/instance; the
+  // flat-shaded speckle read is unchanged at harbour range, and
+  // canopy shadows inside a 44 u shadow camera were sub-texel
+  // mush, so groves no longer cast.
+  groveCoreMesh = new THREE.InstancedMesh(makeCanopyGeometry(0, 1.7, 6), canopyMat, GROVE_CORE_MAX);
   groveCoreMesh.name = 'asset-groves-core';
   hideInstances(groveCoreMesh, GROVE_CORE_MAX);
-  groveCoreMesh.castShadow = true;
+  groveCoreMesh.castShadow = false;
+  setInstancedBounds(groveCoreMesh, 0, 0.5, 0, 20);
   groveRegMesh = new THREE.InstancedMesh(makeCanopyGeometry(0, 4.3), canopyMat, GROVE_REG_MAX);
   groveRegMesh.name = 'asset-groves-regional';
   hideInstances(groveRegMesh, GROVE_REG_MAX);
   trunkMesh = new THREE.InstancedMesh(makeTrunkGeometry(), trunkMat, GROVE_CORE_MAX);
   trunkMesh.name = 'asset-groves-trunks';
   hideInstances(trunkMesh, GROVE_CORE_MAX);
+  setInstancedBounds(trunkMesh, 0, 0.5, 0, 20);
   groveGroup.add(groveCoreMesh, groveRegMesh, trunkMesh);
-  detailFadeMats.push({ mat: trunkMat, near: 30, far: 55, meshes: [trunkMesh] });
+  detailFadeMats.push({ mat: trunkMat, near: 30, far: 55, meshes: [trunkMesh], fade: true });
   // Round 20: canopy masses fade 175 -> 255 u (full at Default,
   // gone at Region where they are dark speckle on the satellite).
-  detailFadeMats.push({ mat: canopyMat, near: 175, far: 255, meshes: [groveCoreMesh, groveRegMesh] });
+  detailFadeMats.push({ mat: canopyMat, near: 175, far: 255, meshes: [groveCoreMesh, groveRegMesh], fade: true });
 }
 
 function setTreeMatrix(i, scale) {
@@ -2146,6 +2205,8 @@ export function setupScenery() {
 // LOD fade + night emissive. Camera distance is the only input;
 // detail layers fade before they become confetti, massing stays.
 let _lodTimer = 1; // force first update
+let _lodDist = -1; // last distance the LOD pass ran at (round 23)
+let _closePerf = false; // close-range pixel cap state (hysteresis)
 export function updateScenery(dt) {
   for (let i = growingTrees.length - 1; i >= 0; i--) {
     const gt = growingTrees[i];
@@ -2159,12 +2220,26 @@ export function updateScenery(dt) {
     }
   }
   _lodTimer += dt;
-  if (_lodTimer < 0.2) return;
-  _lodTimer = 0;
   const dist = camera.position.distanceTo(controls.target);
+  // Round 23: also re-run when the camera distance moved — frozen
+  // ?shot= mode passes dt 0 forever, so a timer-only gate kept
+  // whatever fades the pre-snap Default view had (the hk shot
+  // rendered roofs/houses/hills semi-transparent, extra overdraw).
+  if (_lodTimer < 0.2 && Math.abs(dist - _lodDist) < 2) return;
+  _lodTimer = 0;
+  _lodDist = dist;
+  // Close grazing views are fill-bound (round 23 hang): cap the
+  // pixel ratio there, restore it for Default/Region. Hysteresis
+  // so the intro pull-back resizes once, not per frame.
+  if (!_closePerf && dist < 12) { _closePerf = true; applyCloseRangePixelCap(true); }
+  else if (_closePerf && dist > 16) { _closePerf = false; applyCloseRangePixelCap(false); }
   for (const d of detailFadeMats) {
     const f = clamp((d.far - dist) / Math.max(1, d.far - d.near), 0, 1);
     d.mat.opacity = f;
+    // Fade-only materials are opaque at full strength (early-z,
+    // no transparent-pass blending/sorting); vertex-alpha drapes
+    // (hill/fields/ponds) stay transparent at every distance.
+    if (d.fade) d.mat.transparent = f < 0.995;
     const vis = f > 0.02;
     for (const mesh of d.meshes) mesh.visible = vis;
   }

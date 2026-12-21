@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { camera, renderer, controls } from '../core/three-setup.js';
+import { camera, renderer, controls, applyCloseRangePixelCap } from '../core/three-setup.js';
 import { state } from '../core/state.js';
 import { MAP_OFFSET_X, MAP_OFFSET_Z } from '../world/map.js';
 
@@ -43,7 +43,14 @@ export const DEFAULT_TARGET = new THREE.Vector3(0, 0.4, 0);
 // ground) by ~1 u; intro spline from this start re-verified
 // with real CatmullRomCurve3: max polar 77.2 deg (clamp 83),
 // min distance 5.72, min height 1.55.
-export const HARBOUR_POS = new THREE.Vector3(3.7, 1.55, -0.8);
+// ROUND 23: pulled back along the same sightline, dist 5.7 -> 6.6
+// (offset x1.16, polar unchanged). The dist-5.7 shot hung the live
+// check twice — foreground towers covered most of the frame in
+// many overlapping layers (fill-bound overdraw). 6.6 keeps both
+// shores + ICC/IFC dominant (~14% smaller, more frame margin at
+// 4:3) with ~26% less tower screen area; scenery.js/three-setup.js
+// carry the rest of the round-23 perf budget.
+export const HARBOUR_POS = new THREE.Vector3(4.56, 1.75, -1.05);
 export const HARBOUR_TGT = new THREE.Vector3(-1.65, 0.28, 0.78);
 // True top-down pose: camera directly above HK centre, polar angle 0,
 // distance 39.6 (target y 0.4). See goPreset('top').
@@ -439,6 +446,10 @@ export function snapToPreset(name) {
   camera.position.copy(framed.pos);
   controls.target.copy(framed.tgt);
   camera.lookAt(controls.target);
+  // Round 23: cap pixel ratio before the first close frame renders
+  // (frozen ?shot=hk must not render even one uncapped frame);
+  // updateScenery's distance hysteresis owns it from there.
+  applyCloseRangePixelCap(kind === 'hk' || kind === 'port' || kind === 'airport');
 }
 
 export function cancelTween() {
@@ -529,7 +540,7 @@ export function cancelTween() {
  * left armed to snap the camera later.
  */
 const INTRO_POS_POINTS = [
-  new THREE.Vector3(3.7, 1.55, -0.8), // low over the eastern harbour, diagonal WSW (round 22 HARBOUR_POS)
+  new THREE.Vector3(4.56, 1.75, -1.05), // low over the eastern harbour, diagonal WSW (round 23 HARBOUR_POS)
   new THREE.Vector3(8, 7, 10), // drift south, rise gently
   new THREE.Vector3(24, 55, 70), // pull back south-east, climbing
   REGION_CAM_POS.clone(), // the reveal: the whole region
