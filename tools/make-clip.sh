@@ -10,10 +10,14 @@
 # padded with duplicated frames and nothing is interpolated.
 #
 # Usage:
-#   # Continuous video from ?capture=<scene> (see tools/capture-README.md):
-#   tools/make-clip.sh <input.webm|mp4|mov> <output-basename> [options]
-#     e.g. tools/make-clip.sh ~/Downloads/typhoon-laser.webm assets/videos/laser
+#   # Deterministic capture from ?capture=<scene> (tools/capture-README.md):
+#   tools/make-clip.sh <input.mp4> <output-basename> [options]
+#     e.g. tools/make-clip.sh ~/Downloads/typhoon-laser.mp4 assets/videos/laser
 #          -> assets/videos/laser.mp4 (60 fps) + assets/videos/laser.gif (24 fps)
+#   # Frame-sequence archive fallback (WebCodecs unavailable in browser):
+#   tools/make-clip.sh <typhoon-<scene>-frames.zip> <output-basename> [options]
+#     manifest.json inside the zip carries fps/frames/size; frames are
+#     assembled at exactly that fps (60) with explicit timestamps.
 #
 #   # Frame sequence (legacy positional form, now gated):
 #   tools/make-clip.sh <frames-dir> <fps> <output-basename> [glob]
@@ -89,11 +93,59 @@ TMPDIR_CLIP="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_CLIP"' EXIT
 SRC_MP4="$TMPDIR_CLIP/source.mp4"
 
+# ---- frame-sequence archive (.zip from deterministic capture) ----
+if [ -n "$INPUT" ]; then
+  case "$(printf '%s' "$INPUT" | tr '[:upper:]' '[:lower:]')" in
+    *.zip)
+      [ -f "$INPUT" ] || die "no such input: $INPUT"
+      command -v python3 >/dev/null || die "python3 required to read frame archive $INPUT"
+      mkdir -p "$TMPDIR_CLIP/frames"
+      manifest_line="$(python3 - "$INPUT" "$TMPDIR_CLIP/frames" <<'PYEOF2'
+import json, sys, zipfile
+zpath, dest = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zpath) as z:
+    names = z.namelist()
+    if 'manifest.json' not in names:
+        sys.exit('archive has no manifest.json (not a deterministic capture archive?)')
+    m = json.loads(z.read('manifest.json'))
+    frames = sorted(n for n in names if n.startswith('frame-'))
+    if len(frames) != int(m['frames']):
+        sys.exit(f"manifest says {m['frames']} frames, archive holds {len(frames)}")
+    z.extractall(dest)
+print(m['fps'], m['frames'], m['width'], m['height'], m['frameExt'])
+PYEOF2
+)" || die "could not read frame archive $INPUT (see above)"
+      read -r FRAMES_FPS archive_frames archive_w archive_h archive_ext <<<"$manifest_line"
+      echo "make-clip: frame archive $INPUT: $archive_frames frames at ${FRAMES_FPS}fps ${archive_w}x${archive_h} .$archive_ext"
+      if [ "$EXPECT_1080" -eq 1 ] && { [ "$archive_w" != "1920" ] || [ "$archive_h" != "1080" ]; }; then
+        die "archive is ${archive_w}x${archive_h}, expected fixed capture size 1920x1080 (--expect-1920x1080)"
+      fi
+      FRAMES_DIR="$TMPDIR_CLIP/frames"
+      FRAMES_GLOB="frame-*.$archive_ext"
+      INPUT=""
+      ;;
+  esac
+fi
+
 # ---- obtain a continuous source MP4, enforcing fps/duration gates ----
 if [ -n "$FRAMES_DIR" ]; then
   awk -v f="$FRAMES_FPS" 'BEGIN { exit !(f >= 30) }' \
     || die "frames-dir fps $FRAMES_FPS < 30: that is a screenshot burst, not a video. Record continuously with ?capture=<scene> (tools/capture-README.md)."
   count="$(find "$FRAMES_DIR" -maxdepth 1 -name "$FRAMES_GLOB" | wc -l)"
+  if [ "$count" -eq 0 ] && [ "$FRAMES_GLOB" = "*.png" ]; then
+    for ext in webp jpg jpeg; do
+      count="$(find "$FRAMES_DIR" -maxdepth 1 -name "*.$ext" | wc -l)"
+      if [ "$count" -gt 0 ]; then FRAMES_GLOB="*.$ext"; break; fi
+    done
+  fi
+  if [ "$EXPECT_1080" -eq 1 ] && [ "$count" -gt 0 ]; then
+    first_frame="$(find "$FRAMES_DIR" -maxdepth 1 -name "$FRAMES_GLOB" | sort | head -n 1)"
+    fw="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$first_frame" | head -n 1)"
+    fh="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$first_frame" | head -n 1)"
+    if [ "$fw" != "1920" ] || [ "$fh" != "1080" ]; then
+      die "frames are ${fw:-?}x${fh:-?}, expected fixed capture size 1920x1080 (--expect-1920x1080)"
+    fi
+  fi
   awk -v c="$count" -v f="$FRAMES_FPS" 'BEGIN { exit !(c / f >= 6) }' \
     || die "frames-dir holds $count frames at ${FRAMES_FPS}fps = under 6s; need >= 6s of continuous frames"
   echo "make-clip: frames-dir $FRAMES_DIR: $count frames at ${FRAMES_FPS}fps"

@@ -1,92 +1,290 @@
-// ==================== CAPTURE MODE — CONTINUOUS CLIP RECORDING (round 16) ====================
-// Real continuous capture for README clips, replacing the old frame-burst
-// slideshow pipeline (laser-firing.mp4 was 3 frames at 1.5 fps,
-// typhoon-approach.mp4 was 8 frames at 3 fps — a PPT, not a video).
+// ==================== CAPTURE MODE — DETERMINISTIC OFFLINE CLIPS (round 18) ====================
+// Round 17 retrieval worked but the WebMs were PPT: ffprobe showed
+// 3-5 frames, rafFrames 6-11, because cloud-browser rAF throttling +
+// game auto-pause + wall-clock MediaRecorder/canvas.captureStream made
+// the clip timeline depend on how often the browser painted. Recording
+// the same way again is not a fix, so round 18 removes wall clock and
+// rAF from the timeline entirely:
+//
+//   * Fixed timestep: exactly 60 fps, captureSeconds 6-10 (default 8
+//     = 480 frames). For each frame capture.js explicitly steps the
+//     simulation/camera/effects by 1/60 s (game.js
+//     stepDeterministicFrame under a virtual performance.now() +
+//     seeded Math.random), renders, snapshots the canvas, and encodes
+//     that frame with explicit timestamp i/60 s. However long a frame
+//     takes to render/encode in real time, the clip is 480 frames at
+//     60 fps. Auto-pause/blur-abort are disabled in capture mode;
+//     losing focus/hiding the tab is noted and ignored.
+//   * Primary encoder: WebCodecs VideoEncoder H.264 (avc1, probed via
+//     isConfigSupported) + the small MP4 muxer below (no CDN, no
+//     vendored dependency; single video track, explicit stts/ctts).
+//     Downloads typhoon-<scene>.mp4, 1920x1080, 60 fps.
+//   * Robust fallback: if WebCodecs/H.264 is unavailable or encoding
+//     fails, the take automatically restarts as a deterministic
+//     frame-sequence archive typhoon-<scene>-frames.zip (WebP q0.85,
+//     JPEG if WebP encode is unsupported; frame-000000.webp ... plus
+//     manifest.json), which tools/make-clip.sh assembles at 60 fps.
+//     Force either path with &captureFormat=mp4|frames.
+//   * Fixed 1920x1080 landscape regardless of window shape (renderer
+//     pinned by enterCaptureViewport; portrait windows letterbox the
+//     preview only). Canvas only: HUD/overlays are DOM, never recorded.
+//   * Screenshot-verifiable DOM status line (#captureStatus, outside
+//     the canvas): status, scene, format, 1920x1080, fps, duration,
+//     frames rendered/encoded of total, error, filename + bytes, with
+//     a clickable download link after done (fallback if the
+//     auto-download was missed). Same data on window.__CAPTURE,
+//     console and document.title.
 //
 // Usage:  ?capture=cinematic|laser|repel|typhoon|daynight
-//         [&captureSeconds=6..10]   (default 8)
-//
+//         [&captureSeconds=6..10] [&captureFormat=mp4|frames]
 // main.js calls initCaptureMode() ONLY for a valid ?capture= value, so
-// normal play (and ?shot= / ?ocean= / ?test=repel) is unaffected.
-//
-// What gets recorded: canvas.captureStream(60) on the WebGL canvas only,
-// at a FIXED 1920x1080 landscape size regardless of the operator's
-// viewport (a portrait 886x1920 cloud-browser window previously produced
-// a portrait clip). main.js injects enter/exitCaptureViewport from
-// core/three-setup.js: renderer pinned to 1920x1080 at pixelRatio 1,
-// camera aspect 16:9, canvas CSS letterboxed to fit the window without
-// distorting the recorded bitmap; restored after done/error/abort.
-// The HUD, build buttons and overlays are DOM, not canvas, so they never
-// appear in the clip. A DOM status line (#captureStatus, outside the
-// canvas, so also never recorded) mirrors scene / 1920x1080 / duration /
-// rafFrames / error / download filename so a plain screenshot verifies
-// the take; after 'done' the filename in it is a clickable download link
-// (fallback if the auto-download was missed). Status also goes to
-// console, document.title and window.__CAPTURE.
-//
-// Scene setup contract (coordinator implements this in systems/game.js):
-//   window.__setupCaptureScene = async (sceneName) => { ... }
-//     Deterministically set camera / time-of-day / structures / storms for
-//     the named scene. May be sync or return a Promise. After it resolves
-//     it SHOULD also set  window.__CAPTURE_SCENE_READY = sceneName.
-//   — or — game.js may simply set window.__CAPTURE_SCENE_READY = sceneName
-//     itself once the scene is staged, without a setup function.
-// If neither hook exists, capture still starts the game and records the
-// fallback framing (see FALLBACK_PRESET) and says so in
-// window.__CAPTURE.hook === 'absent-fallback' plus .warning — it never
-// crashes and never silently pretends the scene was staged.
+// normal play is unchanged. Scene staging contract (game.js):
+// window.__setupCaptureScene(scene) stages camera/time/structures/
+// storms under the virtual clock and sets __CAPTURE_SCENE_READY.
 //
 // Operator API:
-//   window.__CAPTURE = { scene, status, startedAt, endedAt, blobUrl,
-//                        filename, error, warning, hook, mimeType,
-//                        durationMs, recordedMs, size, rafFrames,
-//                        focusLost, width, height, canvasWidth,
-//                        canvasHeight, pixelRatio, aspect,
-//                        trackWidth, trackHeight }
-//                        (width/height are the fixed 1920x1080 target;
-//                        canvas*/track* are what was actually recorded)
-//     status: 'starting' | 'waiting-hook' | 'recording' | 'done' | 'error'
-//   window.__CAPTURE_START()  (re)start: restarts game, re-runs the scene
-//                             hook, records again. No-op while recording.
-//   window.__CAPTURE_STOP()   stop early and finalise the download.
-// On completion the WebM auto-downloads as typhoon-<scene>.webm and
-// window.__CAPTURE.status becomes 'done' with .blobUrl set, so a browser
-// operator can just wait for status === 'done'.
-//
-// FOCUS REQUIREMENT: the game auto-pauses on window blur / tab hide
-// (systems/game.js), which would freeze the clip into exactly the kind of
-// slideshow this pipeline exists to prevent. Keep the tab focused and
-// visible for the whole recording. If focus/visibility is lost mid-record
-// this module aborts with an explicit error instead of emitting a frozen
-// clip; refocus and call window.__CAPTURE_START() to retry.
+//   window.__CAPTURE = { scene, status, format, codec, fps, seconds,
+//     totalFrames, framesRendered, framesEncoded, width, height,
+//     canvasWidth, canvasHeight, filename, size, blobUrl, error,
+//     warning, hook, focusEvents, wallMs, ... }
+//     status: 'starting'|'waiting-texture'|'staging'|'recording'|
+//             'finalising'|'done'|'error'
+//   window.__CAPTURE_START()  (re)start a take. No-op while recording.
+//   window.__CAPTURE_STOP()   stop early: finalises if >= 6 s of frames
+//                             exist, otherwise discards with an error.
+// A take may take minutes of real time in a slow/cloud browser (480
+// frames rendered + encoded one by one) — that is expected; watch
+// framesRendered climb to totalFrames, then status 'done'.
 
 export const CAPTURE_SCENES = ['cinematic', 'laser', 'repel', 'typhoon', 'daynight'];
 export const CAPTURE_WIDTH = 1920;
 export const CAPTURE_HEIGHT = 1080;
+export const CAPTURE_FPS = 60;
 
 const DEFAULT_SECONDS = 8;
 const MIN_SECONDS = 6;
 const MAX_SECONDS = 10;
-const HOOK_WAIT_MS = 2000;   // grace period for a hook/ready flag to appear
-const READY_WAIT_MS = 5000;  // after calling the hook, wait for the ready flag
-const FOCUS_WAIT_MS = 5000;  // grace period to gain focus before recording
-const WARMUP_MS = 750;       // let textures/first frames settle, avoid black head
-const MIME_CANDIDATES = [
-  'video/webm;codecs=vp9',
-  'video/webm;codecs=vp8',
-  'video/webm',
-  '', // let the browser pick its default
-];
-// Framing used only when game.js provides no scene hook at all.
+const HOOK_WAIT_MS = 2000;
+const READY_WAIT_MS = 5000;
+const TEXTURE_WAIT_MS = 20000;
 const FALLBACK_PRESET = {
-  cinematic: 'hk',
-  laser: 'default',
-  repel: 'default',
-  typhoon: 'default',
-  daynight: 'default',
+  cinematic: 'hk', laser: 'default', repel: 'default',
+  typhoon: 'default', daynight: 'default',
+};
+const H264_CODECS = ['avc1.64002A', 'avc1.640028', 'avc1.4D402A', 'avc1.42002A'];
+
+// ==================== pure helpers (unit-tested in node) ====================
+
+/** Explicit presentation timestamp (microseconds) for frame i. This —
+ *  not the wall clock — is what the encoder/muxer stamp on the frame,
+ *  so slow rendering cannot stretch or collapse the timeline. */
+export function frameTimestampUs(frameIndex, fps = CAPTURE_FPS) {
+  return Math.round(frameIndex * 1_000_000 / fps);
+}
+
+/** The deterministic frame loop: step, encode with explicit timestamp,
+ *  yield, repeat — exactly totalFrames times however slow step/encode
+ *  are in real time. Returns frames rendered. */
+export async function runDeterministicFrames({
+  totalFrames, fps = CAPTURE_FPS, step, encode, yieldControl, shouldStop,
+}) {
+  let rendered = 0;
+  for (let i = 0; i < totalFrames; i++) {
+    if (shouldStop?.()) break;
+    step(i);
+    rendered += 1;
+    await encode(i, frameTimestampUs(i, fps));
+    await yieldControl();
+  }
+  return rendered;
+}
+
+// ---- CRC32 (for the ZIP frame archive) ----
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+export function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Stored (uncompressed) ZIP as Blob parts: frame blobs are referenced,
+ *  not copied, so a 480-frame archive does not double its memory.
+ *  entries: [{ name, data: Blob|Uint8Array, crc, size }] */
+export function buildZipParts(entries) {
+  const enc = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1; // fixed: deterministic
+  for (const e of entries) {
+    const name = enc.encode(e.name);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);          // version needed
+    local.setUint16(6, 0x0800, true);      // UTF-8 names
+    local.setUint16(8, 0, true);           // stored
+    local.setUint16(10, 0, true);          // time
+    local.setUint16(12, dosDate, true);
+    local.setUint32(14, e.crc, true);
+    local.setUint32(18, e.size, true);
+    local.setUint32(22, e.size, true);
+    local.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(local.buffer), name, e.data);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint16(10, 0, true);
+    cen.setUint16(12, 0, true);
+    cen.setUint16(14, dosDate, true);
+    cen.setUint32(16, e.crc, true);
+    cen.setUint32(20, e.size, true);
+    cen.setUint32(24, e.size, true);
+    cen.setUint16(28, name.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), name);
+    offset += 30 + name.length + e.size;
+  }
+  const centralSize = central.reduce((s, p) => s + p.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, entries.length, true);
+  end.setUint16(10, entries.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  return [...parts, ...central, new Uint8Array(end.buffer)];
+}
+
+// ---- minimal MP4 muxer for WebCodecs H.264 (avc format) ----
+// Single video track, one chunk, constant frame duration, explicit
+// composition offsets (ctts) if the encoder emits B-frames. Layout:
+// ftyp | mdat (all samples) | moov. Timescale 60000 (1000/frame @60).
+function box(type, ...payloads) {
+  const size = 8 + payloads.reduce((s, p) => s + p.length, 0);
+  const head = new DataView(new ArrayBuffer(8));
+  head.setUint32(0, size);
+  for (let i = 0; i < 4; i++) head.setUint8(4 + i, type.charCodeAt(i));
+  return [new Uint8Array(head.buffer), ...payloads];
+}
+function u32(...vals) {
+  const v = new DataView(new ArrayBuffer(4 * vals.length));
+  vals.forEach((n, i) => v.setUint32(i * 4, n >>> 0));
+  return new Uint8Array(v.buffer);
+}
+function u16(...vals) {
+  const v = new DataView(new ArrayBuffer(2 * vals.length));
+  vals.forEach((n, i) => v.setUint16(i * 2, n & 0xffff));
+  return new Uint8Array(v.buffer);
+}
+const MATRIX = u32(0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000);
+
+export class Mp4Muxer {
+  constructor({ width, height, fps = CAPTURE_FPS }) {
+    this.width = width;
+    this.height = height;
+    this.fps = fps;
+    this.timescale = fps * 1000;
+    this.samples = []; // { data:Uint8Array, key, timestampUs }
+    this.avcC = null;  // decoderConfig.description from the encoder
+  }
+  addSample(data, { key = false, timestampUs = 0 } = {}) {
+    this.samples.push({ data, key, timestampUs });
+  }
+  /** Returns Blob parts for the finished MP4. */
+  finalize() {
+    if (!this.samples.length) throw new Error('MP4 muxer: no samples');
+    if (!this.avcC) throw new Error('MP4 muxer: encoder gave no avcC decoder config');
+    const n = this.samples.length;
+    const delta = 1000; // timescale units per frame
+    const duration = n * delta;
+    const ftyp = box('ftyp', u32(0x69736f6d, 512, 0x69736f6d, 0x69736f32, 0x61766331, 0x6d703431)); // isom iso2 avc1 mp41
+    const ftypSize = ftyp.reduce((s, p) => s + p.length, 0);
+    const mdatDataSize = this.samples.reduce((s, x) => s + x.data.length, 0);
+    const chunkOffset = ftypSize + 8; // mdat header
+    const mdat = box('mdat', ...this.samples.map((s) => s.data));
+
+    // Composition offsets (presentation - decode), in timescale units.
+    const offsets = this.samples.map((s, i) =>
+      Math.round(s.timestampUs * this.timescale / 1_000_000) - i * delta);
+    const hasCtts = offsets.some((o) => o !== 0);
+    const firstPts = Math.round(this.samples[0].timestampUs * this.timescale / 1_000_000);
+
+    const mvhd = box('mvhd', u32(0, 0, 0, this.timescale, duration, 0x00010000),
+      u16(0x0100, 0), u32(0, 0), MATRIX, u32(0, 0, 0, 0, 0, 0, 2));
+    const tkhd = box('tkhd', u32(0x00000007, 0, 0, 1, 0, duration),
+      u32(0, 0), u16(0, 0, 0, 0), MATRIX,
+      u32(this.width << 16, this.height << 16));
+    const elst = hasCtts && firstPts > 0
+      ? box('edts', ...box('elst', u32(0, 1, duration, firstPts), u16(1, 0)))
+      : [];
+    const mdhd = box('mdhd', u32(0, 0, 0, this.timescale, duration), u16(0x55c4, 0));
+    const hdlr = box('hdlr', u32(0, 0, 0x76696465, 0, 0, 0), // 'vide'
+      new TextEncoder().encode('VideoHandler\0'));
+    const vmhd = box('vmhd', u32(1), u16(0, 0, 0, 0));
+    const dinf = box('dinf', ...box('dref', u32(0, 1), ...box('url ', u32(1))));
+    const avc1 = box('avc1', new Uint8Array(6), u16(1), u16(0, 0),
+      u32(0, 0, 0), u16(this.width, this.height),
+      u32(0x00480000, 0x00480000, 0), u16(1), new Uint8Array(32),
+      u16(0x0018), u16(0xffff), ...box('avcC', this.avcC));
+    const stsd = box('stsd', u32(0, 1), ...avc1);
+    const stts = box('stts', u32(0, 1, n, delta));
+    let ctts = [];
+    if (hasCtts) {
+      const runs = [];
+      for (const o of offsets) {
+        if (runs.length && runs[runs.length - 1][1] === o) runs[runs.length - 1][0]++;
+        else runs.push([1, o]);
+      }
+      ctts = box('ctts', u32(0x01000000, runs.length), ...runs.map(([c, o]) => u32(c, o)));
+    }
+    const keyIdx = this.samples.map((s, i) => (s.key ? i + 1 : 0)).filter(Boolean);
+    const stss = keyIdx.length && keyIdx.length < n
+      ? box('stss', u32(0, keyIdx.length), u32(...keyIdx)) : [];
+    const stsc = box('stsc', u32(0, 1, 1, n, 1));
+    const stsz = box('stsz', u32(0, 0, n), u32(...this.samples.map((s) => s.data.length)));
+    const stco = box('stco', u32(0, 1, chunkOffset));
+    const stbl = box('stbl', ...stsd, ...stts, ...ctts, ...stss, ...stsc, ...stsz, ...stco);
+    const minf = box('minf', ...vmhd, ...dinf, ...stbl);
+    const mdia = box('mdia', ...mdhd, ...hdlr, ...minf);
+    const trak = box('trak', ...tkhd, ...elst, ...mdia);
+    const moov = box('moov', ...mvhd, ...trak);
+    void mdatDataSize;
+    return [...ftyp, ...mdat, ...moov];
+  }
+}
+
+// Internals exported for the node synthetic tests (slow-render
+// timestamps, muxer remux, zip round-trip). Not used by the game.
+export const __captureInternals = {
+  frameTimestampUs, runDeterministicFrames, crc32, buildZipParts, Mp4Muxer,
 };
 
+// ==================== browser capture mode ====================
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// MessageChannel yield: not subject to background-tab timer throttling,
+// so the frame loop keeps stepping even if the tab is hidden/occluded.
+const yieldControl = (() => {
+  if (typeof MessageChannel === 'undefined') return () => sleep(0);
+  const channel = new MessageChannel();
+  let resolveFn = null;
+  channel.port1.onmessage = () => { const r = resolveFn; resolveFn = null; r?.(); };
+  return () => new Promise((resolve) => {
+    resolveFn = resolve;
+    channel.port2.postMessage(0);
+  });
+})();
 
 async function waitFor(predicate, timeoutMs, pollMs = 100) {
   const deadline = Date.now() + timeoutMs;
@@ -97,10 +295,23 @@ async function waitFor(predicate, timeoutMs, pollMs = 100) {
   return predicate();
 }
 
-function pickMimeType() {
-  if (typeof MediaRecorder === 'undefined') return null;
-  for (const mime of MIME_CANDIDATES) {
-    if (mime === '' || MediaRecorder.isTypeSupported(mime)) return mime;
+async function probeH264Encoder(width, height) {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
+  for (const codec of H264_CODECS) {
+    for (const hardwareAcceleration of ['prefer-hardware', 'prefer-software', undefined]) {
+      const config = {
+        codec, width, height,
+        bitrate: 16_000_000,
+        framerate: CAPTURE_FPS,
+        latencyMode: 'realtime', // no B-frame delay; timestamps stay explicit
+        avc: { format: 'avc' },
+        ...(hardwareAcceleration ? { hardwareAcceleration } : {}),
+      };
+      try {
+        const support = await VideoEncoder.isConfigSupported(config);
+        if (support?.supported) return support.config || config;
+      } catch { /* try next candidate */ }
+    }
   }
   return null;
 }
@@ -108,6 +319,7 @@ function pickMimeType() {
 export function initCaptureMode({
   scene, startGame, snapToPreset, testRepel = false,
   enterCaptureViewport, exitCaptureViewport,
+  beginDeterministicCapture, stepDeterministicFrame, endDeterministicCapture,
 } = {}) {
   if (!CAPTURE_SCENES.includes(scene)) return false;
 
@@ -116,47 +328,42 @@ export function initCaptureMode({
   const seconds = Number.isFinite(requested) && requested > 0
     ? Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, requested))
     : DEFAULT_SECONDS;
+  const totalFrames = Math.round(seconds * CAPTURE_FPS);
+  const forcedFormat = ['mp4', 'frames'].includes(params.get('captureFormat'))
+    ? params.get('captureFormat') : null;
 
   const capture = {
     scene,
     status: 'starting',
-    startedAt: null,
-    endedAt: null,
-    blobUrl: null,
-    filename: `typhoon-${scene}.webm`,
-    error: null,
-    warning: null,
-    hook: 'pending',
-    mimeType: null,
-    durationMs: seconds * 1000, // planned take length
-    recordedMs: null,           // actual recorder run time, set on finalise
-    size: null,
-    rafFrames: 0,
-    focusLost: false,
+    format: null,          // 'mp4' | 'frames-zip'
+    codec: null,
+    fps: CAPTURE_FPS,
+    seconds,
+    totalFrames,
+    framesRendered: 0,
+    framesEncoded: 0,
     width: CAPTURE_WIDTH,
     height: CAPTURE_HEIGHT,
     canvasWidth: null,
     canvasHeight: null,
     pixelRatio: null,
-    aspect: CAPTURE_WIDTH / CAPTURE_HEIGHT,
-    trackWidth: null,
-    trackHeight: null,
+    filename: `typhoon-${scene}.mp4`,
+    size: null,
+    blobUrl: null,
+    error: null,
+    warning: null,
+    hook: 'pending',
+    focusEvents: 0,        // blur/hide during take (ignored, not fatal)
+    startedAt: null,       // real wall ms (operator info only)
+    wallMs: null,          // real time the take took to render+encode
+    durationMs: seconds * 1000, // clip duration (frames / fps)
   };
   window.__CAPTURE = capture;
 
-  let recorder = null;
-  let chunks = [];
-  let stopTimer = null;
-  let rafId = null;
-  let runToken = 0; // invalidates stale async runs when restarted
+  let running = false;
+  let stopRequested = false;
 
   // ---- visible DOM status line (outside canvas: never recorded) ----
-  // Screenshot-verifiable proof of the take: an operator (or a browser
-  // task that cannot read window.__CAPTURE or find the download) can
-  // read scene, fixed size, duration, rAF frames, error and filename
-  // straight off the page. After 'done' the filename is a real download
-  // link to the blob, so the file is retrievable even if the
-  // auto-download was blocked or landed somewhere unexpected.
   let statusEl = document.getElementById('captureStatus');
   if (!statusEl) {
     statusEl = document.createElement('div');
@@ -164,7 +371,6 @@ export function initCaptureMode({
     document.body.appendChild(statusEl);
   }
   statusEl.setAttribute('role', 'status');
-  // Inline styles: visibility must not depend on style.css/index.html.
   statusEl.style.cssText = [
     'position:fixed', 'top:8px', 'left:50%', 'transform:translateX(-50%)',
     'z-index:9999', 'max-width:96vw', 'box-sizing:border-box',
@@ -176,17 +382,15 @@ export function initCaptureMode({
   ].join(';');
 
   function renderStatusLine() {
-    const duration = capture.recordedMs != null
-      ? `${(capture.recordedMs / 1000).toFixed(2)}s`
-      : (capture.status === 'recording' && capture.startedAt
-        ? `${((Date.now() - capture.startedAt) / 1000).toFixed(2)}s/${seconds}s`
-        : `${seconds}s planned`);
     const parts = [
       `CAPTURE ${capture.status}`,
       `scene=${scene}`,
+      `format=${capture.format || 'pending'}`,
       `size=${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}`,
-      `duration=${duration}`,
-      `rafFrames=${capture.rafFrames}`,
+      `fps=${CAPTURE_FPS}`,
+      `duration=${seconds}s`,
+      `frames=${capture.framesRendered}/${totalFrames}`,
+      `encoded=${capture.framesEncoded}`,
       `error=${capture.error || 'none'}`,
     ];
     statusEl.textContent = '';
@@ -208,323 +412,338 @@ export function initCaptureMode({
       statusEl.appendChild(document.createElement('br'));
       statusEl.appendChild(document.createTextNode(`warning=${capture.warning}`));
     }
-    statusEl.style.color = capture.status === 'error' ? '#ff8a80' : '#b9f6ca';
-    statusEl.style.borderColor = capture.status === 'error'
+    const isError = capture.status === 'error';
+    statusEl.style.color = isError ? '#ff8a80' : '#b9f6ca';
+    statusEl.style.borderColor = isError
       ? 'rgba(255,82,82,0.85)' : 'rgba(105,240,174,0.7)';
   }
 
-  let statusTimer = null;
   function setStatus(status, detail = '') {
     capture.status = status;
-    document.title = `[capture:${scene} ${status}] Typhoon Tycoon 3D`;
+    document.title = `[capture:${scene} ${status} ${capture.framesRendered}/${totalFrames}] Typhoon Tycoon 3D`;
     console.info(`[capture] ${scene}: ${status}${detail ? ` — ${detail}` : ''}`);
     renderStatusLine();
-    // Keep rafFrames/duration fresh on the status line while recording,
-    // so even a mid-take screenshot is accurate (2 Hz DOM text, cheap).
-    if (status === 'recording' && !statusTimer) {
-      statusTimer = setInterval(renderStatusLine, 500);
-    } else if (status !== 'recording' && statusTimer) {
-      clearInterval(statusTimer);
-      statusTimer = null;
-    }
   }
 
-  // ---- fixed landscape viewport enter/exit ----
-  let viewportActive = false;
-  function enterViewport() {
-    if (typeof enterCaptureViewport !== 'function'
-        || typeof exitCaptureViewport !== 'function') {
-      // Refuse rather than silently record whatever shape the window is.
-      throw new Error(
-        'capture viewport hooks missing: main.js must pass ' +
-        'enterCaptureViewport/exitCaptureViewport from core/three-setup.js ' +
-        `so recording is fixed at ${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}.`);
+  // Focus/visibility loss no longer aborts or freezes the take:
+  // deterministic stepping ignores the wall clock and auto-pause is
+  // disabled in capture mode. It is counted for operator visibility.
+  const noteFocusEvent = (kind) => {
+    if (!running) return;
+    capture.focusEvents += 1;
+    if (capture.focusEvents === 1) {
+      capture.warning =
+        `${kind} during capture — ignored: deterministic fixed-step ` +
+        'capture continues without rAF/focus (round 18).';
+      console.warn(`[capture] ${scene}: ${capture.warning}`);
+      renderStatusLine();
     }
-    const info = enterCaptureViewport(CAPTURE_WIDTH, CAPTURE_HEIGHT) || {};
-    viewportActive = true;
-    capture.canvasWidth = info.canvasWidth ?? null;
-    capture.canvasHeight = info.canvasHeight ?? null;
-    capture.pixelRatio = info.pixelRatio ?? null;
-    capture.aspect = info.aspect ?? (CAPTURE_WIDTH / CAPTURE_HEIGHT);
-    return info;
-  }
-  function exitViewport() {
-    if (!viewportActive) return;
-    viewportActive = false;
-    try { exitCaptureViewport?.(); } catch { /* restore is best-effort */ }
-  }
-
-  function fail(message) {
-    capture.error = message;
-    exitViewport(); // never leave the game pinned at capture size
-    setStatus('error', message);
-    console.error(`[capture] ${scene}: ERROR — ${message}`);
-  }
+  };
+  window.addEventListener('blur', () => noteFocusEvent('window blur'));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) noteFocusEvent('tab hidden');
+  });
 
   function gameCanvas() {
-    // three-setup.js prepends the WebGL canvas to <body>; the only other
-    // canvas (#radarCanvas) lives inside the HUD, so body > canvas is it.
     return document.querySelector('body > canvas');
   }
 
-  // Abort rather than record a frozen (auto-paused) slideshow.
-  function onFocusLost(kind) {
-    if (capture.status !== 'recording') return;
-    capture.focusLost = true;
-    capture.warning =
-      `${kind} during recording: the game auto-pauses when unfocused/hidden, ` +
-      'so this take would be frozen frames. Keep the tab focused and visible, ' +
-      'then call window.__CAPTURE_START() to retry.';
-    console.warn(`[capture] ${scene}: ${capture.warning}`);
-    discardTake(capture.warning);
-  }
-  window.addEventListener('blur', () => onFocusLost('window blur'));
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) onFocusLost('tab hidden');
-  });
-
-  function discardTake(reason) {
-    runToken += 1;
-    if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.ondataavailable = null;
-      recorder.onstop = null;
-      try { recorder.stop(); } catch { /* already stopping */ }
-    }
-    recorder = null;
-    chunks = [];
-    fail(reason);
-  }
-
-  async function stageScene(token) {
-    // Preferred path: coordinator's deterministic setup hook in game.js.
+  async function stageScene() {
     if (typeof window.__setupCaptureScene === 'function') {
       capture.hook = 'setupCaptureScene';
       await window.__setupCaptureScene(scene);
-      if (token !== runToken) return false;
       if (window.__CAPTURE_SCENE_READY !== scene) {
-        // Hook ran but has not (yet) flagged ready: give async staging a
-        // bounded chance, then record anyway — the hook was awaited, so
-        // the scene is as staged as it is going to get.
         const ready = await waitFor(
           () => window.__CAPTURE_SCENE_READY === scene, READY_WAIT_MS);
         if (!ready) {
           capture.warning =
             '__setupCaptureScene ran but never set ' +
             `window.__CAPTURE_SCENE_READY === '${scene}'; recording anyway.`;
-          console.warn(`[capture] ${scene}: ${capture.warning}`);
         }
       }
-      return token === runToken;
+      return;
     }
-
     if (window.__CAPTURE_SCENE_READY === scene) {
       capture.hook = 'scene-ready-flag';
-      return true;
+      return;
     }
-
-    // Neither hook present yet: brief grace period in case game.js
-    // registers it after main.js runs, then fall back loudly.
-    setStatus('waiting-hook', 'waiting for window.__setupCaptureScene / __CAPTURE_SCENE_READY');
     const appeared = await waitFor(
       () => typeof window.__setupCaptureScene === 'function'
         || window.__CAPTURE_SCENE_READY === scene,
       HOOK_WAIT_MS);
-    if (token !== runToken) return false;
-    if (appeared) return stageScene(token);
-
+    if (appeared) return stageScene();
     capture.hook = 'absent-fallback';
     capture.warning =
-      'No window.__setupCaptureScene hook and no ' +
-      `window.__CAPTURE_SCENE_READY === '${scene}' from game.js; recording ` +
-      'the unstaged fallback framing instead. Implement the hook in ' +
-      'systems/game.js for a deterministic scene.';
-    console.warn(`[capture] ${scene}: ${capture.warning}`);
+      'No window.__setupCaptureScene hook from game.js; recording the ' +
+      'unstaged fallback framing instead.';
     try { snapToPreset?.(FALLBACK_PRESET[scene]); } catch { /* framing only */ }
-    return true;
   }
 
-  function finalise() {
-    if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-    const blob = new Blob(chunks, { type: capture.mimeType || 'video/webm' });
-    chunks = [];
-    recorder = null;
-    capture.endedAt = Date.now();
-    capture.recordedMs = capture.startedAt ? capture.endedAt - capture.startedAt : null;
-    capture.size = blob.size;
-    if (capture.blobUrl) URL.revokeObjectURL(capture.blobUrl);
-    capture.blobUrl = URL.createObjectURL(blob);
-    if (blob.size === 0) {
-      fail('MediaRecorder produced an empty file (0 bytes).');
-      return;
+  async function waitForTexture() {
+    // Let the satellite texture land before frame 0 so it does not pop
+    // in mid-clip. Bounded: a failed/slow texture never blocks the take.
+    setStatus('waiting-texture', 'waiting for satellite texture (max 20 s)');
+    const settled = await waitFor(
+      () => window.__TEXSTATUS && window.__TEXSTATUS.state !== 'loading',
+      TEXTURE_WAIT_MS, 250);
+    if (!settled) {
+      capture.warning = 'satellite texture still loading after 20 s; capturing anyway.';
+      console.warn(`[capture] ${scene}: ${capture.warning}`);
     }
-    // Blob is sealed: restore normal window-sized rendering BEFORE the
-    // status line/download, so the 'done' screenshot shows the game at
-    // its normal shape with the verifiable status line on top.
-    exitViewport();
-    setStatus('done', `${capture.filename}, ${blob.size} bytes, ` +
-      `${capture.rafFrames} rAF frames in ${seconds}s, ` +
-      `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}`);
-    const a = document.createElement('a');
-    a.href = capture.blobUrl;
-    a.download = capture.filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  }
+
+  // One full take in the given format. Throws on failure; the caller
+  // falls back from mp4 to the frame archive and restages from scratch.
+  async function runAttempt(format, { waitTexture }) {
+    if (typeof beginDeterministicCapture !== 'function'
+        || typeof stepDeterministicFrame !== 'function'
+        || typeof endDeterministicCapture !== 'function') {
+      throw new Error('deterministic capture hooks missing: main.js must pass ' +
+        'begin/step/endDeterministicCapture from systems/game.js.');
+    }
+    if (typeof enterCaptureViewport !== 'function'
+        || typeof exitCaptureViewport !== 'function') {
+      throw new Error('capture viewport hooks missing: main.js must pass ' +
+        'enterCaptureViewport/exitCaptureViewport from core/three-setup.js.');
+    }
+    capture.format = format === 'mp4' ? 'mp4' : 'frames-zip';
+    capture.codec = null;
+    capture.framesRendered = 0;
+    capture.framesEncoded = 0;
+    capture.filename = format === 'mp4'
+      ? `typhoon-${scene}.mp4` : `typhoon-${scene}-frames.zip`;
+
+    const info = enterCaptureViewport(CAPTURE_WIDTH, CAPTURE_HEIGHT) || {};
+    capture.canvasWidth = info.canvasWidth ?? null;
+    capture.canvasHeight = info.canvasHeight ?? null;
+    capture.pixelRatio = info.pixelRatio ?? null;
+    try {
+      startGame({ testRepel: testRepel || scene === 'repel' });
+      if (waitTexture) await waitForTexture();
+      // Fresh start after any texture wait, then virtual time + seeded
+      // RNG, prime (anchor subsystems, place defaults), then stage.
+      startGame({ testRepel: testRepel || scene === 'repel' });
+      beginDeterministicCapture(scene);
+      try {
+        for (let i = 0; i < 3; i++) stepDeterministicFrame(1 / CAPTURE_FPS, -1);
+        setStatus('staging', `staging ${scene} under virtual clock`);
+        await stageScene();
+
+        const canvas = gameCanvas();
+        if (!canvas) throw new Error('WebGL canvas not found.');
+        if (canvas.width !== CAPTURE_WIDTH || canvas.height !== CAPTURE_HEIGHT) {
+          throw new Error(`canvas is ${canvas.width}×${canvas.height}, expected fixed ` +
+            `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}; refusing to capture a wrong-shaped clip.`);
+        }
+        capture.canvasWidth = canvas.width;
+        capture.canvasHeight = canvas.height;
+        // Synchronous snapshot target: drawImage right after render,
+        // before compositing can clear the WebGL drawing buffer.
+        const snap = document.createElement('canvas');
+        snap.width = CAPTURE_WIDTH;
+        snap.height = CAPTURE_HEIGHT;
+        const snapCtx = snap.getContext('2d', { alpha: false });
+
+        let encoder = null;
+        let muxer = null;
+        let encoderError = null;
+        const frameEntries = [];
+        let frameExt = null;
+
+        if (format === 'mp4') {
+          const config = await probeH264Encoder(CAPTURE_WIDTH, CAPTURE_HEIGHT);
+          if (!config) {
+            throw new Error('WebCodecs H.264 encoding unavailable in this browser ' +
+              '(VideoEncoder/VideoFrame missing or no avc1 config supported).');
+          }
+          capture.codec = config.codec;
+          muxer = new Mp4Muxer({ width: CAPTURE_WIDTH, height: CAPTURE_HEIGHT, fps: CAPTURE_FPS });
+          encoder = new VideoEncoder({
+            output: (chunk, metadata) => {
+              const desc = metadata?.decoderConfig?.description;
+              if (desc && !muxer.avcC) {
+                muxer.avcC = desc instanceof Uint8Array ? desc : new Uint8Array(desc);
+              }
+              const data = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(data);
+              muxer.addSample(data, {
+                key: chunk.type === 'key',
+                timestampUs: chunk.timestamp,
+              });
+              capture.framesEncoded += 1;
+            },
+            error: (e) => { encoderError = e; },
+          });
+          encoder.configure(config);
+        }
+
+        setStatus('recording',
+          `${totalFrames} frames at ${CAPTURE_FPS} fps fixed-step, ` +
+          `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}, format=${capture.format}` +
+          `${capture.codec ? ` codec=${capture.codec}` : ''}; ` +
+          'real time may take minutes — watch frames climb.');
+        const rendered = await runDeterministicFrames({
+          totalFrames,
+          fps: CAPTURE_FPS,
+          shouldStop: () => stopRequested,
+          step: (i) => {
+            stepDeterministicFrame(1 / CAPTURE_FPS, i);
+            snapCtx.drawImage(canvas, 0, 0);
+            capture.framesRendered = i + 1;
+            if (i % 5 === 0 || i === totalFrames - 1) renderStatusLine();
+          },
+          encode: async (i, timestampUs) => {
+            if (encoderError) throw new Error(`VideoEncoder error: ${encoderError.message || encoderError}`);
+            if (format === 'mp4') {
+              const frame = new VideoFrame(snap, {
+                timestamp: timestampUs,
+                duration: Math.round(1_000_000 / CAPTURE_FPS),
+              });
+              try {
+                encoder.encode(frame, { keyFrame: i % CAPTURE_FPS === 0 });
+              } finally {
+                frame.close();
+              }
+              // Backpressure: never queue unbounded 1080p frames.
+              while (encoder.encodeQueueSize > 10 && !encoderError) {
+                await Promise.race([
+                  new Promise((r) => encoder.addEventListener('dequeue', r, { once: true })),
+                  sleep(250),
+                ]);
+              }
+              if (encoderError) throw new Error(`VideoEncoder error: ${encoderError.message || encoderError}`);
+            } else {
+              if (!frameExt) {
+                const probe = await new Promise((r) => snap.toBlob(r, 'image/webp', 0.85));
+                frameExt = probe && probe.type === 'image/webp' ? 'webp' : 'jpg';
+                if (frameExt === 'webp' && probe) {
+                  const bytes = new Uint8Array(await probe.arrayBuffer());
+                  frameEntries.push({
+                    name: `frame-${String(i).padStart(6, '0')}.webp`,
+                    data: probe, crc: crc32(bytes), size: probe.size,
+                  });
+                  capture.framesEncoded += 1;
+                  return;
+                }
+              }
+              const blob = await new Promise((r) => snap.toBlob(
+                r, frameExt === 'webp' ? 'image/webp' : 'image/jpeg', 0.85));
+              if (!blob) throw new Error(`canvas.toBlob failed at frame ${i}`);
+              const bytes = new Uint8Array(await blob.arrayBuffer());
+              frameEntries.push({
+                name: `frame-${String(i).padStart(6, '0')}.${frameExt}`,
+                data: blob, crc: crc32(bytes), size: blob.size,
+              });
+              capture.framesEncoded += 1;
+            }
+          },
+          yieldControl,
+        });
+
+        if (stopRequested && rendered < MIN_SECONDS * CAPTURE_FPS) {
+          const err = new Error(`stopped early at ${rendered}/${totalFrames} frames ` +
+            `(< ${MIN_SECONDS} s); take discarded.`);
+          err.stopped = true;
+          throw err;
+        }
+        setStatus('finalising', `${rendered} frames rendered`);
+        capture.durationMs = Math.round(rendered * 1000 / CAPTURE_FPS);
+
+        if (format === 'mp4') {
+          await encoder.flush();
+          encoder.close();
+          if (encoderError) throw new Error(`VideoEncoder error: ${encoderError.message || encoderError}`);
+          if (capture.framesEncoded !== rendered) {
+            throw new Error(`encoder produced ${capture.framesEncoded} chunks for ` +
+              `${rendered} frames; refusing an incomplete clip.`);
+          }
+          return new Blob(muxer.finalize(), { type: 'video/mp4' });
+        }
+        const manifest = {
+          scene, fps: CAPTURE_FPS, frames: rendered,
+          width: CAPTURE_WIDTH, height: CAPTURE_HEIGHT,
+          seconds: rendered / CAPTURE_FPS, frameExt,
+          generator: 'typhoon-tycoon-3d deterministic capture (round 18)',
+          assemble: `tools/make-clip.sh typhoon-${scene}-frames.zip assets/videos/${scene} --expect-1920x1080 --contact-sheet`,
+        };
+        const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
+        const entries = [
+          { name: 'manifest.json', data: manifestBytes, crc: crc32(manifestBytes), size: manifestBytes.length },
+          ...frameEntries,
+        ];
+        return new Blob(buildZipParts(entries), { type: 'application/zip' });
+      } finally {
+        endDeterministicCapture();
+      }
+    } finally {
+      try { exitCaptureViewport(); } catch { /* restore is best-effort */ }
+    }
   }
 
   async function start() {
-    if (capture.status === 'recording' || capture.status === 'starting'
-        || capture.status === 'waiting-hook') {
-      if (capture.status === 'recording') return capture;
-      // A start is already in flight (the autostart); don't double-run.
-      if (runToken > 0) return capture;
-    }
-    const token = ++runToken;
+    if (running) return capture;
+    running = true;
+    stopRequested = false;
     capture.error = null;
     capture.warning = null;
-    capture.focusLost = false;
-    capture.rafFrames = 0;
-    capture.blobUrl = null;
+    capture.focusEvents = 0;
     capture.size = null;
-    capture.recordedMs = null;
-    capture.trackWidth = null;
-    capture.trackHeight = null;
+    capture.wallMs = null;
+    capture.startedAt = Date.now();
+    if (capture.blobUrl) { URL.revokeObjectURL(capture.blobUrl); capture.blobUrl = null; }
     setStatus('starting');
 
-    // Pin the fixed 1920x1080 landscape geometry BEFORE starting/staging
-    // so scene framing is composed for 16:9 and the very first frame is
-    // already the right shape, whatever the window shape is.
-    try {
-      enterViewport();
-    } catch (err) {
-      fail(err?.message || String(err));
-      return capture;
-    }
-
-    // Same entry point as the Start button / ?shot=. The repel scene needs
-    // the Repel prerequisites, so it composes with the round-14 test grant.
-    startGame({ testRepel: testRepel || scene === 'repel' });
-
-    try {
-      if (!await stageScene(token)) return capture;
-    } catch (err) {
-      if (token === runToken) {
-        fail(`window.__setupCaptureScene('${scene}') threw: ${err?.message || err}`);
-      }
-      return capture;
-    }
-    if (token !== runToken) return capture;
-
-    const canvas = gameCanvas();
-    if (!canvas || typeof canvas.captureStream !== 'function') {
-      fail('WebGL canvas not found or canvas.captureStream unsupported in this browser.');
-      return capture;
-    }
-    if (typeof MediaRecorder === 'undefined') {
-      fail('MediaRecorder is not supported in this browser; cannot record. ' +
-        'Use a Chromium-based browser for capture.');
-      return capture;
-    }
-    const mimeType = pickMimeType();
-    if (mimeType === null) {
-      fail('MediaRecorder supports none of: ' + MIME_CANDIDATES.filter(Boolean).join(', '));
-      return capture;
-    }
-    capture.mimeType = mimeType || 'video/webm';
-
-    // rAF (and therefore the game) throttles/pauses in an unfocused tab.
-    if (!document.hasFocus() || document.hidden) {
-      setStatus('starting', 'waiting for tab focus/visibility before recording');
-      const focused = await waitFor(
-        () => document.hasFocus() && !document.hidden, FOCUS_WAIT_MS);
-      if (token !== runToken) return capture;
-      if (!focused) {
-        capture.warning =
-          'Tab never gained focus before recording; the game may be ' +
-          'auto-paused and the clip frozen. Keep the tab focused/visible.';
-        console.warn(`[capture] ${scene}: ${capture.warning}`);
-      }
-    }
-
-    await sleep(WARMUP_MS); // settle: textures, first storm frames, no black head
-    if (token !== runToken) return capture;
-
-    // Re-assert + verify the fixed geometry immediately before recording:
-    // staging/quality/resize must not have drifted it. A wrong-shaped
-    // take is an explicit error, never a silently portrait clip.
-    try {
-      enterViewport();
-    } catch (err) {
-      fail(err?.message || String(err));
-      return capture;
-    }
-    if (canvas.width !== CAPTURE_WIDTH || canvas.height !== CAPTURE_HEIGHT) {
-      fail(`canvas is ${canvas.width}×${canvas.height}, expected fixed ` +
-        `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}; refusing to record a wrong-shaped clip.`);
-      return capture;
-    }
-
-    let stream;
-    try {
-      stream = canvas.captureStream(60);
-      const trackSettings = stream.getVideoTracks?.()[0]?.getSettings?.() || {};
-      capture.trackWidth = trackSettings.width ?? null;
-      capture.trackHeight = trackSettings.height ?? null;
-      if ((capture.trackWidth != null && capture.trackWidth !== CAPTURE_WIDTH)
-          || (capture.trackHeight != null && capture.trackHeight !== CAPTURE_HEIGHT)) {
-        stream.getTracks?.().forEach((t) => t.stop());
-        fail(`captureStream track is ${capture.trackWidth}×${capture.trackHeight}, ` +
-          `expected ${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}; refusing to record.`);
+    const attempts = forcedFormat ? [forcedFormat] : ['mp4', 'frames'];
+    let lastError = null;
+    for (let a = 0; a < attempts.length; a++) {
+      try {
+        const blob = await runAttempt(attempts[a], { waitTexture: a === 0 });
+        capture.size = blob.size;
+        capture.blobUrl = URL.createObjectURL(blob);
+        capture.wallMs = Date.now() - capture.startedAt;
+        if (blob.size === 0) throw new Error('capture produced an empty file (0 bytes).');
+        setStatus('done',
+          `${capture.filename}, ${blob.size} bytes, ${capture.framesRendered} frames ` +
+          `at ${CAPTURE_FPS} fps (${(capture.durationMs / 1000).toFixed(2)} s clip), ` +
+          `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}, format=${capture.format}, ` +
+          `real time ${(capture.wallMs / 1000).toFixed(1)} s`);
+        const link = document.createElement('a');
+        link.href = capture.blobUrl;
+        link.download = capture.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        running = false;
         return capture;
+      } catch (err) {
+        lastError = err;
+        console.error(`[capture] ${scene}: ${attempts[a]} attempt failed — ${err?.message || err}`);
+        if (err?.stopped || a === attempts.length - 1) break;
+        capture.warning =
+          `${attempts[a]} capture failed (${err?.message || err}); ` +
+          'restarting take as deterministic frame-sequence archive.';
+        renderStatusLine();
       }
-      recorder = new MediaRecorder(stream, {
-        ...(mimeType ? { mimeType } : {}),
-        videoBitsPerSecond: 12_000_000,
-      });
-    } catch (err) {
-      fail(`Could not start MediaRecorder (${capture.mimeType}): ${err?.message || err}`);
-      return capture;
     }
-
-    chunks = [];
-    recorder.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
-    // discardTake (not bare fail): stops the recorder/timer and restores
-    // the viewport, so the scheduled stop cannot finalise over the error.
-    recorder.onerror = (e) => {
-      if (token === runToken) {
-        discardTake(`MediaRecorder error: ${e.error?.message || e.error || e}`);
-      }
-    };
-    recorder.onstop = () => { if (token === runToken) finalise(); };
-
-    capture.startedAt = Date.now();
-    const countRaf = () => {
-      capture.rafFrames += 1;
-      rafId = requestAnimationFrame(countRaf);
-    };
-    rafId = requestAnimationFrame(countRaf);
-    recorder.start(250); // timeslice: chunks survive an early stop
-    setStatus('recording', `${seconds}s at up to 60 fps, ` +
-      `${CAPTURE_WIDTH}×${CAPTURE_HEIGHT}, ${capture.mimeType}, ` +
-      'canvas only (HUD is DOM and is not captured). Keep tab focused.');
-    stopTimer = setTimeout(() => stop(), seconds * 1000);
+    capture.error = lastError?.message || String(lastError);
+    capture.wallMs = Date.now() - capture.startedAt;
+    setStatus('error', capture.error);
+    running = false;
     return capture;
   }
 
   function stop() {
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop(); // onstop -> finalise() -> download + status 'done'
-    }
+    if (running) stopRequested = true;
     return capture;
   }
 
   window.__CAPTURE_START = start;
   window.__CAPTURE_STOP = stop;
-
-  // Autostart: loading ?capture=<scene> is the whole operator action.
-  start().catch((err) => fail(`unexpected capture failure: ${err?.message || err}`));
+  renderStatusLine();
+  start().catch((err) => {
+    capture.error = `unexpected capture failure: ${err?.message || err}`;
+    setStatus('error', capture.error);
+    running = false;
+  });
   return true;
 }

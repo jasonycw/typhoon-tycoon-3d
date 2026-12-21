@@ -2,7 +2,10 @@
 // The game loop, world init and start/restart wiring all live in
 // systems/game.js (imported here for its side effects). This module only
 // re-exports the debug handle and confirms the boot.
-import { startGame } from './systems/game.js';
+import {
+  startGame, beginDeterministicCapture, stepDeterministicFrame,
+  endDeterministicCapture, freezeAtHour,
+} from './systems/game.js';
 import { playIntro, snapToPreset } from './systems/camera-controls.js';
 import { getTerrainMesh } from './world/map.js';
 import { setOceanDebug } from './world/sky.js';
@@ -82,16 +85,44 @@ if (!refreshTexStatus()) {
   }, 1000);
 }
 
-// ---------- ?shot= debug hook (round 5; airport added round 6) ----------
-// ?shot=region|top|hk|default|airport autostarts the game (skips the intro and
-// the start panel) and places the camera at the named preset, so live
-// checks can capture an exact view deterministically instead of
-// screenshotting mid-flight. 'hk' is the low cinematic harbour pose
-// (12, 4.5, 1) looking down the channel; 'airport' looks due north at
-// Chek Lap Kok (-9.6, 18, 8) -> (-9.6, 0.6, -2.5). Anything else is ignored and
-// the game boots normally. No gameplay change: startGame() is the same
-// entry the Start button calls, and snapToPreset() only moves the camera.
-const shot = new URLSearchParams(location.search).get('shot');
+// ---------- ?shot= fixed-time verification views (rounds 5/6/18) ----------
+// ?shot=default|region|hk|airport|top|port|bridge autostarts the game (skips the
+// intro and the start panel), places the camera at the named preset,
+// and FREEZES the simulation at a fixed time of day (round 18):
+// daytime 10:00 by default, so a screenshot is the same view at the
+// same light whenever it is taken — no drifting into dusk/night while
+// the operator waits, no auto-pause surprises. Override the hour with
+// &time=21, &time=21:30 or &time=6.5 (0-24); ?shot=night is shorthand
+// for the default preset at 21:00 (combine with &time= to change the
+// hour, e.g. ?shot=night&time=23). Examples:
+//   ?shot=default            10:00 frozen
+//   ?shot=region&time=21     21:00 frozen (night region view)
+//   ?shot=night              default preset, 21:00 frozen
+//   ?shot=hk&time=17:45      dusk harbour, frozen
+// Frozen means dt = 0 re-renders of one instant (freezeAtHour in
+// systems/game.js): storms/HUD clock/day clock do not advance, but a
+// late satellite texture still appears. window.__SHOT =
+// { preset, hour, frozen: true } and the tab title confirm the state.
+// 'hk' is the low cinematic harbour pose (12, 4.5, 1) looking down the
+// channel; 'airport' looks due north at Chek Lap Kok. Anything else
+// is ignored and the game boots normally. No gameplay change:
+// startGame() is the same entry the Start button calls.
+const shotParams = new URLSearchParams(location.search);
+const shotRaw = shotParams.get('shot');
+function parseShotHour(raw, fallback) {
+  if (raw == null || raw === '') return fallback;
+  const m = /^(\d{1,2})(?::(\d{1,2}))?$/.exec(raw.trim());
+  if (m) {
+    const hour = Number(m[1]) + Number(m[2] || 0) / 60;
+    return hour >= 0 && hour < 24 ? hour : fallback;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 && n < 24 ? n : fallback;
+}
+const SHOT_PRESETS = ['default', 'region', 'hk', 'airport', 'top', 'port', 'bridge'];
+const shot = shotRaw === 'night' ? 'default'
+  : (SHOT_PRESETS.includes(shotRaw) ? shotRaw : null);
+const shotHour = parseShotHour(shotParams.get('time'), shotRaw === 'night' ? 21 : 10);
 
 // ---------- ?test=repel debug hook (round 14) ----------
 // ?test=repel grants the Repel prerequisites (University + Research
@@ -106,30 +137,36 @@ const shot = new URLSearchParams(location.search).get('shot');
 // still autostarts (default camera) so the check is one URL load.
 const testRepel = new URLSearchParams(location.search).get('test') === 'repel';
 
-// ---------- ?capture= continuous clip recording (round 16) ----------
+// ---------- ?capture= deterministic offline clips (round 18) ----------
 // ?capture=cinematic|laser|repel|typhoon|daynight autostarts the game,
-// stages the named scene via game.js's window.__setupCaptureScene hook
-// (see systems/capture.js for the contract) and records the WebGL canvas
-// continuously at up to 60 fps for 8 s at a FIXED 1920x1080 landscape
-// size (enter/exitCaptureViewport pin renderer+camera regardless of the
-// window shape — portrait windows letterbox the preview only), then
-// restores normal rendering and auto-downloads typhoon-<scene>.webm,
-// with a screenshot-verifiable DOM status line. This replaces the
-// frame-burst slideshow clips.
+// stages the named scene under a virtual clock, then explicitly steps
+// fixed 1/60 s frames (480 for the default 8 s) and encodes each with
+// an explicit timestamp — WebCodecs H.264 MP4 primary, deterministic
+// frame-sequence ZIP fallback (see systems/capture.js). Round 17's
+// wall-clock MediaRecorder/captureStream produced 3-5 frame PPT WebMs
+// under cloud-browser rAF throttling; this path has no rAF or wall
+// clock in its timeline, disables auto-pause, and is fixed at
+// 1920x1080 landscape regardless of window shape. Auto-downloads
+// typhoon-<scene>.mp4 (or typhoon-<scene>-frames.zip) with a
+// screenshot-verifiable DOM status line showing frames rendered/encoded.
 // Takes precedence over ?shot=/?test= autostart (it starts the game
 // itself; repel also gets the testRepel grant). An unknown capture value
-// is ignored and the game boots normally, exactly as without the
-// parameter. ?ocean= below still applies — recording starts async, after
-// scene staging, so the ocean mode is set before the first recorded frame.
+// is ignored and the game boots normally. ?ocean= below still applies.
 const captureScene = new URLSearchParams(location.search).get('capture');
 if (CAPTURE_SCENES.includes(captureScene)) {
   initCaptureMode({
     scene: captureScene, startGame, snapToPreset, testRepel,
     enterCaptureViewport, exitCaptureViewport,
+    beginDeterministicCapture, stepDeterministicFrame, endDeterministicCapture,
   });
-} else if (shot === 'region' || shot === 'top' || shot === 'hk' || shot === 'default' || shot === 'airport') {
+} else if (shot) {
   startGame({ testRepel });
   snapToPreset(shot);
+  freezeAtHour(shotHour);
+  window.__SHOT = { preset: shot, hour: shotHour, frozen: true };
+  const hh = String(Math.floor(shotHour)).padStart(2, '0');
+  const mm = String(Math.round((shotHour % 1) * 60)).padStart(2, '0');
+  document.title = `[shot:${shotRaw} ${hh}:${mm} frozen] Typhoon Tycoon 3D`;
 } else if (testRepel) {
   startGame({ testRepel: true });
 } else {

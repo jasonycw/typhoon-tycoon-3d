@@ -16,6 +16,11 @@
 #
 # Usage:
 #   tools/validate-clip.sh [--expect-size WxH] <clip.mp4|clip.gif|clip.webm|clip.mov> [more...]
+#   tools/validate-clip.sh --expect-size 1920x1080 <typhoon-<scene>.mp4>   # raw capture
+#   tools/validate-clip.sh --expect-size 1920x1080 <typhoon-<scene>-frames.zip>
+#     Frame archives are checked against their manifest (fps, frame
+#     count, size, 6-10 s); decoded uniqueness/frozen gates run on the
+#     assembled MP4/GIF in make-clip.sh.
 #
 # --expect-size is opt-in (e.g. --expect-size 1920x1080 for a raw
 # ?capture=<scene> WebM source, which is recorded at exactly that size).
@@ -73,6 +78,49 @@ for file in "${files[@]}"; do
   fi
 
   ext="$(printf '%s' "${file##*.}" | tr '[:upper:]' '[:lower:]')"
+  if [ "$ext" = "zip" ]; then
+    if ! command -v python3 >/dev/null; then
+      echo "FAIL $file: python3 required to validate frame archives"
+      overall=1; continue
+    fi
+    zip_line="$(python3 - "$file" <<'PYEOF2'
+import json, sys, zipfile
+try:
+    with zipfile.ZipFile(sys.argv[1]) as z:
+        names = z.namelist()
+        m = json.loads(z.read('manifest.json'))
+        frames = [n for n in names if n.startswith('frame-')]
+    print(m['fps'], m['frames'], len(frames), m['width'], m['height'])
+except Exception as e:
+    print('ERROR', e)
+PYEOF2
+)"
+    read -r z_fps z_manifest_frames z_frames z_w z_h <<<"$zip_line"
+    if [ "$z_fps" = "ERROR" ] || [ -z "${z_h:-}" ]; then
+      echo "FAIL $file: unreadable frame archive ($zip_line)"
+      overall=1; continue
+    fi
+    z_duration="$(awk -v f="$z_frames" -v fps="$z_fps" 'BEGIN { print (fps > 0) ? f / fps : 0 }')"
+    echo "file=$file codec=frames-zip width=$z_w height=$z_h duration=$z_duration frames=$z_frames fps=$z_fps manifest_frames=$z_manifest_frames${EXPECT_W:+ expect_size=${EXPECT_W}x${EXPECT_H}}"
+    z_fail=""
+    awk -v d="$z_duration" 'BEGIN { exit !(d >= 5.95 && d <= 10.05) }' \
+      || z_fail="$z_fail duration ${z_duration}s outside 6-10s;"
+    awk -v f="$z_fps" 'BEGIN { exit !(f >= 30) }' \
+      || z_fail="$z_fail fps $z_fps < 30 (slideshow?);"
+    [ "$z_frames" = "$z_manifest_frames" ] \
+      || z_fail="$z_fail archive holds $z_frames frames, manifest says $z_manifest_frames;"
+    if [ -n "$EXPECT_W" ] && { [ "$z_w" != "$EXPECT_W" ] || [ "$z_h" != "$EXPECT_H" ]; }; then
+      z_fail="$z_fail size ${z_w}x${z_h} != expected ${EXPECT_W}x${EXPECT_H};"
+    fi
+    if [ -n "$z_fail" ]; then
+      echo "FAIL $file:$z_fail"; overall=1
+    else
+      awk -v f="$z_fps" 'BEGIN { exit !(f < 59) }' \
+        && echo "WARNING $file: fps $z_fps below 60 target (passes >=30 gate)"
+      echo "PASS $file"
+    fi
+    continue
+  fi
   case "$ext" in
     gif) min_fps=24 ;;
     *)   min_fps=30 ;;
@@ -148,6 +196,12 @@ for file in "${files[@]}"; do
 
   metrics="$(printf '%s\n' "$verdict" | head -n 1)"
   echo "file=$file codec=${codec:-?} width=${width:-?} height=${height:-?} duration=${duration:-?} frames=${frames:-?} $metrics unique_frames=${hash_unique}/${hash_total} min_fps=$min_fps${EXPECT_W:+ expect_size=${EXPECT_W}x${EXPECT_H}}"
+  if [ "$ext" != "gif" ]; then
+    eff_fps="$(printf '%s' "$metrics" | sed -n 's/.*fps=\([0-9.]*\).*/\1/p')"
+    if [ -n "$eff_fps" ] && awk -v f="$eff_fps" 'BEGIN { exit !(f >= 30 && f < 59) }'; then
+      echo "WARNING $file: effective fps $eff_fps below 60 target (passes >=30 gate; deterministic capture should be 60)"
+    fi
+  fi
   result="$(printf '%s\n' "$verdict" | tail -n 1)"
   if [ "$awk_status" -ne 0 ] || [ "$result" != "PASS" ]; then
     echo "FAIL $file: ${result#FAIL }"

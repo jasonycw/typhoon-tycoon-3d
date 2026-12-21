@@ -239,10 +239,183 @@ function watchCombat(rawDt) {
   }
 }
 
+// ==================== DETERMINISTIC TIME (round 18) ====================
+// Round 17 capture was PPT (3-5 frames per 8 s WebM): cloud-browser rAF
+// throttling + auto-pause + wall-clock MediaRecorder/canvas.captureStream
+// meant the clip's timestamps came from however often the browser felt
+// like painting. The fix is to take time away from the wall clock
+// entirely for capture and fixed-time verification shots:
+//
+//   * A VIRTUAL performance.now() is installed. Every subsystem that
+//     reads the wall clock (seasons heartbeat/day clock, waves years,
+//     enemies/towers gameStep anchors, camera tweens/cinematic orbit,
+//     THREE.Clock) calls performance.now() at use time, so overriding
+//     the property virtualises all of them at once without editing
+//     those modules. Math.random is seeded (mulberry32) at the same
+//     time, so a capture take is reproducible frame for frame.
+//   * Capture mode: the rAF loop no-ops (no sim, no render, no
+//     auto-pause on blur/hide/gap) and capture.js explicitly steps
+//     stepDeterministicFrame(1/60) once per encoded frame, advancing
+//     virtual time by exactly 1/60 s however long the real render +
+//     encode takes. Frame timestamps are therefore i/60 s by
+//     construction, independent of rAF, focus and wall-clock dt.
+//   * Frozen shot mode (?shot=...): virtual time never advances; the
+//     rAF loop re-renders the same frozen instant (dt = 0) so late
+//     texture loads still appear, but nothing moves and the day clock
+//     stays at the fixed hour.
+//   * Ending capture does NOT restore the raw clock (every subsystem
+//     anchor would see a multi-minute gap and the seasons heartbeat
+//     would bank it into the year timer). Instead performance.now
+//     keeps running at real rate with a fixed offset, so it stays
+//     monotonic and continuous with the capture's virtual end and the
+//     game resumes smoothly from the staged scene. The offset is
+//     page-local and invisible to gameplay. Math.random is restored.
+// Normal play (no ?capture=, no ?shot=) never installs any of this.
+const realPerformanceNow = performance.now.bind(performance);
+const realMathRandom = Math.random;
+let deterministicMode = null; // null | 'capture' | 'frozen'
+let virtualNowMs = 0;
+let captureSceneName = null;
+let captureHeroStorm = null;
+let captureHeroTower = null;
+
+function installVirtualClock(startMs) {
+  virtualNowMs = startMs;
+  performance.now = () => virtualNowMs;
+  if (performance.now() !== virtualNowMs) {
+    throw new Error('could not install virtual performance.now() for deterministic capture');
+  }
+}
+function seedCaptureRandom(seed) {
+  let a = seed >>> 0;
+  Math.random = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Begin deterministic capture for a scene. Call AFTER startGame() and
+ *  BEFORE __setupCaptureScene(), so staging anchors (day clock,
+ *  cinematic orbit start, storm/tower wall steps) are all virtual.
+ *  capture.js then primes a few steps (anchoring every subsystem with
+ *  no staged entities yet) and stages the scene. */
+export function beginDeterministicCapture(sceneName) {
+  deterministicMode = 'capture';
+  captureSceneName = sceneName;
+  captureHeroStorm = null;
+  captureHeroTower = null;
+  installVirtualClock(realPerformanceNow());
+  // Fixed seed per scene: same take every run.
+  let seed = 0x9e3779b9;
+  for (const ch of String(sceneName)) seed = (Math.imul(seed, 31) + ch.charCodeAt(0)) >>> 0;
+  seedCaptureRandom(seed);
+}
+
+/** Advance virtual time by exactly dt and run one full frame
+ *  (simulation, camera, effects, render) at that fixed step.
+ *  frameIndex >= 0 applies the capture camera path for that frame;
+ *  pass -1 for priming steps before staging. */
+export function stepDeterministicFrame(dt, frameIndex = -1) {
+  if (deterministicMode !== 'capture') {
+    throw new Error('stepDeterministicFrame called outside deterministic capture');
+  }
+  virtualNowMs += dt * 1000;
+  clock.elapsedTime += dt; // sky shader time; getDelta is not called here
+  clock.oldTime = virtualNowMs;
+  frameBody(dt, { deterministic: true, frameIndex });
+}
+
+/** End capture: resume real-rate time with a fixed offset (see above),
+ *  restore Math.random, and hand the rAF loop back to normal play. */
+export function endDeterministicCapture() {
+  if (deterministicMode !== 'capture') return;
+  deterministicMode = null;
+  captureSceneName = null;
+  const offset = virtualNowMs - realPerformanceNow();
+  performance.now = () => realPerformanceNow() + offset;
+  Math.random = realMathRandom;
+  clock.oldTime = performance.now();
+}
+
+/** Fixed-time verification shot: freeze the day clock at `hour`
+ *  (0-24, e.g. 10 = 10:00, 21 = 21:00) and hold the whole simulation
+ *  at that instant. Call after startGame() + snapToPreset(). The day
+ *  cycle is 48 s with 0 = 06:00, so cycle seconds = (hour - 6) * 2. */
+export function freezeAtHour(hour) {
+  deterministicMode = 'frozen';
+  installVirtualClock(realPerformanceNow());
+  const cycleSeconds = (((hour - 6) % 24) + 24) % 24 * 2;
+  setCaptureDayTime(cycleSeconds);
+  // Prime twice at dt = 0: anchors every subsystem to the frozen
+  // instant and renders the exact shot immediately (the rAF loop then
+  // keeps re-rendering it, so a late satellite texture still appears).
+  frameBody(0, { deterministic: true, frameIndex: -1 });
+  frameBody(0, { deterministic: true, frameIndex: -1 });
+  window.__FROZEN_HOUR = hour;
+}
+
+// Capture camera paths (round 18): deterministic per-frame framing so
+// the hero subject stays in shot for the whole take at real storm
+// speed (~28 u/s crosses the old static framing in ~2 s). Applied
+// immediately before render, after controls/tween/shake, so it has the
+// last word. 'cinematic' uses the existing orbit system instead.
+function applyCaptureCameraPath(frameIndex) {
+  if (deterministicMode !== 'capture' || frameIndex < 0) return;
+  const t = frameIndex / 60;
+  const k = Math.min(1, t / 8); // 0..1 across the default 8 s take
+  if (captureSceneName === 'laser' && captureHeroStorm && captureHeroTower) {
+    // Track the tower<->storm midpoint from the south-west, slowly
+    // dollying in: tower, beam and typhoon stay framed together while
+    // the storm approaches, passes the tower and crosses HK.
+    const mx = captureHeroTower.wx + (captureHeroStorm.x - captureHeroTower.wx) * 0.42;
+    const mz = captureHeroTower.wz + (captureHeroStorm.z - captureHeroTower.wz) * 0.42;
+    camera.position.set(mx - 36 + 6 * k, 25 - 4 * k, mz + 46 - 7 * k);
+    controls.target.set(mx, 1, mz);
+  } else if (captureSceneName === 'typhoon' && captureHeroStorm) {
+    // Slow arc around the hero storm, spiral filling the frame, HK
+    // beyond it as it approaches from the south-east.
+    const ang = Math.atan2(42, -30) + 0.35 * k;
+    camera.position.set(
+      captureHeroStorm.x + Math.cos(ang) * 52,
+      27 - 3 * k,
+      captureHeroStorm.z + Math.sin(ang) * 52);
+    controls.target.set(captureHeroStorm.x, 1.5, captureHeroStorm.z);
+  } else if (captureSceneName === 'repel') {
+    // Wide enough for the full 45 u ring; slow pan following the
+    // storms' westward deflection across it.
+    camera.position.set(26 - 12 * k, 64 - 8 * k, 108 - 12 * k);
+    controls.target.set(48 - 18 * k, 0, 12 - 8 * k);
+  } else if (captureSceneName === 'daynight') {
+    // Slow orbit over the harbour while dusk falls to night.
+    const ang = 0.9 + 0.45 * k;
+    camera.position.set(Math.cos(ang) * 58, 25, Math.sin(ang) * 58);
+    controls.target.set(0, 1, 0);
+  } else {
+    return; // cinematic: orbit system owns the camera
+  }
+  camera.lookAt(controls.target);
+}
+
+function renderFrame(frameIndex = -1) {
+  applyCaptureCameraPath(frameIndex);
+  renderer.render(scene, camera);
+}
+
 // ==================== GAME LOOP ====================
 function gameLoop() {
   requestAnimationFrame(gameLoop);
-  const rawElapsed = clock.getDelta(); // uncapped real seconds since last frame
+  if (deterministicMode === 'capture') return; // capture.js steps explicitly
+  if (deterministicMode === 'frozen') {
+    frameBody(0, { deterministic: true, frameIndex: -1 });
+    return;
+  }
+  frameBody(clock.getDelta(), {});
+}
+
+function frameBody(rawElapsed, { deterministic = false, frameIndex = -1 } = {}) {
   // AUTO-PAUSE BACKSTOP (round 7): the visibilitychange handler below is
   // the primary trigger, but the round-6 live check showed the game
   // advancing ~1 year while hidden before pausing — the event did not
@@ -271,7 +444,9 @@ function gameLoop() {
   // step is 0 because the heartbeat never advanced). At the
   // verification browser's ~2 s/frame the threshold never false-fires;
   // it only ever trips on a genuine freeze / hidden interval.
-  if (state.phase === 'playing' && (document.hidden || rawElapsed > 5)) togglePause();
+  // Deterministic capture / frozen shot: auto-pause is disabled — blur,
+  // hide and long real frame gaps must not freeze the take (round 18).
+  if (!deterministic && state.phase === 'playing' && (document.hidden || rawElapsed > 5)) togglePause();
   // WALL-CLOCK DT (round 6): the old `Math.min(0.05, clock.getDelta())`
   // silently discarded real time whenever a frame took longer than
   // 50 ms, so under a throttled / occluded tab (~1 fps, as the
@@ -326,17 +501,17 @@ function gameLoop() {
     }
 
     updateYears(dt);
-    if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
+    if (state.phase !== 'playing') { updateEffects(dt); renderFrame(frameIndex); return; }
     updateEarthquakes(quakeStep(dt));
     updatePower();
     updateConstruction();
     updateEnemies(dt);
-    if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
+    if (state.phase !== 'playing') { updateEffects(dt); renderFrame(frameIndex); return; }
     updateTowers(dt);
     updateBuildings(dt);
     watchCombat(rawDt);
     updateHSI(hsiStep(dt)); // wall-clock step (see hsiStep above), not the 1.0 s-capped dt
-    if (state.phase !== 'playing') { updateEffects(dt); renderer.render(scene, camera); return; }
+    if (state.phase !== 'playing') { updateEffects(dt); renderFrame(frameIndex); return; }
     updateEffects(dt);
     updatePlacement(dt);
     updateTreeRegrowth(dt);
@@ -352,7 +527,7 @@ function gameLoop() {
   updateStormMood(rawDt);
   decayShake(rawDt);
   applyShake();
-  renderer.render(scene, camera);
+  renderFrame(frameIndex);
 }
 
 gameLoop();
@@ -371,7 +546,7 @@ gameLoop();
 // before the first startGame(); togglePause() itself is a no-op outside
 // playing/paused, so this cannot fight the pause button.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && state.phase === 'playing') togglePause();
+  if (!deterministicMode && document.hidden && state.phase === 'playing') togglePause();
 });
 // ROUND 7 backstops for hide paths that do not deliver visibilitychange
 // promptly (headless tab-switch, window minimise): window blur and
@@ -380,10 +555,10 @@ document.addEventListener('visibilitychange', () => {
 // playing/paused), so they cannot fight the pause button, and the
 // in-loop check in gameLoop() above covers even a missed event.
 window.addEventListener('blur', () => {
-  if (state.phase === 'playing') togglePause();
+  if (!deterministicMode && state.phase === 'playing') togglePause();
 });
 window.addEventListener('pagehide', () => {
-  if (state.phase === 'playing') togglePause();
+  if (!deterministicMode && state.phase === 'playing') togglePause();
 });
 
 // ==================== START / RESTART ====================
@@ -569,12 +744,21 @@ function applyTestRepel() {
 }
 
 
-// ==================== ROUND 16 CAPTURE SCENES ====================
+// ==================== CAPTURE SCENES (rounds 16/18) ====================
 // Deterministic scenes for ?capture=cinematic|laser|repel|typhoon|daynight.
-// capture.js starts the game, calls this hook, waits for
-// __CAPTURE_SCENE_READY, then records the canvas continuously with
-// captureStream + MediaRecorder. Normal play never calls this: without
-// ?capture= the hook is inert and no gameplay number is changed.
+// Round 18: capture.js starts the game, installs the virtual clock
+// (beginDeterministicCapture), primes, calls this hook, then explicitly
+// steps 1/60 s frames and encodes each with an explicit timestamp —
+// no captureStream/MediaRecorder, no rAF, no wall clock. Staging below
+// runs under virtual time, so every anchor it sets (day clock,
+// cinematic orbit) is on the capture timeline. Scene design assumes
+// real storm speed (~28 u/s at gameTime 120, so ~228 u per 8 s take):
+// storms start far enough out that the action spans the whole clip,
+// and applyCaptureCameraPath() tracks the hero subject. Fixed start
+// times: cinematic 08:00, laser 17:30 (dusk, beams vs sea), repel
+// 10:00, typhoon 11:00, daynight 16:45 -> ~20:45 (dusk to night).
+// Normal play never calls this: without ?capture= the hook is inert
+// and no gameplay number is changed.
 function captureCamera(x, y, z, tx, ty, tz) {
   endIntro();
   camera.position.set(x, y, z);
@@ -608,34 +792,54 @@ window.__setupCaptureScene = (sceneName) => {
   state.gameTime = 120;
   state.hsi = 20000;
   state.timeScale = 1;
+  // No stray spawns or year rollover mid-take: quota met, timers parked
+  // well beyond the longest (10 s) clip. HUD countdown is DOM, never
+  // recorded, so the parked values are invisible in the clip.
+  state.enemiesSpawnedInYear = state.enemiesPerYear;
+  state.spawnTimer = 60;
+  state.yearTimer = 60;
+  captureHeroStorm = null;
+  captureHeroTower = null;
   if (sceneName === 'cinematic') {
     setCaptureDayTime(4); // 08:00
-    goPreset('cinematic');
+    capturePlace('PowerPlant', 6, -8);
+    captureHeroTower = capturePlace('LaserTower', 18, 28);
+    // Far south-east: reaches HK near the end of the orbit take,
+    // entering laser range for beams in the last seconds.
+    captureHeroStorm = captureStorm(170, 130, 1600);
+    goPreset('cinematic'); // slow harbour orbit (virtual-clock driven)
   } else if (sceneName === 'laser') {
     setCaptureDayTime(23); // 17:30, beams read against dusk sea
     capturePlace('PowerPlant', 6, -8);
-    capturePlace('LaserTower', 18, 28);
-    capturePlace('LaserTower', -22, 30);
-    captureStorm(42, 42, 1100);
-    captureStorm(-48, 48, 900);
-    captureCamera(0, 42, 68, 0, 1, 12);
+    captureHeroTower = capturePlace('LaserTower', 18, 28);
+    // ~79 u from the tower: inside the 67.5 u laser range within
+    // ~0.4 s, so the beam (0.45 s life, 0.5 s interval) is on for
+    // essentially the whole take while the camera tracks tower+storm.
+    captureHeroStorm = captureStorm(84, 66, 1600);
+    captureStorm(-120, 95, 1100); // background second storm
+    captureCamera(10, 25, 90, 46, 1, 44); // frame 0; path takes over
   } else if (sceneName === 'repel') {
     setCaptureDayTime(8); // 10:00
     // capture.js starts repel with the ?test=repel grant already applied.
-    capturePlace('RepelTower', 45, 15);
-    captureStorm(105, 28, 1200);
-    captureStorm(96, -8, 1000);
-    captureCamera(18, 58, 82, 18, 0, 4);
+    captureHeroTower = capturePlace('RepelTower', 45, 15);
+    // Both storms enter the 45 u ring a few seconds in and bow away
+    // from the tower as they deflect past it toward HK.
+    captureHeroStorm = captureStorm(148, 78, 1500);
+    captureStorm(128, -52, 1200);
+    captureCamera(26, 64, 108, 48, 0, 12); // frame 0; path takes over
   } else if (sceneName === 'typhoon') {
     setCaptureDayTime(10); // 11:00
-    captureStorm(72, 58, 1300);
-    captureStorm(-78, 72, 1000);
-    captureStorm(28, 112, 850);
-    captureCamera(0, 75, 95, 0, 0.4, 0);
+    // Hero storm tracked close (spiral prominent) from the south-east;
+    // HK grows beyond it and it arrives near the end of the take.
+    captureHeroStorm = captureStorm(150, 120, 1700);
+    captureStorm(-130, 105, 1100); // distant second spiral
+    captureCamera(120, 27, 162, 150, 1.5, 120); // frame 0; path takes over
   } else if (sceneName === 'daynight') {
-    setCaptureDayTime(22.5); // 17:15 -> night falls during the clip
-    captureStorm(64, 66, 1000);
-    captureCamera(18, 20, 42, 0, 1, 0);
+    setCaptureDayTime(21.5); // 16:45 -> ~20:45 over 8 s: dusk to night
+    capturePlace('PowerPlant', 6, -8);
+    captureHeroTower = capturePlace('LaserTower', 18, 28);
+    captureHeroStorm = captureStorm(165, 125, 1600);
+    captureCamera(36, 25, 45, 0, 1, 0); // frame 0; orbit path takes over
   }
   updatePower();
   window.__CAPTURE_SCENE_READY = sceneName;
